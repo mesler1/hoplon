@@ -531,8 +531,13 @@ What remains: anyone who can read your processes' memory on that host (root, or 
 running as you there) can read the key, as on this one, and could then fake that session's
 command list. The key only ever lets a program fake markers; it approves nothing.
 
-What this cannot do is keep out a program running as you: it can connect to the socket, or send
-keys through tmux, exactly as you can. The shell pane runs as you, on the host unless hoplon-tui
+What the socket and its roles are for: keeping other users out, and making an accident hard, such as
+a stray key answering the wrong question. They are not meant to keep out a program running as you,
+and can't: tmux has no way to limit its own user. Such a program can connect to the socket in any
+role, or use hoplon-tui's tmux server as you can (type into the prompt pane, read any pane's
+screen, open a pane). The model's sandboxed runs are not you: they get a fresh `/tmp`, an empty
+`/run` and no home directory, so they reach neither socket, nor any abstract socket of yours
+(tested against real podman). The shell pane runs as you, on the host unless hoplon-tui
 runs in the sandbox, so a harmful command you run there could approve further proposals. The
 TUI requires a full command preview before execution, and checks that the shell pane
 still matches the reviewed working directory. Automatic plans require a full preview
