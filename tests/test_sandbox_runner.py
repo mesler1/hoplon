@@ -5,6 +5,8 @@ runs the real thing when podman and an image are present. Run: python3 -m unitte
 import io
 import json
 import os
+import shlex
+import socket
 import shutil
 import signal
 import subprocess
@@ -539,6 +541,33 @@ class TestRealHostOS(Tmp):
         self.assertEqual(sorted(os.listdir(root)), [".aws", ".env", "a.txt"])     # writes were thrown away
         with open(os.path.join(root, "a.txt")) as f:
             self.assertEqual(f.read(), "hi\n")
+
+    def test_a_run_reaches_none_of_your_sockets(self):
+        """The model is not you: its runs can't reach hoplon-tui's socket, tmux's or your session's, by path or by
+        the abstract namespace."""
+        root = self.path("wd")
+        os.makedirs(root)
+        state = tempfile.mkdtemp(prefix="hoplon-tui-", dir="/tmp")               # where hoplon-tui keeps its socket
+        self.addCleanup(shutil.rmtree, state, True)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(os.path.join(state, "sock"))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+        name = f"hoplon-test-{os.getpid()}"
+        abstract = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        abstract.bind("\0" + name)
+        abstract.listen(1)
+        self.addCleanup(abstract.close)
+        paths = [state, os.path.join(state, "sock"), f"/tmp/tmux-{os.getuid()}", f"/run/user/{os.getuid()}"]
+        if os.environ.get("XDG_RUNTIME_DIR"):
+            paths.append(os.environ["XDG_RUNTIME_DIR"])
+        probe = "; ".join(f"test -e {shlex.quote(p)} && echo SEEN {shlex.quote(p)}" for p in paths)
+        reach = ("python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); "
+                 f"s.connect(\"\\0{name}\"); print(\"ABSTRACT\")' 2>/dev/null")
+        box = G.Sandbox(conf(image=None, timeout=60), root, lambda m: None)
+        ran, rc, out, _ = box.run(f"{probe}; {reach}; echo DONE")
+        self.assertTrue(ran, out)
+        self.assertEqual(out, "DONE\n")
 
 
 if __name__ == "__main__":
