@@ -2590,7 +2590,7 @@ class App:
             return
         self.m.note(f"{card.id} is at the shell prompt; press Enter there to run it, then /share")
 
-    def start_run(self, card, command, context):
+    def start_run(self, card, command, context, plan=None):
         done = self.rec.done
         kind, what = run_mark(command, self.m.shell_where)
         cid = card.id if MARK_ID.fullmatch(str(card.id)) else ""
@@ -2613,7 +2613,7 @@ class App:
         card.state, card.detail = "running", "typed into the shell pane"
         self.m.number_commands()
         card.changed()
-        self.running = {"card": card, "command": command, "done": done}
+        self.running = {"card": card, "command": command, "done": done, "plan": plan}
 
     def shell_unmark(self):
         try:
@@ -2630,6 +2630,13 @@ class App:
         c, card = self.rec.last(), r["card"]
         card.state, card.detail = "ran", f"exit {c.rc}"
         card.changed()
+        if r.get("plan") and not c.host:      # a step of a plan you let run on its own: its output follows it
+            text = review_buffer(r["command"], c.rc, self.ran_where(c), self.output_of(c))
+            kept = text.split("\n", 2)[-1].strip("\n")              # as s sends it, without the editor's # lines
+            self.m.note(f"{card.id} finished (exit {c.rc}): its output went to the model on its own, as plan "
+                        f"{clean(r['plan'])} allows (hoplon still masks the secrets it recognises)", Q)
+            self.m.share(f"output of {card.id} (exit {c.rc})", kept, f"Here is the output of {card.id}.")
+            return
         self.m.ask = {"kind": "share", "label": f"{card.id} finished (exit {c.rc})", "what": card.id,
                       "question": f"{card.id} finished (exit {c.rc}). Share the output with the model?",
                       "command": r["command"], "rc": c.rc, "output": self.output_of(c), "where": self.ran_where(c)}
@@ -2782,7 +2789,7 @@ class App:
         if self.m.plan_auto and self.m.plan_context:
             ev = card.ev
             self.m.plan_cmds.pop((ev.get("plan_id"), ev.get("plan_step")))
-            self.start_run(card, ev["command"], context=self.m.plan_context)
+            self.start_run(card, ev["command"], context=self.m.plan_context, plan=ev.get("plan_id") or "?")
         else:
             self.m.ask = {"kind": "run", "card": card, "command": card.ev.get("command", ""), "edited": False}
 

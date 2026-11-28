@@ -124,7 +124,9 @@ much permission and too much autonomy.
   other file there. The model can't make one, and Linux normally lets you hard-link only
   your own files, so only a hard link you made yourself does this. Files that look like
   secrets still ask, wherever they are linked from.
-- **Autonomy.** A turn ends when a command is proposed. A turn pauses after 50 model steps in a
+- **Autonomy.** A turn ends when a command is proposed, and the model can't run ahead of it:
+  anything that came after the command in the same reply is neither asked about nor done, and the
+  model is told to call it again once it has the output (audit `skipped`). A turn pauses after 50 model steps in a
   row in which nobody decided anything (`max_steps` in config.json, 1 to 1000), which also caps
   how many automatic sandboxed runs one turn makes. A step where you approve or decline something
   starts the count again: you are the brake then.
@@ -467,7 +469,10 @@ safe and prompts are rare enough to be read.
     for character; there are no patterns. hoplon still runs nothing: in hoplon-tui it is typed
     into your shell without another question only if you chose that for this plan, and
     hoplon-tui checks the command against its own record of what you approved, so it does not
-    rely on hoplon's word alone. Its output still goes to the model only when you share it.
+    rely on hoplon's word alone. In that case its output then goes to the model on its own, as
+    `s` sends it (masked for the secrets hoplon recognises, without the review in your editor),
+    and the conversation says so: choosing automatic runs for the plan is choosing that. A planned
+    command you run yourself, or one on another host, still asks before its output is shared.
   - A command, edit or write the plan doesn't name is flagged "not in the plan" and asks as
     usual. A new plan needs a new approval.
   - A plan is never saved with a session, so it doesn't survive a resume. `/plan clear` (or
