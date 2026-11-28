@@ -134,6 +134,8 @@ touch the system, and each part uses only the parts before it.
 | A resumed session is checked again | `turn.py: Engine.__init__` | `test_coding_guard.TestWhere.test_resumed_session_is_checked` |
 | A profile can't override the refusal | `turn.py: Engine.__init__` | `test_coding_guard.TestOverride.test_a_profile_cannot_override` |
 | A planned command is preapproved once | `gate.py: Gate.match_plan` | `test_hoplon.TestEndToEnd.test_a_planned_command_is_preapproved_once` |
+| Nothing after a proposed command in the same reply is asked about or done | `turn.py: Engine.loop` | `test_hoplon.TestEndToEnd.test_what_comes_after_a_command_in_the_same_reply_waits` |
+| An automatic plan step's output is shared on its own, and says so | `tui/conversation.py: App.poll_run` | `test_tui.TestHoplonTui.test_an_approved_plan_runs_its_command_on_its_own` |
 
 ### Remote hoplon
 

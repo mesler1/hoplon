@@ -3146,12 +3146,14 @@ class TestHoplonTui(TmuxCase):
                 time.sleep(0.1)
             self.assertIn("⏸ waiting for you", self.tmux("show", "-gv", "@hoplon_header"))
             self.key("y")
-            self.wait_for("p4 finished (exit 0). Share the output")    # run without another question
+            self.wait_for("all good")                  # run, and its output sent, without another question
             self.assertIn("planned-new", self.screen("shell"))
             self.wait_for("✓  3 run cat a.txt", pane="info")
-            self.key("y")
-            self.wait_for("all good")
+            self.assertRegex(self.screen(), r"went to the model on its own, as\s+plan p1 allows")
+            self.assertNotIn("Share the output", self.screen())
             self.assertIn("planned-new", self.sent(api))
+            told = [m["content"] for m in api.requests[-1]["body"]["messages"] if m["role"] == "tool"]
+            self.assertIn("step 3 of the plan the user approved", told[-1])
             self.type("check again")
             self.wait_for("or /run p5, to send")
             self.wait_for("step 3 of the plan, already run once", pane="hoplon")

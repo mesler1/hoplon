@@ -933,6 +933,31 @@ class TestEndToEnd(Tmp):
             self.assertEqual(len(api.requests), 1)
             self.assertEqual(len(api.turns), 1)
 
+    def test_what_comes_after_a_command_in_the_same_reply_waits(self):
+        """The model can't run ahead of a command: a later call in that reply is neither asked about nor done."""
+        turns = [calls(("list_dir", {"path": ".", "reason": "r"}),
+                       ("propose_command", {"command": "make test", "reason": "run them"}),
+                       ("write_file", {"path": "x.txt", "content": "y\n", "reason": "next"})),
+                 reply("ok")]
+        with FakeAPI(turns) as api:
+            g = self.start(api)
+            g.send({"type": "user", "text": "test it"})
+            shown = {p["kind"]: p for p in (g.until("proposal"), g.until("proposal"))}
+            self.assertEqual(set(shown), {"command", "list"})              # the read before it: asked as usual
+            g.send({"type": "decision", "id": shown["list"]["id"], "digest": shown["list"]["digest"],
+                    "decision": "accept"})
+            notice = g.until("notice")
+            self.assertIn("were not done: the model waits for you first", notice["message"])
+            self.assertEqual(g.until("done")["reason"], "command")
+            g.send({"type": "user", "text": "here is the output"})
+            g.until("done")
+            g.close()
+        self.assertFalse(os.path.exists(os.path.join(self.wd, "x.txt")))
+        tools = [m["content"] for m in api.requests[-1]["body"]["messages"] if m["role"] == "tool"]
+        self.assertEqual(len(tools), 3)
+        self.assertIn("not done: it came after propose_command in the same reply", tools[2])
+        self.assertTrue(any(e["event"] == "skipped" and e["tool"] == "write_file" for e in self.audit()))
+
     def test_hidden_command_text_is_flagged(self):
         with FakeAPI([call("propose_command", command="ls ‮; rm -rf x", reason="r")]) as api:
             g = self.start(api)

@@ -979,6 +979,11 @@ class Engine(Gate):
             if not calls:
                 return "reply"
             props = [self.make_proposal(tc) for tc in calls]
+            # A proposed command ends the turn, and what follows it in the same reply was written before its
+            # output existed: it is neither asked about nor done, so the model can't run ahead of the command.
+            end = next((i for i, p in enumerate(props) if not p.error and getattr(PROPOSAL_KINDS.get(p.kind), "shown", False)), None)
+            after = props[end + 1:] if end is not None else []
+            props = props[:end + 1] if end is not None else props
             self.decide(props)
             if any(not p.auto and not p.error for p in props):
                 step = 0                # you decided something: you are the brake, so the count starts again
@@ -1008,6 +1013,17 @@ class Engine(Gate):
                 if kind and kind.shown and not p.error:
                     ended = True
                 stopped = stopped or p.stopped
+            if after:
+                tool = PROPOSAL_KINDS[props[-1].kind].tool
+                for p in after:
+                    kind = PROPOSAL_KINDS.get(p.kind)
+                    self.audit.log("skipped", id=p.id, tool=kind.tool if kind else p.fields.get("tool"),
+                                   after=props[-1].id)
+                    self.session.add({"role": "tool", "tool_call_id": p.call_id, "content":
+                                      f"not done: it came after {tool} in the same reply, and your turn ended "
+                                      "there. Wait for the user; call it again once you have what you need."})
+                self.ui.notice(f"{len(after)} more request(s) in the same reply came after {props[-1].id} and "
+                               "were not done: the model waits for you first")
             if self.work and self.work.swap:
                 role, hint, why = self.work.swap
                 self.work.swap = None

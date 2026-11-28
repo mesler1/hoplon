@@ -888,6 +888,10 @@ class Gate:
         return getattr(Gate, kind.perform)(self, p)
 
     def perform_command(self, p):
+        if p.fields.get("preapproved"):
+            return (f"step {p.fields.get('plan_step', '?')} of the plan the user approved: handed to the user to run, "
+                    "perhaps at once. Your turn ends here. Wait for its output: it comes in the user's next message, "
+                    "and nothing that depends on it should be done before then.")
         return "shown to the user, not run. If they run it, they may send you the output."
 
     def perform_skills(self, p):
