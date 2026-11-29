@@ -35,7 +35,7 @@ class Todo(pk.Panel):
 
     def lines(self, w):
         out = [[("Todo", pk.ACCENT), (f"  {len(self.items.items)} in {FILE}", pk.QUIET)], ""]
-        for _, item, chosen in self.items.rows(40):
+        for _, item, chosen in self.items.rows(self.height - len(out)):
             out.append([(("› " if chosen else "  ") + item, "chosen" if chosen else "")])
         return out
 

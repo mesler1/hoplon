@@ -2826,6 +2826,28 @@ class TestHoplonTui(TmuxCase):
             self.assertNotIn("info", [t.split(" ")[0] for t in
                                       self.tmux("list-panes", "-t", "hoplon:0", "-F", "#{@hoplon_title}").split()])
 
+    def test_info_panel_scrolls_a_long_skill_list(self):
+        with FakeAPI([reply("hi")]) as api:
+            home = os.path.join(self.tmp, "cfg", "hoplon")
+            for i in range(60):
+                os.makedirs(os.path.join(home, "skills", f"sk{i:02}"))
+                with open(os.path.join(home, "skills", f"sk{i:02}", "SKILL.md"), "w") as f:
+                    f.write(f"# Skill {i}\n")
+            self.start(api)
+            info = self.panes()["info"]
+            self.tmux("send-keys", "-t", info, "r")
+            self.wait_for("sk00", pane="info")
+            self.wait_for("↓ ", pane="info")
+            self.assertNotIn("sk59", self.screen("info"))
+            self.tmux("send-keys", "-t", info, "End")
+            self.wait_for("sk59", pane="info")
+            self.assertNotIn("sk00", self.screen("info"))
+            self.tmux("send-keys", "-t", info, "Home")
+            self.wait_for("sk00", pane="info")
+            for _ in range(45):                                         # ↓ keeps the chosen skill in view
+                self.tmux("send-keys", "-t", info, "Down")
+            self.wait_for("sk45", pane="info")
+
     def test_click_a_shell_command_in_the_panel_to_share_it(self):
         with FakeAPI([reply("got it")]) as api:
             self.start(api)

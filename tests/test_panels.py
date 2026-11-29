@@ -238,6 +238,26 @@ class TestPanelkit(unittest.TestCase):
         p.handle({"type": "call", "id": "c3", "function": "nope"})
         self.assertFalse(sent[-1]["ok"])
 
+    def test_a_tall_view_scrolls_by_wheel_and_page_keys(self):
+        s, rows = PK.Scroll(), list(range(30))
+        self.assertEqual(s.window(rows, 10), rows[:10])
+        self.assertEqual(s.hint(), "↓ 20 · wheel, PgUp/PgDn")
+        self.assertTrue(s.wheel(PK.WHEEL_DOWN))
+        self.assertEqual(s.window(rows, 10)[0], 3)
+        self.assertFalse(s.wheel(PK.curses.BUTTON1_PRESSED))            # a click is not the wheel
+        self.assertTrue(s.key(PK.curses.KEY_NPAGE))
+        self.assertEqual(s.top, 12)
+        s.key(PK.curses.KEY_END)
+        self.assertEqual((s.window(rows, 10)[-1], s.hint()), (29, "↑ 20 · wheel, PgUp/PgDn"))
+        s.wheel(PK.WHEEL_DOWN)                                          # not past the end
+        self.assertEqual(s.top, 20)
+        s.show(2)
+        self.assertEqual(s.top, 2)
+        short = PK.Scroll()
+        short.window(rows[:5], 10)
+        self.assertFalse(short.key(PK.curses.KEY_NPAGE))                # a view that fits leaves PgDn to the panel
+        self.assertEqual(short.hint(), "")
+
     def test_the_list_keeps_the_chosen_row_in_view(self):
         lst = PK.List(range(10))
         for _ in range(7):
@@ -429,6 +449,7 @@ class TestInHoplonTui(TmuxCase):
                 self.proc.stdin.flush()
             self.wait_for("blessed it")
             self.assertTrue(G.panel_rows(G.Config(home))[0]["blessed"])
+            time.sleep(1.0)                                       # the prompt pane has its focus back
             self.type("/panel todo")
             self.wait_for("open and locked")
 

@@ -17,6 +17,7 @@ import sys
 import palette
 from conversation import A, D, Q, R, STATE_MARK, W, clean, fit, one_row, width
 from ipc import Client
+from panelkit import SCROLL_KEYS, WHEEL_DOWN, WHEEL_UP, Scroll
 
 STATE = os.environ.get("HOPLON_TUI_STATE", "")
 
@@ -194,11 +195,14 @@ class Panel:
         self.roles[A] |= curses.A_BOLD
         # The release too, though a click acts on the press: without it, ncurses holds the press back until the next
         # input arrives.
-        curses.mousemask(getattr(curses, "BUTTON1_PRESSED", 0) | getattr(curses, "BUTTON1_RELEASED", 0))
+        curses.mousemask(getattr(curses, "BUTTON1_PRESSED", 0) | getattr(curses, "BUTTON1_RELEASED", 0) | WHEEL_UP |
+                         WHEEL_DOWN)
         curses.mouseinterval(0)
         scr.keypad(True)
         scr.timeout(100)
         self.acts = []
+        self.scroll = Scroll()
+        self.follow = False        # after ↑↓: scroll the chosen skill into view once
 
     def refresh_state(self):
         while True:
@@ -218,7 +222,11 @@ class Panel:
         h, w = self.scr.getmaxyx()
         self.scr.erase()
         lines, self.acts = view(self.st, w - 1, self.sel)
-        for y, segs in enumerate(lines[:h - 1]):
+        self.scroll.window(lines, h - 1)
+        if self.follow:
+            self.scroll.show(self.acts.index(self.sel) if self.sel in self.acts else None)
+            self.follow = False
+        for y, segs in enumerate(self.scroll.window(lines, h - 1)):
             x = 0
             for text, role in segs:
                 try:
@@ -226,7 +234,7 @@ class Panel:
                 except curses.error:
                     pass
                 x += width(text)
-        hint = self.msg or "c coding · ↑↓ space skill · r refresh"
+        hint = self.msg or " · ".join(x for x in (self.scroll.hint(), "c coding · ↑↓ space skill · r refresh") if x)
         try:
             self.scr.addstr(h - 1, 0, fit(hint, w - 1), self.roles[Q])
         except curses.error:
@@ -255,9 +263,11 @@ class Panel:
     def key(self, k):
         n = len(self.skills())
         if k in (curses.KEY_UP, "k"):
-            self.sel = max(self.sel - 1, 0)
+            self.sel, self.follow = max(self.sel - 1, 0), True
         elif k in (curses.KEY_DOWN, "j"):
-            self.sel = min(self.sel + 1, max(n - 1, 0))
+            self.sel, self.follow = min(self.sel + 1, max(n - 1, 0)), True
+        elif k in SCROLL_KEYS:
+            self.scroll.key(k)
         elif k in (" ", "\n", "\r", curses.KEY_ENTER):
             self.act(self.sel)
         elif k == "c":
@@ -269,8 +279,9 @@ class Panel:
                 _, _, y, _, b = curses.getmouse()
             except curses.error:
                 return
-            if not b & curses.BUTTON1_PRESSED:                                   # the release: a click acts once
+            if self.scroll.wheel(b) or not b & curses.BUTTON1_PRESSED:          # the release: a click acts once
                 return
+            y += self.scroll.top
             if 0 <= y < len(self.acts) and self.acts[y] is not None:
                 if type(self.acts[y]) is int:
                     self.sel = self.acts[y]
