@@ -11,6 +11,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -75,6 +76,42 @@ class TestEscapedModelText(unittest.TestCase):
             ui.result(proposal(), "error", "bad ‮ name")
         self.assertNotIn("\x1b", err.getvalue())
         self.assertNotIn("‮", err.getvalue())
+
+
+class Tty(io.StringIO):
+    def isatty(self):
+        return True
+
+
+class TestSpinner(unittest.TestCase):
+    def test_it_turns_until_the_reply_starts_then_leaves_no_trace(self):
+        err, out = Tty(), io.StringIO()
+        ui = G.TtyUI(out)
+        ui.spinner = G.Spinner(err)
+        ui.waiting(True)
+        time.sleep(0.35)
+        ui.progress({"phase": "thinking", "tokens": 1234})
+        time.sleep(0.25)
+        ui.text("hello")
+        shown = err.getvalue()
+        self.assertIn("waiting for the model · 0s", shown)
+        self.assertIn("thinking · ~1,234 tokens", shown)
+        self.assertTrue(shown.endswith("\r\033[K"))                  # erased before the text
+        self.assertEqual(out.getvalue(), "hello")
+        ui.waiting(False)                                              # and stopping twice is fine
+        self.assertEqual(err.getvalue(), shown)
+
+    def test_no_terminal_no_spinner(self):
+        err = io.StringIO()
+        s = G.Spinner(err)
+        s.start()
+        s.stop()
+        self.assertEqual(err.getvalue(), "")
+
+    def test_a_tool_call_is_named_and_cleaned(self):
+        s = G.Spinner(io.StringIO())
+        s.report({"phase": "tool", "tool": "write_file", "path": "a\x1b[2Jb.py", "bytes": 2048})
+        self.assertEqual(s.label, "writing a\\x1b[2Jb.py · 2,048 bytes")
 
 
 class TestRunShare(unittest.TestCase):

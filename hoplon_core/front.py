@@ -38,6 +38,9 @@ class PlainUI:
     def notice(self, msg):
         eprint(f"hoplon: {one_line(msg)[0]}")
 
+    def waiting(self, on):
+        pass                    # around each model call; TtyUI shows a spinner until the reply starts
+
     def progress(self, report):
         pass                    # the REPL shows the reply's text as it comes; hoplon-tui shows the rest
 
@@ -117,12 +120,64 @@ def tagged(kind, fields):
     return f"{t} · " if t else ""
 
 
+class Spinner:
+    """A line on stderr that turns while the model is asked, saying what the reply is doing, until anything prints."""
+    FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+    def __init__(self, err=sys.stderr):
+        self.err, self.label, self.done, self.thread = err, "", threading.Event(), None
+
+    def start(self):
+        if self.thread or not self.err.isatty():
+            return
+        self.label, self.done = "waiting for the model", threading.Event()
+        self.thread = threading.Thread(target=self.spin, daemon=True)
+        self.thread.start()
+
+    def spin(self):
+        i, began = 0, time.monotonic()
+        while not self.done.wait(0.1 if i else 0):
+            self.err.write(f"\r\033[K{self.FRAMES[i % len(self.FRAMES)]} {self.label} · "
+                           f"{time.monotonic() - began:.0f}s")
+            self.err.flush()
+            i += 1
+
+    def stop(self):
+        if self.thread:
+            self.done.set()
+            self.thread.join()
+            self.thread = None
+            self.err.write("\r\033[K")
+            self.err.flush()
+
+    def report(self, r):
+        n = r.get("tokens", 0)
+        self.label = (f"thinking · ~{n:,} tokens" if r.get("phase") == "thinking" else
+                      f"writing {one_line(r.get('path') or r.get('tool') or 'a tool call')[0][-60:]} · "
+                      f"{r.get('bytes', 0):,} bytes" if r.get("phase") == "tool" else self.label)
+
+
 class TtyUI(PlainUI):
     """A human at a terminal: ask about each file proposal."""
     performs = True
 
     def __init__(self, out=sys.stdout):
         super().__init__(out)
+        self.spinner = Spinner()
+
+    def waiting(self, on):
+        self.spinner.start() if on else self.spinner.stop()
+
+    def progress(self, report):
+        self.spinner.report(report)
+
+    def text(self, chunk):
+        self.spinner.stop()
+        super().text(chunk)
+
+    def notice(self, msg):
+        self.spinner.stop()
+        super().notice(msg)
 
     def show_samples(self, p):
         f = p.fields
@@ -342,6 +397,9 @@ class JsonUI:
         self.emit({"type": "text", "text": chunk})
 
     def text_end(self):
+        pass
+
+    def waiting(self, on):
         pass
 
     def progress(self, report):

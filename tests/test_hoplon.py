@@ -539,6 +539,19 @@ class TestSkills(Tmp):
             G.page("ok\nred \x1b[31mtext\u202e")
         self.assertEqual(out.getvalue().split("\n")[:2], ["ok", "red \\x1b[31mtext\\u202e"])
 
+    def test_the_ui_stops_waiting_even_when_the_call_fails(self):
+        cfg = G.Config(self.path("home", "hoplon"))
+        cfg.ensure()
+        ep = G.Endpoint({"name": "t", "base_url": "https://llm.example/v1", "model": "m"}, "t.json")
+        calls = []
+        ui = G.PlainUI(io.StringIO())
+        ui.waiting = calls.append
+        eng = G.Engine(cfg, ep, G.Session(cfg), ui)
+        with mock.patch.object(type(eng.active()[1]), "chat", side_effect=G.HoplonError("down")):
+            with self.assertRaises(G.HoplonError):
+                eng.send()
+        self.assertEqual(calls, [True, False])
+
     def test_repl_skill_command(self):
         home = self.path("home", "hoplon")
         d = os.path.join(home, "skills", "slurm")
