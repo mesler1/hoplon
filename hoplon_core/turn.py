@@ -378,6 +378,7 @@ class Engine(Gate):
         self.alerts = cfg.alerts  # False: the notify hook stays quiet (:alerts); it never runs under --json
         self.commands = []       # command proposals shown in this process, newest last
         self.offered = offered
+        self.saved_choices = None   # the profile choices at the start (or the last /profile save): session_choices
         self.skills = []
         self.skill_index = []    # [(name, description)] of every blessed skill, for the model's list
         self.images = []         # images you attached, waiting for your next message (attach_image)

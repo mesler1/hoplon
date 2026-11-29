@@ -696,6 +696,35 @@ def on_off(text, empty=None):
     return {"on": {"on": True}, "off": {"on": False}, "": empty}.get(text)
 
 
+def profile_words(t):
+    w = t.split()
+    return ({} if not w else {"save": True, **({"name": w[1]} if len(w) == 2 else {})} if w[0] == "save" and len(w) <= 2
+            else {"reload": True} if w == ["reload"] else None)
+
+
+def profile_act(e, m, front):
+    more = {}
+    try:
+        if m.get("save"):
+            more["saved"] = save_profile(e, m.get("name"))
+        elif m.get("reload"):
+            more["later"] = reload_profile(e)
+    except HoplonError as err:
+        front.error(str(err), err.kind)
+    return dict(profile_state(e), **more)
+
+
+def profile_show(e, m, r):
+    if r.get("saved"):
+        return [f"saved and blessed {one_line(r['saved'])[0]}"]
+    if "later" in r:
+        return ["the persona is used from your next message" + (f"; {', '.join(r['later'])} take effect in a new "
+                                                                "session" if r["later"] else "")]
+    head = f"profile {one_line(r['name'])[0]}" if r["name"] else "no profile is running"
+    return [head + (": unsaved " + " ".join(one_line(c)[0] for c in r["changes"]) +
+                    f" (:profile save{'' if r['name'] else ' NAME'})" if r["changes"] else ": no unsaved changes")]
+
+
 def context_now(e):
     return {"used": e.used(), "limit": e.active()[0].context_limit}
 
@@ -1024,6 +1053,11 @@ FRONT_COMMANDS = {c.name: c for c in [
                                   "next message"],
                  ":command_set NAME on|off", "command_set needs 'name' and 'on': true or false",
                  reply="command_sets"),
+    FrontCommand("profile", profile_words,
+                 lambda m: all(m.get(k) is None or isinstance(m[k], bool) for k in ("save", "reload"))
+                 and (m.get("name") is None or isinstance(m["name"], str)),
+                 profile_act, profile_show, ":profile, :profile save [NAME] or :profile reload",
+                 "profile takes 'save': true (and 'name') or 'reload': true", partial=True),
     FrontCommand("panels", nothing, lambda m: True, lambda e, m, front: {"panels": panel_rows(e.cfg), "home": os.path.join(e.cfg.home, "panels")},
                  lambda e, m, r: panel_lines(r["panels"]), ":panels", ""),
     FrontCommand("models", nothing, lambda m: True, models_act, models_show, ":models", partial=True),
@@ -1109,6 +1143,9 @@ Commands (on an empty buffer):
   :command_sets   list command sets, marking the ones in use
   :command_set NAME on|off  offer a blessed command set's scoped commands from the next message on, or stop
   :bless PATH     bless a skill, endpoint or profile
+  :profile        the running profile and what this session changed in it (skills, command sets, model, coding)
+  :profile save [NAME]  save those into ~/.config/hoplon/profiles/NAME.json, blessed (NAME: a new profile)
+  :profile reload  after you edit and bless the profile: its persona from the next message on
   :sandbox        where hoplon and your commands run: in a sandbox or on this host
   :help           this text            :quit         leave"""
 
@@ -1267,13 +1304,15 @@ class Repl:
                     self.send("\n".join(buf))
                     buf = []
                     continue
-                return EXIT_OK
+                if self.leave_ok():
+                    return EXIT_OK
+                continue
             except KeyboardInterrupt:
                 print("^C (buffer cleared)" if buf else "^C (:quit to leave)")
                 buf = []
                 continue
             if not buf and line.startswith(":"):
-                if self.command(line) == "quit":
+                if self.command(line) == "quit" and self.leave_ok():
                     return EXIT_OK
                 continue
             if line.strip() == "..":
@@ -1282,6 +1321,26 @@ class Repl:
                 buf = []
                 continue
             buf.append(line)
+
+    def leave_ok(self):
+        """Leaving with unsaved changes to the running profile asks first: save them, discard them, or stay."""
+        st = profile_state(self.e)
+        if not (st["name"] and st["changes"]):
+            return True
+        while True:
+            try:
+                ans = input(f"The profile {one_line(st['name'])[0]} has unsaved changes "
+                            f"({' '.join(one_line(c)[0] for c in st['changes'])}). [s]ave, [d]iscard or [c]ancel? ")
+            except EOFError:
+                return True
+            except KeyboardInterrupt:
+                return False
+            ans = ans.strip().lower()[:1]
+            if ans == "s":
+                repl_command(FRONT_COMMANDS["profile"], self.e, "save")
+                return not profile_state(self.e)["changes"]
+            if ans in ("d", "c"):
+                return ans == "d"
 
     def send(self, text, attachments=None):
         att = attachments if attachments is not None else self.attachments
@@ -1531,7 +1590,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
              "host": socket.gethostname(), "user": user, "uid": uid, "remote": remote,
              "features": ["proposals", "decisions", "attach", "register_tools", "compact", "context", "coding",
                           "fixtures", "leftovers", "not_secret", "images", "panels",
-                          "unregister_tools",
+                          "unregister_tools", "profile",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
                           "models", "command_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress"],
              "endpoint": engine.endpoint.info(),
@@ -1583,7 +1642,12 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
     ui.start_listening()        # now, so a stop or the end of input is seen during a first turn too
     if first_prompt is not None:
         turn(first_prompt, attachments)
+    shown = None
     while True:
+        now_profile = profile_state(engine)       # whenever it changed: hoplon-tui shows what is unsaved
+        if now_profile != shown:
+            ui.emit({"type": "profile", **now_profile})
+            shown = now_profile
         msg = ui.read()
         if msg is None:
             return EXIT_OK
@@ -1862,6 +1926,7 @@ def main(argv=None):
             ui.notice(n)
         if session.resumed and session.coding and engine.coding_from == "session":
             ui.notice("coding mode is on for this session")
+        engine.saved_choices = session_choices(engine)     # what /profile counts changes from
 
         exit_on_signals()
         if args.json:

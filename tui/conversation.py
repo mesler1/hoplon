@@ -719,6 +719,8 @@ class Model:
         self.gen = None            # this turn's generated [tokens, seconds, estimated], summed over its requests
         self.exited = None         # hoplon's exit code once it has gone
         self.quit = False
+        self.profile_state = None     # hoplon's last profile event: name, path, own, changes (tui/features/profile.py)
+        self.quit_after_save = False  # "s" to the quit question: quit once the save is done
         self.shell = False         # a shell pane is there (inside hoplon-tui)
         self.shell_where = None
         self.shell_container = None  # the container tool the shell pane is running now (foreground_container)
@@ -998,8 +1000,9 @@ class Model:
                  else safe(model, 40)) or "?"
         parts = [f"{dim}{safe(ep.get('name')) or '?'}·#[fg=default]#[range=user|model]{T(bold=True)}"
                  f"{shown} ▾#[nobold]#[norange]"]
-        if prof.get("name"):
-            parts.append(f"{T('bronze')}{safe(prof['name'])}#[fg=default]")
+        name = (self.profile_state or {}).get("name") or prof.get("name")
+        if name:
+            parts.append(f"{T('bronze')}{safe(name)}{'*' if self.unsaved() else ''}#[fg=default]")
         if self.hello.get("session"):
             parts.append(f"{dim}{safe(self.hello['session'])}#[fg=default]")
         if self.exited is not None:
@@ -1244,9 +1247,22 @@ class Model:
                 self.blocks = []
                 self.note("this hoplon can't clear its context; only the screen was cleared", W)
         elif cmd in ("/quit", "/exit"):
-            self.quit = True
+            self.leave()
         else:
             self.note(f"unknown command {cmd} (/help lists them)", R)
+
+    def unsaved(self):
+        """The running profile's unsaved changes, or [] (none, or no profile)."""
+        st = self.profile_state or {}
+        return [clean(str(x)) for x in st.get("changes") or []] if st.get("name") else []
+
+    def leave(self):
+        """Quit, unless the running profile has unsaved changes and hoplon is still there to save them: then ask."""
+        if self.unsaved() and self.exited is None and not self.ask:
+            self.ask = {"kind": "profile_quit", "question": f"The profile {clean(self.profile_state['name'])} has "
+                        f"unsaved changes ({' '.join(self.unsaved())})."}
+        elif not self.ask or self.ask.get("kind") != "profile_quit":
+            self.quit = True
 
     def snapshot(self):
         """What the info panel shows. Proposal titles and details are escaped here and again where drawn."""
@@ -1254,10 +1270,11 @@ class Model:
         ep, sb, prof = h.get("endpoint") or {}, h.get("sandbox"), h.get("profile") or {}
         run = self.running_card()
         view = {
-            "session": {"endpoint": ep.get("name"), "model": ep.get("model"), "profile": prof.get("name"),
+            "session": {"endpoint": ep.get("name"), "model": ep.get("model"), "profile": (self.profile_state or {}).get("name") or prof.get("name"),
                         "session": h.get("session"), "sandbox": sb.get("name") if sb else None,
                         "shell_where": self.shell_where, "hoplon_where": hoplon_where(h)},
             "coding": self.coding, "busy": self.busy, "doing": self.doing if self.busy else None,
+            "unsaved": self.unsaved(),
             "context": list(self.context or (None, None)),
             "runner": self.runner and {"network": bool(self.runner.get("network")), "problem": self.runner.get("problem"),
                                        "image": self.runner.get("image")},
@@ -2012,6 +2029,10 @@ class App:
                 lines.append([("  It doesn't all fit here: ", W), ("y", A), (" or ", ""), ("v", A),
                               (" view it in full first   ", ""), ("e", A), (" edit   ", ""), ("n", A), (" cancel", "")])
                 return lines, None, "y or v view the whole command first · e edit · n or Esc cancel"
+            if ask["kind"] == "profile_quit":
+                return ([[(ask["question"], W)], [("  s", A), (" save them, then quit   ", ""), ("d", A),
+                                                   (" discard them and quit   ", ""), ("c", A), (" stay", "")]], None,
+                        "s save, then quit · d discard and quit · c or Esc stay")
             if ask["kind"] in ("fixtures_use", "fixtures_clear", "leftovers_clean", "not_secret"):
                 yes = {"fixtures_use": "use them", "fixtures_clear": "delete it",
                        "not_secret": "it holds none"}.get(ask["kind"], "remove them")
@@ -2199,7 +2220,7 @@ class App:
                 self.scroll = 0
         elif k == "\x04":
             if not ed.text:
-                m.quit = True
+                m.leave()
             else:
                 ed.delete()
         elif k == "\x03":
@@ -2212,7 +2233,7 @@ class App:
             elif m.busy and m.can_halt() and now - self.ctrl_c >= 2:
                 m.stop()                               # stopping the turn: a second Ctrl-C soon after still quits
             elif now - self.ctrl_c < 2:
-                m.quit = True
+                m.leave()
             else:
                 m.note("Ctrl-C again (or Ctrl-D) to quit" + (". hoplon's reply can't be interrupted yet." if m.busy else ""))
             self.ctrl_c = now
@@ -2310,7 +2331,7 @@ class App:
         elif t == "scroll":
             self.page(curses.KEY_PPAGE if msg.get("up") else curses.KEY_NPAGE)
         elif t == "quit":
-            self.m.quit = True
+            self.m.leave()
         elif t == "stop":
             self.m.stop()
         else:
@@ -2556,6 +2577,14 @@ class App:
             elif k in ("n", "\x1b"):
                 m.ask = None
                 m.note(f"{card.id}: not run")
+        elif ask["kind"] == "profile_quit":
+            if k in ("s", "d", "c", "n", "\x1b"):
+                m.ask = None
+            if k == "s":
+                m.quit_after_save = True
+                m.send({"type": "profile", "save": True})
+            elif k == "d":
+                m.quit = True
         elif ask["kind"] == "not_secret":
             m.ask = None
             if k == "y":

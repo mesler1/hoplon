@@ -761,6 +761,79 @@ PLAN_STEPS = [{"n": 1, "kind": "read", "path": "a.txt", "why": "look"},
               {"n": 4, "kind": "command", "command": "rm -rf build", "why": "clean"}]
 
 
+class TestProfile(unittest.TestCase):
+    def model(self):
+        m = C.Model()
+        m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m", "base_url": "u"},
+                  "profile": {"name": "coder"}, "sandbox": None, "features": ["profile"]})
+        m.handle({"type": "profile", "name": "coder", "path": "/h/profiles/coder.json", "own": True, "changes": []})
+        m.outbox.clear()
+        return m
+
+    def unsaved(self, m):
+        m.handle({"type": "profile", "name": "coder", "path": "/h/profiles/coder.json", "own": True,
+                  "changes": ["+slurm", "-bash"]})
+
+    def test_unsaved_changes_show_in_the_header_and_the_info_panel(self):
+        m = self.model()
+        self.assertNotIn("coder*", m.tmux_header())
+        self.unsaved(m)
+        self.assertIn("coder*", m.tmux_header())
+        self.assertEqual(m.snapshot()["unsaved"], ["+slurm", "-bash"])
+        m.submit("/profile")
+        self.assertEqual(m.outbox[-1], {"type": "profile"})
+        self.unsaved(m)
+        self.assertIn("unsaved +slurm -bash (/profile save)", text_of(m.blocks[-1], 200))
+
+    def test_save_and_save_as(self):
+        m = self.model()
+        m.submit("/profile save")
+        self.assertEqual(m.outbox[-1], {"type": "profile", "save": True})
+        m.submit("/profile save mine")
+        self.assertEqual(m.outbox[-1], {"type": "profile", "save": True, "name": "mine"})
+        m.handle({"type": "profile", "name": "mine", "path": "/h/profiles/mine.json", "own": True, "changes": [],
+                  "saved": "/h/profiles/mine.json"})
+        self.assertIn("mine", m.tmux_header())
+        self.assertEqual(m.snapshot()["session"]["profile"], "mine")
+        m.submit("/profile edit")
+        self.assertEqual(m.actions[-1], ("profile_edit", "/h/profiles/mine.json"))
+
+    def test_quitting_with_unsaved_changes_asks_save_discard_or_stay(self):
+        m = self.model()
+        self.unsaved(m)
+        m.submit("/quit")
+        self.assertEqual((m.quit, m.ask["kind"]), (False, "profile_quit"))
+        app = C.App.__new__(C.App)
+        app.m = m
+        app.answer("c")                                              # stay
+        self.assertEqual((m.quit, m.ask), (False, None))
+        m.submit("/quit")
+        app.answer("s")                                              # save, then quit once it is saved
+        self.assertEqual((m.outbox[-1], m.quit), ({"type": "profile", "save": True}, False))
+        m.handle({"type": "profile", "name": "coder", "path": "/h/profiles/coder.json", "own": True, "changes": [],
+                  "saved": "/h/profiles/coder.json"})
+        self.assertTrue(m.quit)
+
+    def test_a_refused_save_stays_and_discard_quits(self):
+        m = self.model()
+        self.unsaved(m)
+        app = C.App.__new__(C.App)
+        app.m = m
+        m.submit("/quit")
+        app.answer("s")
+        m.handle({"type": "error", "code": "profile", "message": "changed since this session loaded it"})
+        self.unsaved(m)
+        self.assertFalse(m.quit)
+        m.submit("/quit")
+        app.answer("d")
+        self.assertTrue(m.quit)
+
+    def test_without_a_profile_or_changes_quitting_just_quits(self):
+        m = self.model()
+        m.submit("/quit")
+        self.assertTrue(m.quit)
+
+
 class TestSandboxRuns(unittest.TestCase):
     RUNNER = {"engine": "podman", "image": "dev:1", "network": False, "timeout": 300, "problem": None}
 
@@ -1938,17 +2011,17 @@ class TestFeatures(unittest.TestCase):
 
     def test_all_built_in_features_load(self):
         on = F.load(core=C.CORE)
-        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless"])
+        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
         m = C.Model()
         self.assertEqual([f.name for f in m.features], [f.name for f in on])
-        self.assertEqual(list(m.commands())[-17:], ["/model", "/copy", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/commands", "/work", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless"])
+        self.assertEqual(list(m.commands())[-18:], ["/model", "/copy", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/commands", "/work", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile"])
         self.assertEqual(C.feature_requests(on), {"menu": {"model", "models", "copy", "raw", "system"},
                           "files": {"list", "view", "attach", "insert", "not_secret"}, "pipe": {"piped"}})
 
     def test_environment_disables_a_feature(self):
         m, warning = self.model(self.environ(HOPLON_TUI_DISABLE="copy, model"))
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless"])
+        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
         m.submit("/copy")
         self.assertIn("unknown command /copy (/help lists them)", text_of(m.blocks[-1]))
         m.submit("/help")
@@ -1964,7 +2037,7 @@ class TestFeatures(unittest.TestCase):
         self.write_config('{"disable": ["decline", "raw"]}')
         m, warning = self.model(self.environ())
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless"])
+        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
         m.submit("/decline")
         self.assertIn("unknown command /decline", text_of(m.blocks[-1]))
 
@@ -1976,7 +2049,7 @@ class TestFeatures(unittest.TestCase):
         for text in ("{not json", '{"disable": "copy"}', '["copy"]', '{"disable": [1]}'):
             self.write_config(text)
             m, warning = self.model(self.environ())
-            self.assertEqual(len(m.features), 17, text)
+            self.assertEqual(len(m.features), 18, text)
             self.assertIn("was ignored, so every feature is on", warning)
 
     def test_the_hub_refuses_the_requests_of_a_disabled_feature(self):

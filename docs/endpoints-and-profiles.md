@@ -51,6 +51,25 @@ model, default skills, sampling settings and coding mode:
   endpoint and skills that are blessed on their own. If any file changes, hoplon refuses it until you
   bless it again.
 
+## Saving a profile from a session
+
+What you switch during a session (skills, command sets, the model, coding mode) counts as unsaved changes to the
+running profile. `:profile` (`/profile` in hoplon-tui) lists them; hoplon-tui also marks the profile `coder*` in the
+header and lists the changes in the info panel. Quitting with unsaved changes asks: save, discard, or stay.
+
+- `:profile save` writes them into `~/.config/hoplon/profiles/NAME.json` and blesses it. Everything else in the
+  profile stays as you blessed it before, and each skill, command set and endpoint is blessed on its own, so
+  there is nothing new to review. A field the profile left out (to use `default_skills`, say) stays out unless you
+  changed it.
+- `:profile save NAME` saves them as a new profile, starting from the running one (or, with none, from the endpoint
+  alone and no persona). The session then goes on as that profile.
+- It always writes to your own `~/.config/hoplon/profiles/`, never to a profile found in another of `profile_dirs`:
+  your copy, found first, takes the name for you. It refuses to replace another profile of that name, or a file
+  that changed since the session loaded it.
+- `/profile edit` (hoplon-tui) opens your own copy in your editor, then `hoplon --bless` on it in a popup; once you
+  bless it, the persona is used from your next message. `:profile reload` does that last step after you edited and
+  blessed it yourself. Other fields you edited (the sandbox, say) take effect in a new session.
+
 ## Endpoint fields
 
 | Field | Required | What it takes |

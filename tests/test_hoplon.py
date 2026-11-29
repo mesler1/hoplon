@@ -582,6 +582,99 @@ class TestSkills(Tmp):
 
 
 
+class TestProfileSave(Tmp):
+    def engine(self, profile=None):
+        home = self.path("home", "hoplon")
+        for n in ("slurm", "bash"):
+            d = os.path.join(home, "skills", n)
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "SKILL.md"), "w") as f:
+                f.write(f"# {n}\n")
+            bless_path(home, d)
+        cfg = G.Config(home)
+        cfg.ensure()
+        prof = None
+        if profile is not None:
+            path = os.path.join(home, "profiles", "coder.json")
+            with open(path, "w") as f:
+                json.dump(dict({"name": "coder", "persona": "Be careful.", "skills": ["bash"]}, **profile), f)
+            bless_path(home, path)
+            prof = G.select_named(cfg, "profile", "coder")
+        ep = G.Endpoint({"name": "t", "base_url": "https://llm.example/v1", "model": "m"}, "t.json")
+        sess = G.Session(cfg)
+        sess.skills = list(prof.skills) if prof else []
+        eng = G.Engine(cfg, ep, sess, G.PlainUI(io.StringIO()), profile=prof)
+        eng.saved_choices = G.session_choices(eng)
+        return eng
+
+    def test_changes_are_counted_then_saved_and_blessed_in_place(self):
+        eng = self.engine({})
+        self.assertEqual(G.profile_state(eng)["changes"], [])
+        eng.set_skill("slurm", True)
+        eng.set_skill("bash", False)
+        st = G.profile_state(eng)
+        self.assertEqual((st["name"], st["own"], st["changes"]), ("coder", True, ["+slurm", "-bash"]))
+        path = G.save_profile(eng)
+        with open(path) as f:
+            data = json.load(f)
+        self.assertEqual((data["skills"], data["persona"]), (["slurm"], "Be careful."))
+        self.assertNotIn("coding", data)                     # left out and unchanged: still left out
+        self.assertEqual(G.select_named(eng.cfg, "profile", "coder").skills, ["slurm"])    # blessed
+        self.assertEqual(G.profile_state(eng)["changes"], [])
+        eng.set_skill("bash", True)
+        G.save_profile(eng)                                  # again: the session's own save isn't "changed on disk"
+        self.assertEqual(G.select_named(eng.cfg, "profile", "coder").skills, ["slurm", "bash"])
+
+    def test_a_new_profile_from_a_session_without_one(self):
+        eng = self.engine()
+        eng.set_skill("slurm", True)
+        st = G.profile_state(eng)
+        self.assertEqual((st["name"], st["changes"]), (None, ["+slurm"]))
+        with self.assertRaisesRegex(G.HoplonError, "save NAME"):
+            G.save_profile(eng)
+        G.save_profile(eng, "mine")
+        p = G.select_named(eng.cfg, "profile", "mine")
+        self.assertEqual((p.endpoint, p.skills, p.persona, eng.session.profile), ("t", ["slurm"], "", "mine"))
+
+    def test_what_would_lose_work_is_refused(self):
+        eng = self.engine({})
+        eng.set_skill("slurm", True)
+        with open(os.path.join(eng.cfg.home, "profiles", "other.json"), "w") as f:
+            f.write("{}")
+        with self.assertRaisesRegex(G.HoplonError, "already in"):
+            G.save_profile(eng, "other")
+        with open(eng.profile.path, "a") as f:
+            f.write(" ")                                     # edited since the session loaded it
+        with self.assertRaisesRegex(G.HoplonError, "changed since"):
+            G.save_profile(eng)
+        with self.assertRaisesRegex(G.HoplonError, "letters"):
+            G.save_profile(eng, "../x")
+
+    def test_reload_takes_the_new_persona_once_it_is_blessed(self):
+        eng = self.engine({})
+        with open(eng.profile.path, "w") as f:
+            json.dump({"name": "coder", "persona": "Be bold.", "skills": ["bash"], "coding": True}, f)
+        with self.assertRaisesRegex(G.HoplonError, "bless it first"):
+            G.reload_profile(eng)
+        bless_path(eng.cfg.home, eng.profile.path)
+        self.assertEqual(G.reload_profile(eng), ["coding"])
+        self.assertIn("Be bold.", eng.system()["content"])
+
+    def test_the_repl_command_and_quitting_with_unsaved_changes(self):
+        eng = self.engine({})
+        eng.set_skill("slurm", True)
+        repl, out = G.Repl(eng), io.StringIO()
+        with mock.patch.object(sys, "stdout", out):
+            repl.command(":profile")
+            with mock.patch("builtins.input", side_effect=["x", "c"]):
+                self.assertFalse(repl.leave_ok())
+            with mock.patch("builtins.input", return_value="s"):
+                self.assertTrue(repl.leave_ok())
+        self.assertIn("profile coder: unsaved +slurm (:profile save)", out.getvalue())
+        self.assertIn("saved and blessed", out.getvalue())
+        self.assertTrue(repl.leave_ok())                     # nothing unsaved: no question
+
+
 class TestFirstRun(Tmp):
     def run_hoplon(self, *args):
         env = dict(os.environ, XDG_CONFIG_HOME=self.path("xdg"))
