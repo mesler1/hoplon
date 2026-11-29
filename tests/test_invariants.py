@@ -233,7 +233,7 @@ class TestFrontCommands(unittest.TestCase):
     # front ends can't drift into taking different things.
     FORMS = {"coding": "on", "edits": "reset", "network": "", "fixtures": "add a.txt", "leftovers": "",
              "skills": "", "skill": "x on", "command_sets": "", "command_set": "x off", "models": "",
-             "model": "m", "clear": "", "compact": "-e", "not_secret": "a.txt", "panels": "", "profile": "save mine"}
+             "model": "m", "clear": "", "compact": "-e", "not_secret": "a.txt", "panels": "", "profile": "save mine", "merge": "diff"}
 
     def test_each_repl_form_is_a_message_json_accepts(self):
         self.assertEqual(sorted(self.FORMS), sorted(G.FRONT_COMMANDS))

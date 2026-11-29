@@ -2029,6 +2029,10 @@ class App:
                 lines.append([("  It doesn't all fit here: ", W), ("y", A), (" or ", ""), ("v", A),
                               (" view it in full first   ", ""), ("e", A), (" edit   ", ""), ("n", A), (" cancel", "")])
                 return lines, None, "y or v view the whole command first · e edit · n or Esc cancel"
+            if ask["kind"] == "work_merge":
+                return ([[(ask["question"], W)], [("  m", A), (" merge it   ", ""), ("d", A), (" look at the diff first   ",
+                                                   ""), ("k", A), (" keep the branch", "")]], None,
+                        "m merge · d diff · k or Esc keep it")
             if ask["kind"] == "profile_quit":
                 return ([[(ask["question"], W)], [("  s", A), (" save them, then quit   ", ""), ("d", A),
                                                    (" discard them and quit   ", ""), ("c", A), (" stay", "")]], None,
@@ -2577,6 +2581,12 @@ class App:
             elif k in ("n", "\x1b"):
                 m.ask = None
                 m.note(f"{card.id}: not run")
+        elif ask["kind"] == "work_merge":
+            w = m.feature("work")
+            if w:
+                w.answer(m, k)
+            else:
+                m.ask = None
         elif ask["kind"] == "profile_quit":
             if k in ("s", "d", "c", "n", "\x1b"):
                 m.ask = None

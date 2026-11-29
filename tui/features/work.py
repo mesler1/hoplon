@@ -35,10 +35,12 @@ def word(v):
 class Work(Feature):
     name = "work"
     commands = {"/work": "TASK: the model plans, then codes, tests and commits each item on a branch of its own "
-                         "· /work shows it · /work end stops it, even mid-reply"}
+                         "· /work shows it · /work end stops it, even mid-reply",
+                "/merge": "the last work session's branch into yours, once git finds no conflict · /merge diff first"}
     needs = "work"
     cant = "run work sessions"
-    events = ("work",)
+    events = ("work", "merge")
+    actions = ("work_diff",)
 
     def __init__(self):
         self.info = None           # the session's last state from hoplon, while one is on
@@ -48,9 +50,18 @@ class Work(Feature):
         self.since = None          # time.monotonic() when the session started
         self.item_since = None     # ... and when the current item did
         self.took = {}             # item number -> seconds it took, once it moved on
+        self.waiting = None        # the ended session's branch, while hoplon can merge it: branch, commands
 
     def command(self, m, cmd, arg):
         core = self.core
+        if cmd == "/merge":
+            if arg not in ("", "diff"):
+                m.note("usage: /merge, or /merge diff to look first", core.R)
+            elif "merge" not in ((m.hello or {}).get("features") or []):
+                m.note("this hoplon can't merge a work session's branch: merge it yourself", core.R)
+            else:
+                m.send({"type": "merge", **({"diff": True} if arg else {})})
+            return
         if not arg:
             self.show(m)
         elif arg == "end" and self.info is None and not self.starting:
@@ -108,8 +119,46 @@ class Work(Feature):
         part = f"item {cur} {took(now - self.item_since)} · " if cur and self.item_since is not None else ""
         return f"{part}all {took(now - self.since)}"
 
+    def merged(self, m, ev):
+        """hoplon's answer to merge: the diff to look at, or the branch merged."""
+        core = self.core
+        if "diff" in ev:
+            m.actions.append(("work_diff", str(ev["diff"])))
+            return
+        self.waiting = None
+        m.note(f"merged {core.one_row(str(ev.get('branch', '?')))} into {core.one_row(str(ev.get('merged', '?')))} "
+               f"as {core.one_row(str(ev.get('commit', '?')))[:12]}, and deleted the branch", core.D)
+
+    def ask_merge(self, m):
+        w = self.waiting
+        if w and not m.ask:
+            m.ask = {"kind": "work_merge", "question": f"Merge {w['branch']} into your branch?"}
+
+    def answer(self, m, k):
+        """A key for the work_merge question: m merge, d look first (then asked again), k or n keep it."""
+        core, w = self.core, self.waiting
+        if k not in ("m", "d", "k", "n", "\x1b") or not w:
+            return
+        m.ask = None
+        if k == "m":
+            m.send({"type": "merge"})
+        elif k == "d":
+            m.send({"type": "merge", "diff": True})
+        else:
+            self.waiting = None
+            m.note(f"kept {w['branch']}: /merge merges it later, or yourself:", core.Q)
+            for c in w["commands"]:
+                m.note(f"    {core.one_row(c)}")
+
+    def action(self, app, action):
+        app.view_text(f"{self.core.clean(action[1])}\n")
+        self.ask_merge(app.m)
+
     def event(self, m, ev):
         core = self.core
+        if ev.get("type") == "merge":
+            self.merged(m, ev)
+            return
         clean, state = core.clean, ev.get("state")
         self.starting = False
         now = time.monotonic()
@@ -193,11 +242,19 @@ class Work(Feature):
             if line.strip():
                 m.note(f"  {line.strip()}", core.Q)
         if isinstance(ev.get("commands"), list) and ev["commands"]:
-            m.note("  review and merge it yourself:", core.Q)
+            if "merge" in ((m.hello or {}).get("features") or []):
+                self.waiting = {"branch": branch, "commands": [str(c) for c in ev["commands"]]}
+                self.ask_merge(m)
+                if m.ask and m.ask.get("kind") == "work_merge":
+                    return
+            m.note("  review and merge it yourself" + (" (or /merge):" if self.waiting else ":"), core.Q)
             for c in ev["commands"]:
                 m.note(f"    {core.one_row(c)}")
 
     def error(self, m, ev):
+        if ev.get("code") == "merge" and self.waiting:      # refused: nothing changed, and the branch is still there
+            m.note(f"{self.core.clean(ev.get('message', ''))}. /merge tries again", self.core.R)
+            return True
         if ev.get("code") == "not_running" and self.ending:     # the answer to /work end: no session is on
             self.info, self.ending = None, False
             m.note("no work session is on", self.core.Q)

@@ -1338,6 +1338,58 @@ class TestWorkFeature(unittest.TestCase):
         m.submit("/work")
         self.assertIn("1. t", self.shown(m))
 
+    def ended(self, m):
+        m.handle({"type": "work", "state": "started", "branch": "hoplon/work-1", "base": "abc", "items": []})
+        m.handle({"type": "work", "state": "ended", "why": "done", "branch": "hoplon/work-1", "commits": ["c1 one"],
+                  "commands": ["git log --stat abc..hoplon/work-1", "git merge hoplon/work-1"]})
+
+    def test_a_finished_session_asks_to_merge_and_m_merges(self):
+        m = self.model(("work", "merge"))
+        self.ended(m)
+        self.assertEqual(m.ask["kind"], "work_merge")
+        self.assertNotIn("git merge", self.shown(m))                  # asked instead of listed
+        app = C.App.__new__(C.App)
+        app.m = m
+        app.answer("m")
+        self.assertEqual((m.outbox[-1], m.ask), ({"type": "merge"}, None))
+        m.handle({"type": "merge", "branch": "hoplon/work-1", "merged": "main", "commit": "f00d123"})
+        self.assertIn("merged hoplon/work-1 into main as f00d123, and deleted the branch", self.shown(m, 1))
+        m.submit("/merge diff")
+        self.assertEqual(m.outbox[-1], {"type": "merge", "diff": True})
+
+    def test_d_shows_the_diff_then_asks_again_and_k_keeps_the_branch(self):
+        m = self.model(("work", "merge"))
+        self.ended(m)
+        app = C.App.__new__(C.App)
+        app.m = m
+        app.answer("d")
+        self.assertEqual(m.outbox[-1], {"type": "merge", "diff": True})
+        m.handle({"type": "merge", "branch": "hoplon/work-1", "diff": "+fixed\x1b[2J\n"})
+        shown = []
+        app.view_text = shown.append
+        m.feature("work").action(app, m.actions.pop())
+        self.assertEqual(shown, ["+fixed\\x1b[2J\n\n"])                  # cleaned for the pager
+        self.assertEqual(m.ask["kind"], "work_merge")                  # asked again
+        app.answer("k")
+        self.assertIsNone(m.ask)
+        self.assertIn("kept hoplon/work-1: /merge merges it later", self.shown(m, 3))
+        self.assertIn("git merge hoplon/work-1", self.shown(m, 1))
+
+    def test_a_refused_merge_says_why_and_a_hoplon_without_merge_lists_the_commands(self):
+        m = self.model(("work", "merge"))
+        self.ended(m)
+        app = C.App.__new__(C.App)
+        app.m = m
+        app.answer("m")
+        m.handle({"type": "error", "code": "merge", "message": "it would conflict with your branch in a.txt"})
+        self.assertIn("it would conflict with your branch in a.txt. /merge tries again", self.shown(m, 1))
+        m = self.model()
+        self.ended(m)
+        self.assertIsNone(m.ask)
+        self.assertIn("review and merge it yourself:", self.shown(m))
+        m.submit("/merge")
+        self.assertIn("can't merge", self.shown(m, 1))
+
     def test_the_session_and_each_item_are_timed(self):
         m = self.model()
         clock = [1000.0]
@@ -2037,7 +2089,7 @@ class TestFeatures(unittest.TestCase):
         self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
         m = C.Model()
         self.assertEqual([f.name for f in m.features], [f.name for f in on])
-        self.assertEqual(list(m.commands())[-18:], ["/model", "/copy", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/commands", "/work", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile"])
+        self.assertEqual(list(m.commands())[-19:], ["/model", "/copy", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/commands", "/work", "/merge", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile"])
         self.assertEqual(C.feature_requests(on), {"menu": {"model", "models", "copy", "raw", "system"},
                           "files": {"list", "view", "attach", "insert", "not_secret"}, "pipe": {"piped"}})
 

@@ -379,6 +379,7 @@ class Engine(Gate):
         self.commands = []       # command proposals shown in this process, newest last
         self.offered = offered
         self.saved_choices = None   # the profile choices at the start (or the last /profile save): session_choices
+        self.merge_ready = None     # the last work session's branch, until :merge merges it: top, branch, head
         self.skills = []
         self.skill_index = []    # [(name, description)] of every blessed skill, for the model's list
         self.images = []         # images you attached, waiting for your next message (attach_image)
@@ -673,6 +674,7 @@ class Engine(Gate):
                 problems.append(f"the copy could not be removed: {e}")
         if not removed:
             w.tree.keep()
+        self.merge_ready = {"top": w.tree.top, "branch": w.tree.branch, "head": w.tree.published} if keep else None
         self.audit.log("work_end", why=why, branch=w.tree.branch, kept=keep, commits=len(commits), unfinished=left,
                        removed=removed, problems=problems)
         self.work, self.wd = None, w.home
