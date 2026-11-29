@@ -805,7 +805,7 @@ class TestSandboxRuns(unittest.TestCase):
                   "network": False, "image": "dev:1", "auto": True})
         card = m.cards["p1"]
         self.assertEqual((card.state, m.pending), ("running", []))
-        self.assertIn("sandbox · offline", text_of(card))
+        self.assertIn("sandbox run · no network", text_of(card))
         self.assertIn("$ make test\\x1b[2J", text_of(card))
         m.handle({"type": "result", "id": "p1", "status": "error", "detail": "exit 1 in 2.0 s", "exit": 1,
                   "output": "".join(f"line {i}\n" for i in range(20)) + "\x1b]0;t\x07"})
@@ -824,7 +824,7 @@ class TestSandboxRuns(unittest.TestCase):
         m.handle({"type": "proposal", "id": "p1", "kind": "sandbox", "command": "pip install x", "reason": "r",
                   "network": True, "image": "dev:1"})
         self.assertEqual([c.id for c in m.pending], ["p1"])
-        self.assertIn("sandbox · ONLINE", text_of(m.cards["p1"]))
+        self.assertIn("sandbox run · NETWORK ON", text_of(m.cards["p1"]))
         m.decide(True)
         self.assertEqual(m.outbox[-1], {"type": "decision", "id": "p1", "decision": "accept"})
 

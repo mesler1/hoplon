@@ -561,7 +561,7 @@ class Card(Block):
                 "samples": "samples requested",
                 "skills": "switch on skills: " + ", ".join(row(n) for n in (ev.get("names") or [])[:5]
                                                            if isinstance(ev.get("names"), list)),
-                "sandbox": f"sandbox · {'ONLINE' if ev.get('network') else 'offline'}",
+                "sandbox": f"sandbox run · {'NETWORK ON' if ev.get('network') else 'no network'}",
                 "trusted": f"{row(ev.get('set', '?'))} · {row(ev.get('command', '?'))}"
                            + (" · read-only" if ev.get("access") == "read" else ""),
                 "plan": f"plan · {count(ev.get('steps'))} steps",
@@ -664,7 +664,7 @@ class Card(Block):
         k = self.ev.get("kind")
         if k in ("edit", "write"):
             return "⊡ the copy" if self.ev.get("work") or self.ev.get("in_copy") else "⊡→▲ your files"
-        return {"command": "⊡→▲ your shell", "trusted": "▲ runs live", "sandbox": "⊡ a throwaway run",
+        return {"command": "⊡→▲ your shell", "trusted": "▲ runs live", "sandbox": "⊡ throwaway copy",
                 "samples": "▲→⊡ from your side"}.get(k if isinstance(k, str) else None, "")
 
     def lines(self, w):
