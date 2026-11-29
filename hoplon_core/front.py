@@ -38,6 +38,9 @@ class PlainUI:
     def notice(self, msg):
         eprint(f"hoplon: {one_line(msg)[0]}")
 
+    def waiting(self, on):
+        pass                    # around each model call; TtyUI shows a spinner until the reply starts
+
     def progress(self, report):
         pass                    # the REPL shows the reply's text as it comes; hoplon-tui shows the rest
 
@@ -109,12 +112,49 @@ def place(kind, fields):
     user's side."""
     if kind in ("edit", "write"):
         return "⊡ the copy" if fields.get("work") or fields.get("in_copy") else "⊡→▲ your files"
-    return {"command": "⊡→▲ your shell", "trusted": "▲ runs live", "sandbox": "⊡ a throwaway run"}.get(kind, "")
+    return {"command": "⊡→▲ your shell", "trusted": "▲ runs live", "sandbox": "⊡ a copy"}.get(kind, "")
 
 
 def tagged(kind, fields):
     t = place(kind, fields)
     return f"{t} · " if t else ""
+
+
+class Spinner:
+    """A line on stderr that turns while the model is asked, saying what the reply is doing, until anything prints."""
+    FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+    def __init__(self, err=sys.stderr):
+        self.err, self.label, self.done, self.thread = err, "", threading.Event(), None
+
+    def start(self):
+        if self.thread or not self.err.isatty():
+            return
+        self.label, self.done = "waiting for the model", threading.Event()
+        self.thread = threading.Thread(target=self.spin, daemon=True)
+        self.thread.start()
+
+    def spin(self):
+        i, began = 0, time.monotonic()
+        while not self.done.wait(0.1 if i else 0):
+            self.err.write(f"\r\033[K{self.FRAMES[i % len(self.FRAMES)]} {self.label} · "
+                           f"{time.monotonic() - began:.0f}s")
+            self.err.flush()
+            i += 1
+
+    def stop(self):
+        if self.thread:
+            self.done.set()
+            self.thread.join()
+            self.thread = None
+            self.err.write("\r\033[K")
+            self.err.flush()
+
+    def report(self, r):
+        n = r.get("tokens", 0)
+        self.label = (f"thinking · ~{n:,} tokens" if r.get("phase") == "thinking" else
+                      f"writing {one_line(r.get('path') or r.get('tool') or 'a tool call')[0][-60:]} · "
+                      f"{r.get('bytes', 0):,} bytes" if r.get("phase") == "tool" else self.label)
 
 
 class TtyUI(PlainUI):
@@ -123,6 +163,21 @@ class TtyUI(PlainUI):
 
     def __init__(self, out=sys.stdout):
         super().__init__(out)
+        self.spinner = Spinner()
+
+    def waiting(self, on):
+        self.spinner.start() if on else self.spinner.stop()
+
+    def progress(self, report):
+        self.spinner.report(report)
+
+    def text(self, chunk):
+        self.spinner.stop()
+        super().text(chunk)
+
+    def notice(self, msg):
+        self.spinner.stop()
+        super().notice(msg)
 
     def show_samples(self, p):
         f = p.fields
@@ -342,6 +397,9 @@ class JsonUI:
         self.emit({"type": "text", "text": chunk})
 
     def text_end(self):
+        pass
+
+    def waiting(self, on):
         pass
 
     def progress(self, report):
@@ -966,7 +1024,7 @@ FRONT_COMMANDS = {c.name: c for c in [
                                   "next message"],
                  ":command_set NAME on|off", "command_set needs 'name' and 'on': true or false",
                  reply="command_sets"),
-    FrontCommand("panels", nothing, lambda m: True, lambda e, m, front: {"panels": panel_rows(e.cfg)},
+    FrontCommand("panels", nothing, lambda m: True, lambda e, m, front: {"panels": panel_rows(e.cfg), "home": os.path.join(e.cfg.home, "panels")},
                  lambda e, m, r: panel_lines(r["panels"]), ":panels", ""),
     FrontCommand("models", nothing, lambda m: True, models_act, models_show, ":models", partial=True),
     FrontCommand("model", lambda t: {"model": t} if t else None, lambda m: isinstance(m.get("model"), str),
@@ -1687,7 +1745,7 @@ def main(argv=None):
         if args.bless:
             if not sys.stdin.isatty():
                 raise HoplonError("blessing needs a terminal: it asks you to confirm you have read it", EXIT_USAGE)
-            return EXIT_OK if bless(cfg, args.bless, ask_yes) else EXIT_ERROR
+            return EXIT_OK if bless(cfg, args.bless, ask_yes, view=page) else EXIT_ERROR
         if args.new_endpoint:
             if not sys.stdin.isatty():
                 raise HoplonError("--new-endpoint needs a terminal: it asks you questions", EXIT_USAGE)

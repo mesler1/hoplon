@@ -805,7 +805,7 @@ class TestSandboxRuns(unittest.TestCase):
                   "network": False, "image": "dev:1", "auto": True})
         card = m.cards["p1"]
         self.assertEqual((card.state, m.pending), ("running", []))
-        self.assertIn("sandbox · offline", text_of(card))
+        self.assertIn("sandbox run · no network", text_of(card))
         self.assertIn("$ make test\\x1b[2J", text_of(card))
         m.handle({"type": "result", "id": "p1", "status": "error", "detail": "exit 1 in 2.0 s", "exit": 1,
                   "output": "".join(f"line {i}\n" for i in range(20)) + "\x1b]0;t\x07"})
@@ -824,7 +824,7 @@ class TestSandboxRuns(unittest.TestCase):
         m.handle({"type": "proposal", "id": "p1", "kind": "sandbox", "command": "pip install x", "reason": "r",
                   "network": True, "image": "dev:1"})
         self.assertEqual([c.id for c in m.pending], ["p1"])
-        self.assertIn("sandbox · ONLINE", text_of(m.cards["p1"]))
+        self.assertIn("sandbox run · NETWORK ON", text_of(m.cards["p1"]))
         m.decide(True)
         self.assertEqual(m.outbox[-1], {"type": "decision", "id": "p1", "decision": "accept"})
 
@@ -1938,17 +1938,17 @@ class TestFeatures(unittest.TestCase):
 
     def test_all_built_in_features_load(self):
         on = F.load(core=C.CORE)
-        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels"])
+        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless"])
         m = C.Model()
         self.assertEqual([f.name for f in m.features], [f.name for f in on])
-        self.assertEqual(list(m.commands())[-16:], ["/model", "/copy", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/commands", "/work", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels"])
+        self.assertEqual(list(m.commands())[-17:], ["/model", "/copy", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/commands", "/work", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless"])
         self.assertEqual(C.feature_requests(on), {"menu": {"model", "models", "copy", "raw", "system"},
                           "files": {"list", "view", "attach", "insert", "not_secret"}, "pipe": {"piped"}})
 
     def test_environment_disables_a_feature(self):
         m, warning = self.model(self.environ(HOPLON_TUI_DISABLE="copy, model"))
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels"])
+        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless"])
         m.submit("/copy")
         self.assertIn("unknown command /copy (/help lists them)", text_of(m.blocks[-1]))
         m.submit("/help")
@@ -1964,7 +1964,7 @@ class TestFeatures(unittest.TestCase):
         self.write_config('{"disable": ["decline", "raw"]}')
         m, warning = self.model(self.environ())
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels"])
+        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless"])
         m.submit("/decline")
         self.assertIn("unknown command /decline", text_of(m.blocks[-1]))
 
@@ -1976,7 +1976,7 @@ class TestFeatures(unittest.TestCase):
         for text in ("{not json", '{"disable": "copy"}', '["copy"]', '{"disable": [1]}'):
             self.write_config(text)
             m, warning = self.model(self.environ())
-            self.assertEqual(len(m.features), 16, text)
+            self.assertEqual(len(m.features), 17, text)
             self.assertIn("was ignored, so every feature is on", warning)
 
     def test_the_hub_refuses_the_requests_of_a_disabled_feature(self):
@@ -2825,6 +2825,28 @@ class TestHoplonTui(TmuxCase):
             time.sleep(0.5)
             self.assertNotIn("info", [t.split(" ")[0] for t in
                                       self.tmux("list-panes", "-t", "hoplon:0", "-F", "#{@hoplon_title}").split()])
+
+    def test_info_panel_scrolls_a_long_skill_list(self):
+        with FakeAPI([reply("hi")]) as api:
+            home = os.path.join(self.tmp, "cfg", "hoplon")
+            for i in range(60):
+                os.makedirs(os.path.join(home, "skills", f"sk{i:02}"))
+                with open(os.path.join(home, "skills", f"sk{i:02}", "SKILL.md"), "w") as f:
+                    f.write(f"# Skill {i}\n")
+            self.start(api)
+            info = self.panes()["info"]
+            self.tmux("send-keys", "-t", info, "r")
+            self.wait_for("sk00", pane="info")
+            self.wait_for("↓ ", pane="info")
+            self.assertNotIn("sk59", self.screen("info"))
+            self.tmux("send-keys", "-t", info, "End")
+            self.wait_for("sk59", pane="info")
+            self.assertNotIn("sk00", self.screen("info"))
+            self.tmux("send-keys", "-t", info, "Home")
+            self.wait_for("sk00", pane="info")
+            for _ in range(45):                                         # ↓ keeps the chosen skill in view
+                self.tmux("send-keys", "-t", info, "Down")
+            self.wait_for("sk45", pane="info")
 
     def test_click_a_shell_command_in_the_panel_to_share_it(self):
         with FakeAPI([reply("got it")]) as api:

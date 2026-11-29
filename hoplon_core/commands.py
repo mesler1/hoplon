@@ -654,9 +654,9 @@ class Panel:
         try:
             files = snapshot_skill(path)
             self.hash = hash_snapshot(files)
-            if not PANEL_NAME.fullmatch(name):
+            if not PANEL_NAME.fullmatch(name) or name == "install":
                 raise HoplonError("a panel's name (its directory's) must be a lowercase letter, then up to 30 "
-                                  "lowercase letters, digits or '-'")
+                                  "lowercase letters, digits or '-', and not 'install'")
             data = parse_json_bytes(files["panel.json"], os.path.join(path, "panel.json"))
             if not isinstance(data, dict):
                 raise HoplonError("panel.json must be an object")

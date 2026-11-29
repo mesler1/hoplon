@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""An example panel: the todo list in ./todo.txt, one item per line, under your working directory's name.
+"""An example panel: a todo list in ~/todo.txt (or $HOPLON_TODO_DIR/todo.txt), one item per line.
 
 Keys: ↑↓ choose · a add · d done (removes it) · i insert it in the input box · q close.
 Unlocked (/panel todo unlock), the model can read the list (list) and add to it (add, which asks you each time).
@@ -35,7 +35,7 @@ class Todo(pk.Panel):
 
     def lines(self, w):
         out = [[("Todo", pk.ACCENT), (f"  {len(self.items.items)} in {FILE}", pk.QUIET)], ""]
-        for _, item, chosen in self.items.rows(40):
+        for _, item, chosen in self.items.rows(self.height - len(out)):
             out.append([(("› " if chosen else "  ") + item, "chosen" if chosen else "")])
         return out
 

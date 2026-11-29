@@ -17,16 +17,25 @@ a lowercase letter, then up to 30 lowercase letters, digits or `-`. It holds a `
 }
 ```
 
-`name` is optional and must be the directory's name; `program` must be a file in the directory. A `.py` program runs
+`name` is optional and must be the directory's name (and not `install`); `program` must be a file in the directory. A `.py` program runs
 with the Python that runs hoplon-tui; any other must be executable. The repository has an example in `panels/todo/`.
 
 A panel runs as you, outside the sandbox, so hoplon-tui opens only a blessed one. Blessing covers the whole directory,
 like a skill: any change to any file in it means blessing it again.
 
+In hoplon-tui, `/panel install DIR` does both: it copies the directory into `~/.config/hoplon/panels/NAME/`
+(replacing an older copy, and leaving out `__pycache__` and `.git`), then opens `hoplon --bless` on the copy in a popup,
+where hoplon offers every file in the pager, then asks whether to bless it. At a terminal:
+
 ```sh
 cp -r panels/todo ~/.config/hoplon/panels/
 hoplon --bless ~/.config/hoplon/panels/todo
 ```
+
+The model can help you write a panel: switch on the `hoplon-panel` skill (in `skills/`) and describe what you want.
+It writes the files in your working directory through the usual proposals; it can't install or bless them, so
+`/panel install ./NAME` is always your own step. After any change, install it again: the old blessing no longer covers
+it.
 
 ## Commands
 
@@ -35,6 +44,7 @@ hoplon --bless ~/.config/hoplon/panels/todo
 | `/panels` | Every panel hoplon found: whether it is blessed, and closed, locked or unlocked. |
 | `/panel NAME` | Opens the panel as a tab, or goes to it if it is open. |
 | `/panel NAME close` | Ends the panel. |
+| `/panel install DIR` | Copies a panel into place and opens `hoplon --bless` on it in a popup. |
 | `/panel NAME unlock` | Lets the model read what the panel offers and call its functions. |
 | `/panel NAME lock` | Takes that back. |
 | `/panel` | As before: shows or hides the right column. |

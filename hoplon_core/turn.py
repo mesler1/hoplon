@@ -910,7 +910,11 @@ class Engine(Gate):
                 raise Halted
             self.ui.progress(report)
         client = self.active()[1]
-        msg, usage = client.chat(msgs, self.tools() if tools else None, text, max_tokens, progress)
+        self.ui.waiting(True)
+        try:
+            msg, usage = client.chat(msgs, self.tools() if tools else None, text, max_tokens, progress)
+        finally:
+            self.ui.waiting(False)
         self.ui.text_end()
         if client.generated:
             self.ui.generated(client.generated)

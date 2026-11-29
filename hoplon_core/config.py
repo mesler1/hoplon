@@ -612,8 +612,16 @@ def list_named(cfg, kind):
     return rows
 
 
-def bless(cfg, path, ask):
-    """Show what is being blessed and record its hash if the user confirms."""
+def text_or_none(data):
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def bless(cfg, path, ask, view=None):
+    """Show what is being blessed and record its hash if the user confirms. view(text): for a directory, offers its
+    files in full first (the pager), from the same read that is hashed, so what you can read is what you bless."""
     path = os.path.abspath(os.path.expanduser(path))
     if is_hook_path(cfg, path):
         return bless_hook(cfg, ask)
@@ -655,9 +663,14 @@ def bless(cfg, path, ask):
                   "panel. The model reaches it only while you unlock it.")
         entry = {"kind": "command_set" if cset else "panel" if panel else "skill", "name": os.path.basename(path),
                  "hash": h}
-        question = ("Have you read every command above, and may the model and you run them as shown?" if cset
-                    else f"Have you read every file above, and may hoplon-tui run {one_line(panel.program)[0]} as "
-                         "you?" if panel else "Have you read every file above, and do you want to use this skill?")
+        name = one_line(os.path.basename(path))[0]
+        if view and ask(f"Review its {len(files)} file{'s' if len(files) != 1 else ''} in the pager first?"):
+            view("\n".join(f"==== {f} ({len(files[f])} bytes) ====\n" + (text_or_none(files[f]) or
+                                                                         "(binary, not UTF-8: not shown)")
+                           for f in sorted(files)))
+        question = (f"Bless the command set {name}? The model and you can then run its commands as shown." if cset
+                    else f"Bless the panel {name}? hoplon-tui can then run {one_line(panel.program)[0]} as you."
+                    if panel else f"Bless the skill {name}?")
     else:
         raw = read_regular(path)
         h = hash_bytes(raw)

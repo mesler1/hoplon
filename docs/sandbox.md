@@ -118,7 +118,7 @@ changes, marked ⊡ (green) where it is isolated and ▲ where it is live:
 The shell pane's title says the same about your shell: `▲ LIVE: your shell on HOST` (`, over ssh`
 in remote mode), or `⊡ your shell, inside the podman sandbox`.
 A card names where approving it acts: `⊡→▲ your files` for an edit or write (`⊡ the copy` in a work
-session), `⊡→▲ your shell` for a command, `▲ runs live` for a trusted command and `⊡ a throwaway run`
+session), `⊡→▲ your shell` for a command, `▲ runs live` for a trusted command and `⊡ a copy`
 for a sandboxed one. The arrow marks a crossing from what the model sees to your side. The REPL puts
 the same tags before each proposal.
 

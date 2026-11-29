@@ -52,11 +52,14 @@ class Panel:
         self.link = None
         self.done = False
         self.offered = None        # the last context(), sent again when the panel connects
+        self.height = 24           # the rows lines() has before it scrolls: a List fits rows(self.height - header)
 
     # -- what you see
 
     def lines(self, w):
-        """The rows to draw, top first: each a string or a list of (text, style) segments. w is the pane's width."""
+        """The rows to draw, top first: each a string or a list of (text, style) segments. w is the pane's width.
+        More rows than self.height scroll (the wheel, PgUp, PgDn, Home, End); a List that fits rows(self.height - n)
+        keeps its chosen row in view itself, and then takes PgUp and PgDn."""
         return []
 
     def key(self, k):
@@ -64,7 +67,7 @@ class Panel:
         return k not in ("q", "Q")
 
     def click(self, row):
-        """A click on a row of lines()."""
+        """A click on a row of lines() (counted from the first, however far it is scrolled)."""
 
     def update(self, msg):
         """A message from hoplon-tui other than a call (for example "refused")."""
@@ -169,6 +172,68 @@ class List:
         return [(i, self.items[i], i == self.sel) for i in range(self.top, min(self.top + h, len(self.items)))]
 
 
+WHEEL_UP = getattr(curses, "BUTTON4_PRESSED", 0)
+WHEEL_DOWN = getattr(curses, "BUTTON5_PRESSED", 0)
+WHEEL_STEP = 3
+SCROLL_KEYS = (curses.KEY_PPAGE, curses.KEY_NPAGE, curses.KEY_HOME, curses.KEY_END)
+
+
+class Scroll:
+    """Which rows of a view taller than its pane show. The wheel, PgUp, PgDn, Home and End move it; show(row) brings
+    one row into view (the chosen one, after the arrow keys). Rows above and below are counted in hint()."""
+
+    def __init__(self):
+        self.top, self.n, self.h = 0, 0, 1
+
+    def window(self, rows, h):
+        """The rows that fit in h lines, from top."""
+        self.n, self.h = len(rows), max(h, 1)
+        self.clamp()
+        return rows[self.top:self.top + self.h]
+
+    def clamp(self):
+        self.top = max(0, min(self.top, self.n - self.h))
+
+    def over(self):
+        return self.n > self.h
+
+    def show(self, row):
+        if row is not None:
+            self.top = min(max(self.top, row - self.h + 1), row)
+            self.clamp()
+
+    def move(self, by):
+        self.top += by
+        self.clamp()
+
+    def key(self, k):
+        """PgUp, PgDn, Home, End, while the view is taller than the pane; True if it took the key."""
+        step = {curses.KEY_PPAGE: -(self.h - 1) or -1, curses.KEY_NPAGE: (self.h - 1) or 1,
+                curses.KEY_HOME: -self.n, curses.KEY_END: self.n}.get(k)
+        if step is None or not self.over():
+            return False
+        self.move(step)
+        return True
+
+    def wheel(self, b):
+        """A mouse event's buttons: True if it was the wheel (and the view scrolled, if it can)."""
+        if b & WHEEL_UP:
+            self.move(-WHEEL_STEP)
+        elif WHEEL_DOWN and b & WHEEL_DOWN:
+            self.move(WHEEL_STEP)
+        else:
+            return False
+        return True
+
+    def hint(self):
+        """"↑ 3 ↓ 12 · wheel, PgUp/PgDn" when rows are out of view, else ""."""
+        if not self.over():
+            return ""
+        below = self.n - self.top - self.h
+        return " ".join(x for x in (f"↑ {self.top}" if self.top else "", f"↓ {below}" if below else "") if x) + \
+            " · wheel, PgUp/PgDn"
+
+
 class Screen:
     """curses for a panel: hoplon-tui's colours, the mouse, and a one-line question at the bottom."""
 
@@ -184,9 +249,11 @@ class Screen:
                 curses.init_pair(i, fg, -1)
                 self.styles[style] = curses.color_pair(i)
         self.styles["chosen"] = curses.A_REVERSE
-        curses.mousemask(getattr(curses, "BUTTON1_PRESSED", 0) | getattr(curses, "BUTTON1_CLICKED", 0))
+        curses.mousemask(getattr(curses, "BUTTON1_PRESSED", 0) | getattr(curses, "BUTTON1_CLICKED", 0) | WHEEL_UP |
+                         WHEEL_DOWN)
         scr.keypad(True)
         scr.timeout(200)
+        self.scroll = Scroll()
         panel.ask = self.ask
 
     def ask(self, prompt, length=200):
@@ -208,7 +275,8 @@ class Screen:
     def draw(self):
         h, w = self.scr.getmaxyx()
         self.scr.erase()
-        for y, row in enumerate(self.p.lines(w - 1)[:h - 1]):
+        self.p.height = h - 1
+        for y, row in enumerate(self.scroll.window(self.p.lines(w - 1), h - 1)):
             x = 0
             for text, style in ([(row, "")] if isinstance(row, str) else row):
                 text = clean(str(text)).replace("\n", " ")
@@ -220,8 +288,8 @@ class Screen:
                     pass
                 x += width(text)
         try:
-            self.scr.addstr(h - 1, 0, fit(clean(self.p.msg or self.p.hint), w - 1), self.styles[Q] if Q in
-                            self.styles else 0)
+            hint = self.p.msg or " · ".join(x for x in (self.scroll.hint(), self.p.hint) if x)
+            self.scr.addstr(h - 1, 0, fit(clean(hint), w - 1), self.styles[Q] if Q in self.styles else 0)
         except curses.error:
             pass
         self.scr.refresh()
@@ -237,12 +305,15 @@ class Screen:
                 continue
             if k == curses.KEY_MOUSE:
                 try:
-                    _, _, y, _, _ = curses.getmouse()
+                    _, _, y, _, b = curses.getmouse()
                 except curses.error:
                     continue
-                self.p.click(y)
+                if not self.scroll.wheel(b):
+                    self.p.click(self.scroll.top + y)
             elif k != curses.KEY_RESIZE:
                 self.p.msg = ""
+                if k in SCROLL_KEYS and self.scroll.key(k):
+                    continue
                 if self.p.key(k) is False:
                     return
 

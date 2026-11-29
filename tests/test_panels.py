@@ -10,6 +10,7 @@ import shutil
 import sys
 import time
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_hoplon import G, Tmp, make_home  # noqa: E402
@@ -51,6 +52,20 @@ class TestFound(Core):
         with open(os.path.join(d, "p.py"), "a") as f:
             f.write("# changed\n")
         self.assertEqual(G.panel_rows(self.cfg)[0]["status"], "changed")
+
+    def test_the_review_is_offered_first_and_shows_what_is_blessed(self):
+        d = self.panel("todo")
+        asked, shown = [], []
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(G.bless(self.cfg, d, lambda q: asked.append(q) or True, view=shown.append))
+        self.assertEqual(asked, ["Review its 2 files in the pager first?",
+                                 "Bless the panel todo? hoplon-tui can then run p.py as you."])
+        self.assertIn("==== p.py (12 bytes) ====\nprint('hi')", shown[0])
+        asked.clear()
+        with contextlib.redirect_stdout(io.StringIO()):                   # no to the review: it just asks
+            G.bless(self.cfg, d, lambda q: asked.append(q) or False, view=shown.append)
+        self.assertEqual(len(asked), 2)
+        self.assertEqual(len(shown), 1)
 
     def test_a_bad_panel_json_is_listed_as_invalid_and_cant_be_blessed(self):
         for name, data in (("Bad", None), ("a", {"program": "missing.py"}), ("b", {"program": "../p.py"}),
@@ -223,6 +238,26 @@ class TestPanelkit(unittest.TestCase):
         p.handle({"type": "call", "id": "c3", "function": "nope"})
         self.assertFalse(sent[-1]["ok"])
 
+    def test_a_tall_view_scrolls_by_wheel_and_page_keys(self):
+        s, rows = PK.Scroll(), list(range(30))
+        self.assertEqual(s.window(rows, 10), rows[:10])
+        self.assertEqual(s.hint(), "↓ 20 · wheel, PgUp/PgDn")
+        self.assertTrue(s.wheel(PK.WHEEL_DOWN))
+        self.assertEqual(s.window(rows, 10)[0], 3)
+        self.assertFalse(s.wheel(PK.curses.BUTTON1_PRESSED))            # a click is not the wheel
+        self.assertTrue(s.key(PK.curses.KEY_NPAGE))
+        self.assertEqual(s.top, 12)
+        s.key(PK.curses.KEY_END)
+        self.assertEqual((s.window(rows, 10)[-1], s.hint()), (29, "↑ 20 · wheel, PgUp/PgDn"))
+        s.wheel(PK.WHEEL_DOWN)                                          # not past the end
+        self.assertEqual(s.top, 20)
+        s.show(2)
+        self.assertEqual(s.top, 2)
+        short = PK.Scroll()
+        short.window(rows[:5], 10)
+        self.assertFalse(short.key(PK.curses.KEY_NPAGE))                # a view that fits leaves PgDn to the panel
+        self.assertEqual(short.hint(), "")
+
     def test_the_list_keeps_the_chosen_row_in_view(self):
         lst = PK.List(range(10))
         for _ in range(7):
@@ -264,6 +299,90 @@ class TestSocket(unittest.TestCase):
             self.addCleanup(c.close)
             c.send({"type": "result"})
             self.assertEqual(self.received(1, timeout=0.3), [], role)
+
+
+INSTALL = __import__("features.panels", fromlist=["install"]).install
+BLESS = __import__("features.bless", fromlist=["popup_command"])
+
+
+class TestInstall(Core):
+    def src(self, dirname="todo", **data):
+        d = self.path(f"wd{len(os.listdir(self.tmp))}", dirname)
+        shutil.copytree(TODO, d)
+        if data:
+            with open(os.path.join(d, "panel.json"), "w") as f:
+                json.dump(dict({"program": "todo.py"}, **data), f)
+        return d
+
+    def test_copied_into_place_leaving_out_caches_then_listed_unblessed(self):
+        d = self.src()
+        os.makedirs(os.path.join(d, "__pycache__"))
+        with open(os.path.join(d, "__pycache__", "x.pyc"), "wb") as f:
+            f.write(b"x")
+        name, dest = INSTALL(d, self.panels)
+        self.assertEqual((name, dest), ("todo", os.path.join(self.panels, "todo")))
+        self.assertEqual(sorted(os.listdir(dest)), ["panel.json", "todo.py"])
+        self.assertEqual(G.panel_rows(self.cfg)[0]["status"], "unblessed")
+        self.assertEqual(sorted(os.listdir(self.panels)), ["todo"])         # no temporary directory left
+
+    def test_a_new_version_replaces_the_old_and_needs_blessing_again(self):
+        name, dest = INSTALL(self.src(), self.panels)
+        self.cfg.set_blessed(dest, {"kind": "panel", "name": "todo", "hash": G.hash_skill(dest)[0]})
+        d = self.src()
+        with open(os.path.join(d, "todo.py"), "a") as f:
+            f.write("# v2\n")
+        INSTALL(d, self.panels)
+        self.assertEqual(G.panel_rows(self.cfg)[0]["status"], "changed")
+        with open(os.path.join(dest, "todo.py")) as f:
+            self.assertIn("# v2", f.read())
+        self.assertEqual(sorted(os.listdir(self.panels)), ["todo"])
+
+    def test_what_could_never_be_a_panel_is_refused(self):
+        bad = self.src("x", name="install")
+        with self.assertRaises(ValueError):
+            INSTALL(bad, self.panels)
+        with self.assertRaises(ValueError):
+            INSTALL(self.src("x", name="Bad"), self.panels)
+        link = self.src()
+        os.symlink("/etc/passwd", os.path.join(link, "p"))
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            INSTALL(link, self.panels)
+        with self.assertRaisesRegex(ValueError, "is open"):
+            INSTALL(self.src(), self.panels, running={"todo"})
+        self.assertFalse(os.path.exists(os.path.join(self.panels, "todo")))
+        with self.assertRaises(G.HoplonError), contextlib.redirect_stdout(io.StringIO()):
+            G.bless(self.cfg, self.panel("install"), lambda q: True)
+
+
+class TestBlessCommand(unittest.TestCase):
+    def model(self):
+        m = C.Model()
+        m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m", "base_url": "u"},
+                  "sandbox": None, "features": ["panels"]})
+        m.outbox.clear()
+        return m
+
+    def test_one_path_that_exists(self):
+        m = self.model()
+        m.submit(f"/bless {TODO}")
+        self.assertEqual(m.actions[-1], ("bless", TODO))
+        for bad in ("", "/no/such/dir", "a b", "'open"):
+            m.actions.clear()
+            m.submit(f"/bless {bad}")
+            self.assertEqual(m.actions, [], bad)
+
+    def test_the_popup_runs_hoplon_bless_with_the_same_config(self):
+        with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/tmp/c f"}):
+            cmd = BLESS.popup_command(C, "/tmp/p q")
+        self.assertIn("env 'XDG_CONFIG_HOME=/tmp/c f'", cmd)
+        self.assertIn("--bless '/tmp/p q'", cmd)
+
+    def test_install_waits_for_where_panels_go(self):
+        m = self.model()
+        m.submit("/panel install ./todo")
+        self.assertEqual(m.outbox[-1], {"type": "panels"})
+        m.handle({"type": "panels", "panels": [], "home": "/h/panels"})
+        self.assertEqual(m.actions[-1], ("panel_install", os.path.abspath("todo")))
 
 
 @unittest.skipUnless(shutil.which("tmux") and shutil.which("script"), "needs tmux and script")
@@ -312,6 +431,27 @@ class TestInHoplonTui(TmuxCase):
             self.type("and now?")
             self.wait_for("Locked now.")
         self.assertNotIn("panel_todo_list", [t["function"]["name"] for t in api.requests[-1]["body"].get("tools", [])])
+
+    def test_install_and_bless_in_the_popup(self):
+        with FakeAPI([reply("hi")]) as api:
+            home = self.home = self.config(api)
+            src = os.path.join(self.wd, "todo")
+            shutil.copytree(TODO, src)
+            self.start(api, keep_home=True)
+            self.type("/panel install ./todo")
+            dest = os.path.join(home, "panels", "todo")
+            end = time.time() + 10
+            while time.time() < end and not os.path.exists(os.path.join(dest, "todo.py")):
+                time.sleep(0.1)
+            for answer in (b"n\r", b"y\r", b"\r"):     # no review in the pager, bless it, back to hoplon-tui
+                time.sleep(1.0)
+                self.proc.stdin.write(answer)
+                self.proc.stdin.flush()
+            self.wait_for("blessed it")
+            self.assertTrue(G.panel_rows(G.Config(home))[0]["blessed"])
+            time.sleep(1.0)                                       # the prompt pane has its focus back
+            self.type("/panel todo")
+            self.wait_for("open and locked")
 
 
 if __name__ == "__main__":

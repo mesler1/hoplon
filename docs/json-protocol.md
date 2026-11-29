@@ -76,7 +76,7 @@ reconnect to a new hoplon whose IDs start again at `p1`), not a wrapper that mea
 | `result` | `id`, `digest`, `status` (`ok`, `declined`, `error`), `output` | Answers a proposal for a tool the wrapper registered. |
 | `register_tools` | `tools`: a list of `{name, description, parameters}` | Adds tools the model can call. The wrapper performs them. Answered by `registered`. |
 | `unregister_tools` | `tools`: a list of names | Takes back tools the wrapper registered (hoplon-tui: a panel you locked or closed). Answered by `unregistered` with the names removed. Send it between replies. |
-| `panels` | | Answered by `panels`: your own hoplon-tui panels in `~/.config/hoplon/panels/`, each `{name, description, dir, program, status, blessed, error}`. hoplon only lists and blesses them; the wrapper runs them. See [panels](panels.md). |
+| `panels` | | Answered by `panels`: your own hoplon-tui panels in `~/.config/hoplon/panels/`, each `{name, description, dir, program, status, blessed, error}`, and `home`, the directory a panel installs into. hoplon only lists and blesses them; the wrapper runs them. See [panels](panels.md). |
 | `compact` | | Shrinks the conversation. Answered by `compacted`. |
 | `models` | | Answered by `models`: `current`, `aliases` (the endpoint's, `{name: model}`), and `models`, each `{"id", "context"}` (the server's list, `GET /models`, without names hoplon won't use). |
 | `model` | `model` (a name from `models`, or one of `aliases`) | Uses that model from the next message, on the same server. Answered by `model` (`endpoint`, `context`), or an `unknown_model` error. |
