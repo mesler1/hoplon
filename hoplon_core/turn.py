@@ -371,14 +371,16 @@ class Engine(Gate):
         self.counter = 0
         self.warned = False
         self.sandbox = sandbox_info()
+        self.runs_in = where_path(self.sandbox)
         self.box = Sandbox(profile.sandbox, os.getcwd(), ui.notice) if profile and profile.sandbox else None
         if self.box:
-            self.box.excused = cfg.not_secret
+            self.box.excused, self.box.where = cfg.not_secret, self.runs_in
         self.notifier = None     # the notify hook, set by main() when a person is at the terminal
         self.alerts = cfg.alerts  # False: the notify hook stays quiet (:alerts); it never runs under --json
         self.commands = []       # command proposals shown in this process, newest last
         self.offered = offered
         self.saved_choices = None   # the profile choices at the start (or the last /profile save): session_choices
+        self.merge_ready = None     # the last work session's branch, until :merge merges it: top, branch, head
         self.skills = []
         self.skill_index = []    # [(name, description)] of every blessed skill, for the model's list
         self.images = []         # images you attached, waiting for your next message (attach_image)
@@ -606,7 +608,7 @@ class Engine(Gate):
                 before["queue"], self.ui.queue = self.ui.queue, []
         self.clear_plan()
         self.wd = Workdir(tree.wd)
-        self.box.root = os.path.realpath(tree.wd)
+        self.box.root, self.box.where = os.path.realpath(tree.wd), self.runs_in + "/" + BOXED + "work"
         self.audit.log("work_start", branch=tree.branch, base=tree.base, path=tree.path, steps=self.work.steps,
                        planner=({"name": planner[0].name, "base_url": planner[0].base_url, "model": planner[0].model}
                                 if planner else None),
@@ -673,10 +675,11 @@ class Engine(Gate):
                 problems.append(f"the copy could not be removed: {e}")
         if not removed:
             w.tree.keep()
+        self.merge_ready = {"top": w.tree.top, "branch": w.tree.branch, "head": w.tree.published} if keep else None
         self.audit.log("work_end", why=why, branch=w.tree.branch, kept=keep, commits=len(commits), unfinished=left,
                        removed=removed, problems=problems)
         self.work, self.wd = None, w.home
-        self.box.root = os.path.realpath(w.home.root)
+        self.box.root, self.box.where = os.path.realpath(w.home.root), self.runs_in
         fx = getattr(self, "fixtures", None)
         if fx and fx.used_in_work:
             try:

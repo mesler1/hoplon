@@ -123,6 +123,39 @@ class WorkTest(FakePodman):
         self.assertIn("throwaway copy of the copy: offline", where)
         self.assertIn("out of reach for the whole session", where)
 
+    def test_merge_shows_the_diff_then_merges_the_branch_and_deletes_it(self):
+        turns = [call("propose_work_plan", goal="fix a", items=["change hi to fixed"]),
+                 call("edit_file", path="a.txt", old_text="hi", new_text="fixed", reason="r"),
+                 call("finish_item", n=1, summary="a.txt says fixed"),
+                 reply("Done.")]
+        root = self.repo()
+        with FakeAPI(turns) as api:
+            g = self.start(api)
+            g.until("hello")
+            g.send({"type": "merge"})
+            self.assertEqual(g.until("error")["code"], "merge")         # nothing is waiting yet
+            g.send({"type": "work", "task": "fix a"})
+            self.approve(g)
+            ended = g.until("work")
+            while ended["state"] != "ended":
+                ended = g.until("work")
+            g.until("done")
+            g.send({"type": "merge", "diff": True})
+            diff = g.until("merge")
+            self.assertEqual(diff["branch"], "hoplon/work-1")
+            self.assertIn("+fixed", diff["diff"])
+            self.assertIn("1. a.txt says fixed", diff["diff"])
+            g.send({"type": "merge"})
+            merged = g.until("merge")
+            g.send({"type": "merge"})
+            self.assertEqual(g.until("error")["code"], "merge")         # merged once only
+            g.close()
+        self.assertEqual((merged["branch"], merged["merged"]), ("hoplon/work-1", "main"))
+        with open(os.path.join(root, "a.txt")) as f:
+            self.assertEqual(f.read(), "fixed\n")
+        self.assertEqual(git(root, "branch", "--list", "hoplon/*"), "")
+        self.assertIn("work_merge", [e["event"] for e in self.audit()])
+
     def test_finish_needs_a_passing_test_and_a_change(self):
         turns = [call("propose_work_plan", goal="g", items=["one"]),
                  call("finish_item", n=1, summary="nothing yet"),
@@ -1519,6 +1552,75 @@ class TestWorkProfile(unittest.TestCase):
         self.assertIn("plans with endpoint big, which also sees the project", p.summary()[0])
         p = G.Profile({"name": "p", "sandbox": box, "work": {"planner": {"model": "m2"}}}, "p.json")
         self.assertIn("plans with model m2, on the same endpoint", p.summary()[0])
+
+
+class TestMergeWork(unittest.TestCase):
+    """merge_work in a real repository: it merges only what git says merges cleanly, and changes nothing otherwise."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        patch = mock.patch.dict(os.environ, {"HOME": self.tmp, "XDG_CONFIG_HOME": self.tmp})  # no ~/.gitconfig
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.root = os.path.join(self.tmp, "r")
+        os.makedirs(self.root)
+        git(self.root, "init", "-q", "-b", "main")
+        git(self.root, "config", "user.name", "t")
+        git(self.root, "config", "user.email", "t@t")
+        self.write("a.txt", "one\ntwo\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "start")
+        git(self.root, "switch", "-q", "-c", "hoplon/work-1")
+        self.write("a.txt", "one\nTWO\n")
+        git(self.root, "commit", "-q", "-am", "work")
+        self.head = git(self.root, "rev-parse", "HEAD").strip()
+        git(self.root, "switch", "-q", "main")
+
+    def tearDown(self):
+        subprocess.run(["rm", "-rf", "--", self.tmp], check=True)
+
+    def write(self, name, text):
+        with open(os.path.join(self.root, name), "w") as f:
+            f.write(text)
+
+    def read(self, name):
+        with open(os.path.join(self.root, name)) as f:
+            return f.read()
+
+    def test_a_clean_merge_beside_your_own_commit(self):
+        self.write("b.txt", "mine\n")
+        git(self.root, "add", "b.txt")
+        git(self.root, "commit", "-q", "-m", "mine")
+        into, commit = G.merge_work(self.root, "hoplon/work-1", self.head)
+        self.assertEqual(into, "main")
+        self.assertEqual(git(self.root, "rev-parse", "--short", "HEAD").strip(), commit)
+        self.assertEqual((self.read("a.txt"), self.read("b.txt")), ("one\nTWO\n", "mine\n"))
+        self.assertEqual(git(self.root, "branch", "--list", "hoplon/*"), "")
+
+    def test_a_conflict_is_refused_before_anything_changes(self):
+        self.write("a.txt", "one\nzwei\n")
+        git(self.root, "commit", "-q", "-am", "mine")
+        before = git(self.root, "rev-parse", "HEAD")
+        with self.assertRaisesRegex(G.HoplonError, "would conflict with your branch in a.txt: nothing was changed"):
+            G.merge_work(self.root, "hoplon/work-1", self.head)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), before)
+        self.assertEqual(self.read("a.txt"), "one\nzwei\n")
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+        self.assertIn("hoplon/work-1", git(self.root, "branch", "--list", "hoplon/*"))
+
+    def test_your_uncommitted_change_stays_and_the_merge_is_refused(self):
+        self.write("a.txt", "one\ntwo\nthree\n")
+        with self.assertRaisesRegex(G.HoplonError, "nothing was changed; the work is still on hoplon/work-1"):
+            G.merge_work(self.root, "hoplon/work-1", self.head)
+        self.assertEqual(self.read("a.txt"), "one\ntwo\nthree\n")
+        self.assertIn("hoplon/work-1", git(self.root, "branch", "--list", "hoplon/*"))
+
+    def test_a_moved_branch_or_a_detached_head_is_left_to_you(self):
+        with self.assertRaisesRegex(G.HoplonError, "moved or deleted since the session ended"):
+            G.merge_work(self.root, "hoplon/work-1", "0" * 40)
+        git(self.root, "switch", "-q", "--detach")
+        with self.assertRaisesRegex(G.HoplonError, "detached HEAD"):
+            G.merge_work(self.root, "hoplon/work-1", self.head)
 
 
 if __name__ == "__main__":

@@ -80,6 +80,7 @@ touch the system, and each part uses only the parts before it.
 | A panel's socket role sends only what a panel may | `tui/ipc.py: Hub._serve` | `test_panels.TestSocket.test_a_panel_may_only_send_what_a_panel_sends` |
 | A directory's files can be read in full before blessing, from the read that is hashed | `config.py: bless` | `test_panels.TestFound.test_the_review_is_offered_first_and_shows_what_is_blessed` |
 | hoplon-tui's `/bless` runs `hoplon --bless` in a terminal of its own | `tui/features/bless.py: Bless.action` | `test_panels.TestInHoplonTui.test_install_and_bless_in_the_popup` |
+| Merging a work session's branch changes nothing unless git finds no conflict first, and only the user asks for it | `sandbox.py: merge_work` | `test_work.TestMergeWork.test_a_conflict_is_refused_before_anything_changes` |
 | Saving a profile blesses only the session's own choices put into what was blessed, never over a changed file | `config.py: save_profile` | `test_hoplon.TestProfileSave.test_what_would_lose_work_is_refused` |
 | A panel installs only as a real directory with no symlinks | `tui/features/panels.py: install` | `test_panels.TestInstall.test_what_could_never_be_a_panel_is_refused` |
 

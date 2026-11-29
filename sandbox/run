@@ -20,6 +20,7 @@
 #   - hoplon's config lives in a sandbox-only directory, never the user's real ~/.config/hoplon
 #   - HOPLON_SANDBOX=<name> is set, so hoplon reports that commands run inside a sandbox, and
 #     HOPLON_SANDBOX_WORK_HOST=<host path of /work> so it (and the shell) can show where /work really is
+#   - HOPLON_WHERE gets this sandbox's step, after any it was given: 📦🌐hoplon, or 📦shell (📦🌐shell with --net)
 #   - only the key variable the endpoint names is passed in, by name (its value is never on a command line)
 #
 # Environment:
@@ -388,7 +389,7 @@ case "$mode" in
     echo "sandbox/run: hoplon in podman on this machine's OS; /work = $work; config = $state/config" >&2
     export_hook_vars
     exec "$podman" run "${common[@]}" "${mounts[@]}" "${tty_flags[@]}" "${keyflag[@]}" "${hook_flags[@]}" \
-      -e "HOPLON_SANDBOX_WORK_HOST=$work_shown" \
+      -e "HOPLON_SANDBOX_WORK_HOST=$work_shown" -e "HOPLON_WHERE=${HOPLON_WHERE:+$HOPLON_WHERE/}📦🌐hoplon" \
       -v "$work:/work" -v "$state/config:/home/hoplon/.config/hoplon" -w /work \
       --rootfs "$state/root" "$pybin" /opt/hoplon/hoplon "$@"
     ;;
@@ -418,11 +419,13 @@ case "$mode" in
     [[ -n "$shbin" ]] || die "no bash under a mounted directory (${ro_dirs[*]}); install bash in /usr or add its directory to HOPLON_SANDBOX_RO"
     netflags=(--network=none)
     netword=off
-    if [[ "$net" == default ]]; then netflags=(); netword=on; fi
+    step=📦shell
+    if [[ "$net" == default ]]; then netflags=(); netword=on; step=📦🌐shell; fi
     echo "sandbox/run: shell in podman on this machine's OS; /work = $work_shown; config = $state/config; network $netword" >&2
     export_hook_vars
     exec "$podman" run "${common[@]}" "${mounts[@]}" -it "${hook_flags[@]}" "${netflags[@]}" \
       -e "HOPLON_SANDBOX_WORK_HOST=$work_shown" -e "HOPLON_SANDBOX_NET=$netword" -e TERM \
+      -e "HOPLON_WHERE=${HOPLON_WHERE:+$HOPLON_WHERE/}$step" \
       -v "$work:/work" -v "$state/config:/home/hoplon/.config/hoplon" -w /work \
       --rootfs "$state/root" "$shbin" --noprofile --rcfile /opt/hoplon/sandbox/shellrc -i
     ;;

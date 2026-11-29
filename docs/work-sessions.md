@@ -32,7 +32,13 @@ and merge what you want, with git.
    model's short summary; its body names the plan item and holds the model's notes for later items.
 5. **At the end** hoplon commits anything left, removes the copy and shows the branch: its commits,
    the diff stat, and the commands to review it, merge it or delete it. hoplon never touches your
-   own branch. A session that changed nothing leaves no branch. If git fails here, or a file the
+   own branch unless you say so: hoplon-tui asks `m` merge it, `d` look at the diff first, or `k` keep the
+   branch, and `:merge` (`/merge`) merges it any time later (`:merge diff` to look first). The model can't
+   merge. Before merging, git checks for conflicts without changing anything: a merge that would conflict,
+   or overwrite an uncommitted change of yours, is refused and leaves everything as it was. A clean one is
+   made on the branch you have checked out (signed if your git config signs commits, with your hooks off as
+   in all of hoplon's git), and the session's branch is then deleted. It needs git 2.38 or newer. A session
+   that changed nothing leaves no branch. If git fails here, or a file the
    model wrote isn't in its commits (git ignores it, or it is inside a submodule's directory), the
    copy isn't deleted: hoplon says where it is, and what is committed still goes to the branch.
 
@@ -50,7 +56,8 @@ pauses. There is also a time
 limit, 2 hours without you by default. A message from you, such as "go on", gives a fresh budget
 and time. `:work end` (or exiting hoplon) ends the session; `:work` shows how far it has got. In
 hoplon-tui, `/work TASK`, `/work` and `/work end` do the same, and the info panel's WORK section shows
-the branch and each item as it is committed. Ctrl-C or `/stop` stops the turn, including a running
+the branch and each item as it is committed, with clocks: how long the current item and the whole session have run
+(`item 3 4m12s · all 18m05s`), and beside each finished item, how long it took. Ctrl-C or `/stop` stops the turn, including a running
 test, and the session pauses; `/work end` works mid-turn too, and quitting hoplon-tui ends the
 session the same way, as does a SIGTERM or SIGHUP to hoplon.
 

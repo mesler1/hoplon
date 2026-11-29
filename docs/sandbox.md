@@ -109,8 +109,8 @@ changes, marked ⊡ (green) where it is isolated and ▲ where it is live:
   image (or `this host's OS`), `⊡ RUNNING p3 · 12s` during a run, `can't run: …`, or `none` when the profile has no sandbox
   and the model's commands are only proposed.
 - `your commands`: the commands you approve, which run in your shell. Usually `▲ this host, no sandbox`.
-- `hoplon itself`: `▲ this host`, the usual way to run it, or `⊡ in the podman sandbox` under
-  `sandbox/run`.
+- `hoplon itself`: `▲ this host`, the usual way to run it, or its path when it is sandboxed:
+  `📦🌐hoplon` under `sandbox/run` (see Run-location paths below).
 - `project files`: `▲ yours, edits ask`; `▲ yours, some edits don't ask` once you have let edits to
   some files apply without asking; or `⊡ copy hoplon/work-3` during a work session, which changes a
   copy on its own branch.
@@ -118,11 +118,24 @@ changes, marked ⊡ (green) where it is isolated and ▲ where it is live:
 The shell pane's title says the same about your shell: `▲ LIVE: your shell on HOST` (`, over ssh`
 in remote mode), or `⊡ your shell, inside the podman sandbox`.
 A card names where approving it acts: `⊡→▲ your files` for an edit or write (`⊡ the copy` in a work
-session), `⊡→▲ your shell` for a command, `▲ runs live` for a trusted command and `⊡ a copy`
-for a sandboxed one. The arrow marks a crossing from what the model sees to your side. The REPL puts
-the same tags before each proposal.
+session) and `▲ runs live` for a trusted command; the arrow marks a crossing from what the model sees
+to your side. A command or a sandboxed run shows its run-location path below hoplon: `cmd` for a
+command for your shell, `📦run` for the model's sandboxed run, `📦🌐run` for one with network, and
+`📦work/📦run` for one on a work session's copy. A run waiting for you to approve its network also
+says `NETWORK ON`. Opening a card (`v`) shows the whole path, hoplon's first: `📦🌐hoplon/📦run`. The
+REPL puts the same tags before each proposal, with the whole path.
 
-tmux's status line says `⊡ sandbox` when hoplon itself is sandboxed, `⊡ model's runs sandboxed` when
+**Run-location paths.** Each step of a path is a place something runs, inside the one before it.
+📦 marks a sandboxed step, and 🌐 right after it marks one with network; a step without 📦 is live,
+and no 🌐 means no network. A terminal without UTF-8 shows `(s)` and `(s+net)` instead. The path
+travels in the `HOPLON_WHERE` variable: `sandbox/run hoplon` adds `📦🌐hoplon` to it (hoplon needs the
+network to reach the model), `sandbox/run shell` adds `📦shell` (`📦🌐shell` with `--net`), a hoplon
+started anywhere else adds `hoplon`, and each of the model's runs gets hoplon's path with its own step
+added, so a hoplon inside one knows where it is. It is an indicator, like the rest of this section:
+anything can set the variable. When hoplon only detects a container (`/run/.containerenv`) without
+the variable, it takes it to have network.
+
+tmux's status line shows hoplon's path (`📦🌐hoplon`) when hoplon itself is sandboxed, `⊡ model's runs sandboxed` when
 only the model's runs are, `▲ no sandbox` otherwise, and `⏵ sandbox p3 12s` during a run. A running card counts its seconds. Ctrl-C on an
 empty input, or `/stop`, stops the run: hoplon-tui sends hoplon the `stop` message, which works in
 remote mode too (an older hoplon without it gets a SIGINT here, and in remote mode its run ends at

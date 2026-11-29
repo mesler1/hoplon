@@ -108,16 +108,16 @@ class PlainUI:
 
 
 def place(kind, fields):
-    """Where a proposal acts, as hoplon-tui's cards say it: ▲ live, ⊡ isolated, an arrow where it crosses to the
-    user's side."""
+    """Where a proposal acts, as hoplon-tui's cards say it (▲ live, ⊡ isolated, → crossing to your side), a run with
+    hoplon's whole path (📦 a sandboxed step, 🌐 one with network)."""
     if kind in ("edit", "write"):
         return "⊡ the copy" if fields.get("work") or fields.get("in_copy") else "⊡→▲ your files"
-    return {"command": "⊡→▲ your shell", "trusted": "▲ runs live", "sandbox": "⊡ a copy"}.get(kind, "")
+    run = {"command": "cmd", "sandbox": run_step(fields.get("network"), fields.get("in_copy"))}.get(kind)
+    return f"{where_path(sandbox_info())}/{run}" if run else {"trusted": "▲ runs live"}.get(kind, "")
 
 
 def tagged(kind, fields):
-    t = place(kind, fields)
-    return f"{t} · " if t else ""
+    return f"{t} · " if (t := place(kind, fields)) else ""
 
 
 class Spinner:
@@ -310,7 +310,8 @@ class TtyUI(PlainUI):
             if ev["unfinished"]:
                 eprint(f"  changes not yet finished were committed as {ev['unfinished']}")
             eprint(f"  branch {ev['branch']}:\n" + margin("\n".join(ev["commits"]) + "\n" + ev["stat"]))
-            eprint("  review and merge it yourself:\n" + "\n".join(f"    {c}" for c in ev["commands"]))
+            eprint("  :merge merges it into your branch (:merge diff to look first), or yourself:\n"
+                   + "\n".join(f"    {c}" for c in ev["commands"]))
 
     def result(self, p, status, note, output=None, **extra):
         if output:
@@ -714,6 +715,19 @@ def profile_act(e, m, front):
     return dict(profile_state(e), **more)
 
 
+def merge_act(e, m, front):
+    if not (r := e.merge_ready):
+        raise HoplonError("no work session's branch is waiting: none ended with commits, or it is merged", EXIT_USAGE,
+                          "merge")
+    if m.get("diff"):
+        text = run_git(["log", "-p", "--stat", "--no-ext-diff", "--reverse", f"HEAD..{r['head']}"], r["top"])[1]
+        return {"branch": r["branch"], "diff": text[:2_000_000] or "(your branch already has all of it)\n"}
+    into, commit = merge_work(r["top"], r["branch"], r["head"])
+    e.merge_ready = None
+    e.audit.log("work_merge", branch=r["branch"], into=into, commit=commit)
+    return {"branch": r["branch"], "merged": into, "commit": commit}
+
+
 def profile_show(e, m, r):
     if r.get("saved"):
         return [f"saved and blessed {one_line(r['saved'])[0]}"]
@@ -1058,6 +1072,11 @@ FRONT_COMMANDS = {c.name: c for c in [
                  and (m.get("name") is None or isinstance(m["name"], str)),
                  profile_act, profile_show, ":profile, :profile save [NAME] or :profile reload",
                  "profile takes 'save': true (and 'name') or 'reload': true", partial=True),
+    FrontCommand("merge", lambda t: {"": {}, "diff": {"diff": True}}.get(t),
+                 lambda m: m.get("diff") is None or isinstance(m["diff"], bool), merge_act,
+                 lambda e, m, r: [exact(r["diff"])[0]] if "diff" in r else
+                 [f"merged {one_line(r['branch'])[0]} into {one_line(r['merged'])[0]} ({r['commit']}), and deleted it"],
+                 ":merge, or :merge diff to look first", "merge takes 'diff': true or nothing"),
     FrontCommand("panels", nothing, lambda m: True, lambda e, m, front: {"panels": panel_rows(e.cfg), "home": os.path.join(e.cfg.home, "panels")},
                  lambda e, m, r: panel_lines(r["panels"]), ":panels", ""),
     FrontCommand("models", nothing, lambda m: True, models_act, models_show, ":models", partial=True),
@@ -1145,6 +1164,7 @@ Commands (on an empty buffer):
   :bless PATH     bless a skill, endpoint or profile
   :profile        the running profile and what this session changed in it (skills, command sets, model, coding)
   :profile save [NAME]  save those into ~/.config/hoplon/profiles/NAME.json, blessed (NAME: a new profile)
+  :merge [diff]   merge the last work session's branch into yours, once git finds no conflict; diff: look first
   :profile reload  after you edit and bless the profile: its persona from the next message on
   :sandbox        where hoplon and your commands run: in a sandbox or on this host
   :help           this text            :quit         leave"""
@@ -1590,7 +1610,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
              "host": socket.gethostname(), "user": user, "uid": uid, "remote": remote,
              "features": ["proposals", "decisions", "attach", "register_tools", "compact", "context", "coding",
                           "fixtures", "leftovers", "not_secret", "images", "panels",
-                          "unregister_tools", "profile",
+                          "unregister_tools", "profile", "merge",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
                           "models", "command_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress"],
              "endpoint": engine.endpoint.info(),
@@ -1601,14 +1621,14 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
              "resumed": engine.session.resumed, "coding": engine.session.coding,
              "coding_from": engine.coding_from if engine.session.coding else None,
              "coding_override": engine.coding_override if engine.session.coding else None, "cwd": os.getcwd(),
-             "sandbox": engine.sandbox, "audit": engine.audit.path,
+             "sandbox": engine.sandbox, "where": engine.runs_in, "audit": engine.audit.path,
              "runner": engine.box.info() if engine.box else None, "edits": engine.edits_info(),
              "skills": [s.name for s in engine.skills],
              "command_sets": [p.name for p in engine.command_sets],
              "tools": list(INTRINSICS)})
     engine.audit.log("start", mode="json", bundle=ran, endpoint=engine.endpoint.info(),
                      profile=engine.profile.name if engine.profile else None, session=engine.session.id,
-                     sandbox=engine.sandbox)
+                     sandbox=engine.sandbox, where=engine.runs_in)
     for n in after_hello:
         ui.notice(n)
     ui.emit({"type": "command_sets", "command_sets": engine.command_set_rows()})

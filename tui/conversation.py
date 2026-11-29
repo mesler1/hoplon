@@ -420,6 +420,28 @@ class Reply(Block):
         return [[]] + [[("● " if i == 0 else "  ", D)] + ln for i, ln in enumerate(body)]
 
 
+BOXED, NET = "\U0001F4E6", "\U0001F310"   # 📦 a sandboxed step; 🌐 right after it: that step has network
+
+
+def mark(path):
+    """A run-location path as this terminal can draw it: (s) and (s+net) for 📦 and 📦🌐 without UTF-8."""
+    if locale.getpreferredencoding(False).lower().replace("-", "") == "utf8":
+        return path
+    return path.replace(BOXED + NET, "(s+net)").replace(BOXED, "(s)")
+
+
+def run_step(network, work=False):
+    """A model's sandbox run, below hoplon: 📦run, 📦🌐run with network, 📦work/📦run on a work session's copy."""
+    return (BOXED + "work/" if work else "") + BOXED + (NET if network else "") + "run"
+
+
+def hoplon_path(h):
+    """hoplon's own path from its hello (📦🌐hoplon under sandbox/run), reduced to the characters a path has, as it
+    goes into tmux formats too. An older hoplon doesn't send it."""
+    got = re.sub(r"[^\w.+()/\U0001F4E6\U0001F310-]", "", str(h.get("where") or ""), flags=re.ASCII)[:200].strip("/")
+    return got or (BOXED + NET + "hoplon" if h.get("sandbox") else "hoplon")
+
+
 def hoplon_where(h):
     """Where hoplon itself runs, from its hello, when that is another host: (text, role), red for root. Else None."""
     if not h.get("remote"):
@@ -561,7 +583,7 @@ class Card(Block):
                 "samples": "samples requested",
                 "skills": "switch on skills: " + ", ".join(row(n) for n in (ev.get("names") or [])[:5]
                                                            if isinstance(ev.get("names"), list)),
-                "sandbox": f"sandbox run · {'NETWORK ON' if ev.get('network') else 'no network'}",
+                "sandbox": "sandbox run" + (" · NETWORK ON" if ev.get("network") and self.state == "waiting" else ""),
                 "trusted": f"{row(ev.get('set', '?'))} · {row(ev.get('command', '?'))}"
                            + (" · read-only" if ev.get("access") == "read" else ""),
                 "plan": f"plan · {count(ev.get('steps'))} steps",
@@ -659,13 +681,16 @@ class Card(Block):
     def full_text(self):
         return "\n".join(t for t, _ in self.body(full=True))
 
-    def place(self):
-        """Where approving this acts: ▲ live, ⊡ isolated, an arrow where it crosses from the model to your side."""
+    def place(self, base=None):
+        """Where approving this acts: ▲ live, ⊡ isolated, an arrow where it crosses from the model to your side. A run
+        is a path below hoplon (📦 a sandboxed step, 🌐 one with network): cmd, 📦run; base puts hoplon's path first."""
         k = self.ev.get("kind")
         if k in ("edit", "write"):
             return "⊡ the copy" if self.ev.get("work") or self.ev.get("in_copy") else "⊡→▲ your files"
-        return {"command": "⊡→▲ your shell", "trusted": "▲ runs live", "sandbox": "⊡ a copy",
-                "samples": "▲→⊡ from your side"}.get(k if isinstance(k, str) else None, "")
+        if k in ("command", "sandbox"):
+            run = "cmd" if k == "command" else run_step(self.ev.get("network"), self.ev.get("in_copy"))
+            return mark(f"{base}/{run}" if base else run)
+        return {"trusted": "▲ runs live", "samples": "▲→⊡ from your side"}.get(k if isinstance(k, str) else None, "")
 
     def lines(self, w):
         if self.state == "auto":
@@ -1059,8 +1084,8 @@ class Model:
             return f" {palette.band('patina', bold=True)}⏵ sandbox {card.id} {card.elapsed()}s#[default] │"
         if card:
             return f" {palette.band('patina', bold=True)}⏵ sandbox {card.elapsed()}s#[default] │"
-        if self.hello.get("sandbox"):
-            return f" {palette.band('patina')}⊡ sandbox#[default] │"
+        if BOXED in (where := hoplon_path(self.hello)):            # hoplon's own place: 📦🌐hoplon
+            return f" {palette.band('patina')}{mark(where)}#[default] │"
         if self.runner and not self.runner.get("problem"):
             return f" {palette.band('patina')}⊡ model's runs sandboxed#[default] │"
         return f" {palette.band('ember', bold=True)}▲ no sandbox#[default] │"
@@ -1272,7 +1297,8 @@ class Model:
         view = {
             "session": {"endpoint": ep.get("name"), "model": ep.get("model"), "profile": (self.profile_state or {}).get("name") or prof.get("name"),
                         "session": h.get("session"), "sandbox": sb.get("name") if sb else None,
-                        "shell_where": self.shell_where, "hoplon_where": hoplon_where(h)},
+                        "shell_where": self.shell_where, "hoplon_where": hoplon_where(h),
+                        "hoplon_path": mark(hoplon_path(h)), "hoplon_boxed": BOXED in hoplon_path(h)},
             "coding": self.coding, "busy": self.busy, "doing": self.doing if self.busy else None,
             "unsaved": self.unsaved(),
             "context": list(self.context or (None, None)),
@@ -2029,6 +2055,10 @@ class App:
                 lines.append([("  It doesn't all fit here: ", W), ("y", A), (" or ", ""), ("v", A),
                               (" view it in full first   ", ""), ("e", A), (" edit   ", ""), ("n", A), (" cancel", "")])
                 return lines, None, "y or v view the whole command first · e edit · n or Esc cancel"
+            if ask["kind"] == "work_merge":
+                return ([[(ask["question"], W)], [("  m", A), (" merge it   ", ""), ("d", A), (" look at the diff first   ",
+                                                   ""), ("k", A), (" keep the branch", "")]], None,
+                        "m merge · d diff · k or Esc keep it")
             if ask["kind"] == "profile_quit":
                 return ([[(ask["question"], W)], [("  s", A), (" save them, then quit   ", ""), ("d", A),
                                                    (" discard them and quit   ", ""), ("c", A), (" stay", "")]], None,
@@ -2577,6 +2607,12 @@ class App:
             elif k in ("n", "\x1b"):
                 m.ask = None
                 m.note(f"{card.id}: not run")
+        elif ask["kind"] == "work_merge":
+            w = m.feature("work")
+            if w:
+                w.answer(m, k)
+            else:
+                m.ask = None
         elif ask["kind"] == "profile_quit":
             if k in ("s", "d", "c", "n", "\x1b"):
                 m.ask = None
@@ -2864,7 +2900,8 @@ class App:
 
     def view(self, card):
         """Show a proposal in full in a pager: cleaned text, so nothing in it reaches the terminal raw."""
-        ok = self.view_text(f"{card.id}: {card.title()}\n\n{card.full_text()}\n")
+        place = card.place(hoplon_path(self.m.hello or {}))       # the whole path, once it leaves the card
+        ok = self.view_text(f"{card.id}: {f'{place} · ' if place else ''}{card.title()}\n\n{card.full_text()}\n")
         if ok:
             card.seen = True
         return ok

@@ -2,6 +2,8 @@
 own, in a copy of the repository, and commits it. Shown as notes in the conversation and a WORK section in the info
 panel; the branch is yours to review and merge when it ends."""
 
+import time
+
 from . import Feature
 
 
@@ -15,6 +17,16 @@ def number(v):
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
+def took(secs):
+    """A duration as the WORK section shows it: 42s, 4m12s, 1h05m."""
+    secs = max(int(secs), 0)
+    if secs < 60:
+        return f"{secs}s"
+    if secs < 3600:
+        return f"{secs // 60}m{secs % 60:02d}s"
+    return f"{secs // 3600}h{secs // 60 % 60:02d}m"
+
+
 def word(v):
     """A field hoplon sends as a short string (a role, a status): anything else counts as none."""
     return v if isinstance(v, str) else None
@@ -23,19 +35,33 @@ def word(v):
 class Work(Feature):
     name = "work"
     commands = {"/work": "TASK: the model plans, then codes, tests and commits each item on a branch of its own "
-                         "· /work shows it · /work end stops it, even mid-reply"}
+                         "· /work shows it · /work end stops it, even mid-reply",
+                "/merge": "the last work session's branch into yours, once git finds no conflict · /merge diff first"}
     needs = "work"
     cant = "run work sessions"
-    events = ("work",)
+    events = ("work", "merge")
+    actions = ("work_diff",)
 
     def __init__(self):
         self.info = None           # the session's last state from hoplon, while one is on
         self.last = None           # how the last one ended, for /work after it
         self.starting = False      # /work TASK was sent and hoplon hasn't said started, or refused, yet
         self.ending = False        # /work end was sent and hoplon hasn't answered yet
+        self.since = None          # time.monotonic() when the session started
+        self.item_since = None     # ... and when the current item did
+        self.took = {}             # item number -> seconds it took, once it moved on
+        self.waiting = None        # the ended session's branch, while hoplon can merge it: branch, commands
 
     def command(self, m, cmd, arg):
         core = self.core
+        if cmd == "/merge":
+            if arg not in ("", "diff"):
+                m.note("usage: /merge, or /merge diff to look first", core.R)
+            elif "merge" not in ((m.hello or {}).get("features") or []):
+                m.note("this hoplon can't merge a work session's branch: merge it yourself", core.R)
+            else:
+                m.send({"type": "merge", **({"diff": True} if arg else {})})
+            return
         if not arg:
             self.show(m)
         elif arg == "end" and self.info is None and not self.starting:
@@ -81,19 +107,77 @@ class Work(Feature):
         mark = {"done": "✓", "left out": "✗"}.get(word(it.get("status")), "▸" if it.get("n") == current else "·")
         commit = f"  {row(it['commit'])[:7]}" if it.get("commit") else ""
         n = number(it.get("n"))
-        return f"{mark} {n if n is not None else '?':>2}. {row(it.get('title', ''))}{commit}"
+        spent = self.took.get(n) if word(it.get("status")) == "done" else None
+        return f"{mark} {n if n is not None else '?':>2}. {row(it.get('title', ''))}{commit}" + \
+            (f" · {took(spent)}" if spent is not None else "")
+
+    def clock(self, w):
+        """How long the current item and the whole session have run: "item 3 4m12s · all 18m05s"."""
+        if self.since is None:
+            return ""
+        now, cur = time.monotonic(), number(w.get("current"))
+        part = f"item {cur} {took(now - self.item_since)} · " if cur and self.item_since is not None else ""
+        return f"{part}all {took(now - self.since)}"
+
+    def merged(self, m, ev):
+        """hoplon's answer to merge: the diff to look at, or the branch merged."""
+        core = self.core
+        if "diff" in ev:
+            m.actions.append(("work_diff", str(ev["diff"])))
+            return
+        self.waiting = None
+        m.note(f"merged {core.one_row(str(ev.get('branch', '?')))} into {core.one_row(str(ev.get('merged', '?')))} "
+               f"as {core.one_row(str(ev.get('commit', '?')))[:12]}, and deleted the branch", core.D)
+
+    def ask_merge(self, m):
+        w = self.waiting
+        if w and not m.ask:
+            m.ask = {"kind": "work_merge", "question": f"Merge {w['branch']} into your branch?"}
+
+    def answer(self, m, k):
+        """A key for the work_merge question: m merge, d look first (then asked again), k or n keep it."""
+        core, w = self.core, self.waiting
+        if k not in ("m", "d", "k", "n", "\x1b") or not w:
+            return
+        m.ask = None
+        if k == "m":
+            m.send({"type": "merge"})
+        elif k == "d":
+            m.send({"type": "merge", "diff": True})
+        else:
+            self.waiting = None
+            m.note(f"kept {w['branch']}: /merge merges it later, or yourself:", core.Q)
+            for c in w["commands"]:
+                m.note(f"    {core.one_row(c)}")
+
+    def action(self, app, action):
+        app.view_text(f"{self.core.clean(action[1])}\n")
+        self.ask_merge(app.m)
 
     def event(self, m, ev):
         core = self.core
+        if ev.get("type") == "merge":
+            self.merged(m, ev)
+            return
         clean, state = core.clean, ev.get("state")
         self.starting = False
+        now = time.monotonic()
         if state == "ended":
             self.ended(m, ev)
+            self.since = self.item_since = None
             return
+        if state == "started":
+            self.since, self.item_since, self.took = now, None, {}
+        was = number((self.info or {}).get("current"))
         self.info = {**(self.info or {}), **{k: v for k, v in ev.items() if k not in ("type", "state")}}
         if state == "context":
             self.info["role"] = ev.get("role")
             self.info["current"] = ev.get("item")
+        cur = number(self.info.get("current"))
+        if cur != was:                         # an item began: the last one's time is what it took
+            if was is not None and self.item_since is not None:
+                self.took[was] = now - self.item_since
+            self.item_since = now if cur is not None else None
         if state == "started":
             mins = (number(ev.get("time_limit")) or 0) // 60
             test = f"tests with {clean(str(ev['test']))}" if ev.get("test") else "no test command"
@@ -113,7 +197,10 @@ class Work(Feature):
             if done:
                 last = max(done, key=lambda it: number(it.get("n")) or 0)
                 commit = f" as {row(last['commit'])[:7]}" if last.get("commit") else ""
-                m.note(f"item {number(last.get('n')) or '?'} committed{commit}: {row(last.get('title', ''))}", core.D)
+                spent = self.took.get(number(last.get("n")))
+                spent = f" after {took(spent)}" if spent is not None else ""
+                m.note(f"item {number(last.get('n')) or '?'} committed{commit}{spent}: {row(last.get('title', ''))}",
+                       core.D)
             items = items_of(ev)
             nxt = number(ev.get("current"))
             if nxt and 0 < nxt <= len(items):
@@ -128,6 +215,8 @@ class Work(Feature):
         why = word(ev.get("why"))
         head = {"done": "work session done", "ended": "work session ended"}.get(
             why, f"work session ended ({core.one_row(str(ev.get('why')))})")
+        if self.since is not None:
+            head += f" after {took(time.monotonic() - self.since)}"
         self.info, self.ending = None, False
         for p in ev.get("problems") if isinstance(ev.get("problems"), list) else []:
             m.note(f"  {clean(str(p))}", core.R)
@@ -153,11 +242,19 @@ class Work(Feature):
             if line.strip():
                 m.note(f"  {line.strip()}", core.Q)
         if isinstance(ev.get("commands"), list) and ev["commands"]:
-            m.note("  review and merge it yourself:", core.Q)
+            if "merge" in ((m.hello or {}).get("features") or []):
+                self.waiting = {"branch": branch, "commands": [str(c) for c in ev["commands"]]}
+                self.ask_merge(m)
+                if m.ask and m.ask.get("kind") == "work_merge":
+                    return
+            m.note("  review and merge it yourself" + (" (or /merge):" if self.waiting else ":"), core.Q)
             for c in ev["commands"]:
                 m.note(f"    {core.one_row(c)}")
 
     def error(self, m, ev):
+        if ev.get("code") == "merge" and self.waiting:      # refused: nothing changed, and the branch is still there
+            m.note(f"{self.core.clean(ev.get('message', ''))}. /merge tries again", self.core.R)
+            return True
         if ev.get("code") == "not_running" and self.ending:     # the answer to /work end: no session is on
             self.info, self.ending = None, False
             m.note("no work session is on", self.core.Q)
@@ -186,6 +283,7 @@ class Work(Feature):
         if w is None:
             return
         view["work"] = {"branch": self.core.one_row(w.get("branch", "")), "status": self.status(w),
+                        "clock": self.clock(w),
                         "items": [self.item_line(it, w.get("current")) for it in items_of(w)]}
 
     def help(self, m):

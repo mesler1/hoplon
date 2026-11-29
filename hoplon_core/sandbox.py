@@ -286,6 +286,7 @@ class Sandbox:
         self.excused = dict                 # -> the not-secret digests (Config.not_secret), set by the Engine
         self.let_through = []               # set by masks()
         self.counter = 0
+        self.where = "hoplon"               # hoplon's path (where_path); its runs get HOPLON_WHERE one step below
 
     def problem(self):
         """Why the sandbox can't run anything here, or None."""
@@ -378,7 +379,8 @@ class Sandbox:
         return ([self.podman, "--log-level=error", "run", "--rm", f"--name={name}"] + pull + ["--init",
                  "--userns=keep-id", f"--user={os.getuid()}:{os.getgid()}", "--read-only", f"--tmpfs=/tmp:rw,size={SANDBOX_TMP},mode=1777",
                  "--cap-drop=all", "--security-opt=no-new-privileges", "--workdir=/work",
-                 "--env=HOME=/tmp", f"--env=HOPLON_CMD={command}", f"--env=HOPLON_GUARD={guard}"]
+                 "--env=HOME=/tmp", f"--env=HOPLON_CMD={command}", f"--env=HOPLON_GUARD={guard}",
+                 f"--env=HOPLON_WHERE={self.where}/{run_step(self.network)}"]
                 + net + limits + mounts + base + ["/bin/sh", "-c", _GUARD, "hoplon-guard"]
                 + [f"/work/{p}" for p in files + dirs])
 
@@ -728,6 +730,36 @@ class Copy:
             shutil.rmtree(self.home)
         except OSError as e:
             raise HoplonError(f"{self.home}: {e.strerror or e}", EXIT_USAGE, "work") from None
+
+
+def merge_work(top, branch, head):
+    """Merge a finished session's branch into the branch checked out in your repository top, then delete it: only
+    while it still points at head, the session's last commit, and only when git finds no conflict first (merge-tree
+    changes nothing), so a merge that would stop halfway is refused before it starts. Your uncommitted changes stay:
+    git refuses a merge that would overwrite one. Returns (the branch merged into, its new commit)."""
+    rc, out = run_git(["rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}"], top, ok=(0, 1))
+    if rc or out.strip() != head:
+        raise HoplonError(f"the branch {branch} was moved or deleted since the session ended: merge it yourself",
+                          EXIT_USAGE, "merge")
+    rc, into = run_git(["symbolic-ref", "-q", "--short", "HEAD"], top, ok=(0, 1))
+    if rc:
+        raise HoplonError("your repository has no branch checked out (a detached HEAD): merge it yourself",
+                          EXIT_USAGE, "merge")
+    rc, out = run_git(["merge-tree", "--write-tree", "--name-only", "HEAD", branch], top, ok=(0, 1, 129))
+    if rc:
+        raise HoplonError(("it would conflict with your branch in " + ", ".join(out.split("\n\n")[0].split("\n")[1:4])
+                           if rc == 1 else "this git can't check a merge first (it needs git 2.38)")
+                          + f": nothing was changed; the work is still on {branch}", EXIT_USAGE, "merge")
+    sign = any(run_git(["config", where, "--type=bool", "--get", "commit.gpgsign"], top, ok=(0, 1))[1].strip()
+               == "true" for where in ("--global", "--local"))       # GIT_SAFE turns signing off: put yours back
+    try:
+        run_git(["merge", "-q", "--no-edit", *(["-S"] if sign else []), branch], top)
+    except HoplonError as e:
+        if run_git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], top, ok=(0, 1))[0] == 0:
+            run_git(["merge", "--abort"], top)          # not expected after merge-tree, but never leave one half done
+        raise HoplonError(f"{e}: nothing was changed; the work is still on {branch}", EXIT_USAGE, "merge") from None
+    run_git(["branch", "-q", "-d", branch], top)
+    return into.strip(), run_git(["rev-parse", "--short", "HEAD"], top)[1].strip()
 
 
 class Work:

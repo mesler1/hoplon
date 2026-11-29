@@ -410,7 +410,7 @@ class TestModel(unittest.TestCase):
         m.submit("/decline")                                   # the latest
         self.assertEqual((m.cards["p2"].state, m.cards["p1"].state), ("declined", "shown"))
         self.assertEqual((m.cards["p2"].key, m.keyed(1).id), (None, "p1"))   # Alt+1 moves to what's still open
-        self.assertIn("p2 · ⊡→▲ your shell · command", text_of(m.cards["p2"]))
+        self.assertIn("p2 · cmd · command", text_of(m.cards["p2"]))
         self.assertNotIn("/run p2", text_of(m.cards["p2"]))
         m.submit("/decline p2")
         self.assertIn("p2 is declined", text_of(m.blocks[-1]))
@@ -455,7 +455,7 @@ class TestModel(unittest.TestCase):
         self.assertIsNone(m.cards["p2"].key)
         self.assertIsNone(m.keyed(10))
         head = text_of(m.cards["p11"])
-        self.assertIn("p11 · ⊡→▲ your shell · command · Alt+1", head)
+        self.assertIn("p11 · cmd · command · Alt+1", head)
         self.assertIn("click it, press Alt+1, or /run p11", head)
 
     def test_model_picker(self):
@@ -878,7 +878,7 @@ class TestSandboxRuns(unittest.TestCase):
                   "network": False, "image": "dev:1", "auto": True})
         card = m.cards["p1"]
         self.assertEqual((card.state, m.pending), ("running", []))
-        self.assertIn("sandbox run · no network", text_of(card))
+        self.assertIn("p1 · 📦run · sandbox run ─", text_of(card))          # no 🌐: no network
         self.assertIn("$ make test\\x1b[2J", text_of(card))
         m.handle({"type": "result", "id": "p1", "status": "error", "detail": "exit 1 in 2.0 s", "exit": 1,
                   "output": "".join(f"line {i}\n" for i in range(20)) + "\x1b]0;t\x07"})
@@ -932,11 +932,11 @@ class TestSandboxStatus(unittest.TestCase):
     a run."""
     RUNNER = TestSandboxRuns.RUNNER
 
-    def model(self, sandbox=None, runner=RUNNER, features=("interrupt",), remote=False):
+    def model(self, sandbox=None, runner=RUNNER, features=("interrupt",), remote=False, where=None):
         m = C.Model()
         m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m", "base_url": "u"},
                   "sandbox": sandbox, "coding": True, "runner": runner, "features": list(features), "remote": remote,
-                  "host": "h", "user": "u", "uid": 1000, "cwd": "/w"})
+                  "host": "h", "user": "u", "uid": 1000, "cwd": "/w", **({"where": where} if where else {})})
         m.outbox.clear()
         return m
 
@@ -952,7 +952,8 @@ class TestSandboxStatus(unittest.TestCase):
         return m.cards[pid]
 
     def test_panel_states(self):
-        self.assertIn("hoplon itself ⊡ in the podman sandbox", self.panel(self.model(sandbox={"name": "podman"})))
+        self.assertIn("hoplon itself 📦🌐hoplon", self.panel(self.model(sandbox={"name": "podman"})))
+        self.assertIn("hoplon itself 📦shell/hoplon", self.panel(self.model(where="📦shell/hoplon\x1b[2J#[x]")))
         text = self.panel(self.model())
         self.assertIn("hoplon itself ▲ this host", text)
         self.assertIn("model's runs  ⊡ sandboxed · offline\n              dev:1", text)
@@ -996,19 +997,37 @@ class TestSandboxStatus(unittest.TestCase):
         m = self.model()
         for pid, ev, want in (("p1", {"kind": "edit", "path": "a.py"}, "⊡→▲ your files · edit a.py"),
                               ("p2", {"kind": "edit", "path": "a.py", "work": True}, "⊡ the copy · edit a.py"),
-                              ("p3", {"kind": "command", "command": "ls"}, "⊡→▲ your shell · command"),
+                              ("p3", {"kind": "command", "command": "ls"}, "─ p3 · cmd · command"),
                               ("p4", {"kind": "trusted", "set": "slurm", "command": "jobs"}, "▲ runs live · slurm"),
                               ("p5", {"kind": "read", "path": "a.py"}, "─ p5 · read a.py"),
-                              ("p6", {"kind": "write", "path": "b.py", "in_copy": True}, "⊡ the copy · create b.py")):
+                              ("p6", {"kind": "write", "path": "b.py", "in_copy": True}, "⊡ the copy · create b.py"),
+                              ("p7", {"kind": "sandbox", "command": "make"}, "─ p7 · 📦run · sandbox run ─"),
+                              ("p8", {"kind": "sandbox", "command": "pip", "network": True},
+                               "─ p8 · 📦🌐run · sandbox run · NETWORK ON ─")):
             m.handle(dict(ev, type="proposal", id=pid, reason="r"))
             head = "".join(t for t, _ in m.cards[pid].lines(80)[1])
             self.assertIn(want, head)
+        m.cards["p8"].start(True)                         # approved: the 🌐 alone says it
+        self.assertIn("─ p8 · 📦🌐run · sandbox run ─", "".join(t for t, _ in m.cards["p8"].lines(80)[1]))
+        m.handle({"type": "proposal", "id": "p9", "kind": "sandbox", "command": "make", "reason": "r", "auto": True,
+                  "in_copy": True})
+        self.assertIn("─ p9 · 📦work/📦run · sandbox run ─", text_of(m.cards["p9"]))      # a work session's test run
+        with mock.patch.object(C.locale, "getpreferredencoding", return_value="ANSI_X3.4-1968"):
+            self.assertIn("─ p8 · (s+net)run", "".join(t for t, _ in m.cards["p8"].lines(80)[1]))
+            self.assertIn("─ p9 · (s)work/(s)run", text_of(m.cards["p9"]))
+        shown = []
+        app = C.App.__new__(C.App)
+        app.m, app.view_text = m, lambda text: shown.append(text) or True
+        m.hello["where"] = "📦🌐hoplon"
+        app.view(m.cards["p9"])
+        self.assertTrue(shown[0].startswith("p9: 📦🌐hoplon/📦work/📦run · sandbox run\n"))
 
     def test_tmux_status_holds_only_fixed_words_and_a_checked_id(self):
         self.assertEqual(C.Model().tmux_status(), "")
         self.assertIn("⊡ model's runs sandboxed", self.model().tmux_status())
         self.assertIn("▲ no sandbox", self.model(runner=None).tmux_status())
-        self.assertIn("⊡ sandbox", self.model(sandbox={"name": "podman"}).tmux_status())
+        self.assertIn("📦🌐hoplon#", self.model(sandbox={"name": "podman"}).tmux_status())
+        self.assertIn("]📦shell/hoplonfgred#[default]", self.model(where="📦shell/hoplon#[fg=red]").tmux_status())
         waiting = self.model(runner=None)
         waiting.submit("go")
         waiting.handle({"type": "proposal", "id": "p1", "kind": "write", "path": "a", "content": "x", "reason": "r",
@@ -1222,7 +1241,7 @@ class TestWorkFeature(unittest.TestCase):
                   "auto": True})
         self.assertIn("finish item 1: core  (work session)", text_of(m.cards["p3"], 100))
         m.handle({"type": "work", "state": "item", "items": done, "current": 2, "role": "item"})
-        self.assertIn("item 1 committed as 1234567: Core model", self.shown(m))
+        self.assertRegex(self.shown(m), r"item 1 committed as 1234567 after \d+s: Core model")
         self.assertIn("✓  1. Core model  1234567", self.panel(m))
         self.assertIn("next, item 2 of 2", self.shown(m))
         self.assertNotIn("\x1b", self.panel(m))
@@ -1337,6 +1356,81 @@ class TestWorkFeature(unittest.TestCase):
         self.assertIn("WORK", self.panel(m))
         m.submit("/work")
         self.assertIn("1. t", self.shown(m))
+
+    def ended(self, m):
+        m.handle({"type": "work", "state": "started", "branch": "hoplon/work-1", "base": "abc", "items": []})
+        m.handle({"type": "work", "state": "ended", "why": "done", "branch": "hoplon/work-1", "commits": ["c1 one"],
+                  "commands": ["git log --stat abc..hoplon/work-1", "git merge hoplon/work-1"]})
+
+    def test_a_finished_session_asks_to_merge_and_m_merges(self):
+        m = self.model(("work", "merge"))
+        self.ended(m)
+        self.assertEqual(m.ask["kind"], "work_merge")
+        self.assertNotIn("git merge", self.shown(m))                  # asked instead of listed
+        app = C.App.__new__(C.App)
+        app.m = m
+        app.answer("m")
+        self.assertEqual((m.outbox[-1], m.ask), ({"type": "merge"}, None))
+        m.handle({"type": "merge", "branch": "hoplon/work-1", "merged": "main", "commit": "f00d123"})
+        self.assertIn("merged hoplon/work-1 into main as f00d123, and deleted the branch", self.shown(m, 1))
+        m.submit("/merge diff")
+        self.assertEqual(m.outbox[-1], {"type": "merge", "diff": True})
+
+    def test_d_shows_the_diff_then_asks_again_and_k_keeps_the_branch(self):
+        m = self.model(("work", "merge"))
+        self.ended(m)
+        app = C.App.__new__(C.App)
+        app.m = m
+        app.answer("d")
+        self.assertEqual(m.outbox[-1], {"type": "merge", "diff": True})
+        m.handle({"type": "merge", "branch": "hoplon/work-1", "diff": "+fixed\x1b[2J\n"})
+        shown = []
+        app.view_text = shown.append
+        m.feature("work").action(app, m.actions.pop())
+        self.assertEqual(shown, ["+fixed\\x1b[2J\n\n"])                  # cleaned for the pager
+        self.assertEqual(m.ask["kind"], "work_merge")                  # asked again
+        app.answer("k")
+        self.assertIsNone(m.ask)
+        self.assertIn("kept hoplon/work-1: /merge merges it later", self.shown(m, 3))
+        self.assertIn("git merge hoplon/work-1", self.shown(m, 1))
+
+    def test_a_refused_merge_says_why_and_a_hoplon_without_merge_lists_the_commands(self):
+        m = self.model(("work", "merge"))
+        self.ended(m)
+        app = C.App.__new__(C.App)
+        app.m = m
+        app.answer("m")
+        m.handle({"type": "error", "code": "merge", "message": "it would conflict with your branch in a.txt"})
+        self.assertIn("it would conflict with your branch in a.txt. /merge tries again", self.shown(m, 1))
+        m = self.model()
+        self.ended(m)
+        self.assertIsNone(m.ask)
+        self.assertIn("review and merge it yourself:", self.shown(m))
+        m.submit("/merge")
+        self.assertIn("can't merge", self.shown(m, 1))
+
+    def test_the_session_and_each_item_are_timed(self):
+        m = self.model()
+        clock = [1000.0]
+        items = [{"n": 1, "title": "one", "status": "todo"}, {"n": 2, "title": "two", "status": "todo"}]
+        with mock.patch("time.monotonic", lambda: clock[0]):
+            m.handle({"type": "work", "state": "started", "branch": "b", "base": "abc", "items": []})
+            clock[0] += 30
+            self.assertIn("all 30s", self.panel(m))                       # planning: the session's time only
+            m.handle({"type": "work", "state": "plan", "items": items, "current": 1})
+            clock[0] += 252
+            self.assertIn("item 1 4m12s · all 4m42s", self.panel(m))
+            done = [dict(items[0], status="done", commit="c0ffee1"), items[1]]
+            m.handle({"type": "work", "state": "item", "items": done, "current": 2})
+            self.assertIn("item 1 committed as c0ffee1 after 4m12s: one", self.shown(m, 2))
+            clock[0] += 5
+            panel = self.panel(m)
+            self.assertIn("1. one  c0ffee1 · 4m12s", panel)
+            self.assertIn("item 2 5s · all 4m47s", panel)
+            clock[0] += 3600
+            m.handle({"type": "work", "state": "ended", "why": "done", "branch": "b", "commits": [], "commands": []})
+            self.assertIn("work session done after 1h04m: the work is on branch b", self.shown(m))
+            self.assertNotIn("WORK", self.panel(m))
 
     def test_how_a_session_ended_is_told_apart(self):
         m = self.model()
@@ -2014,7 +2108,7 @@ class TestFeatures(unittest.TestCase):
         self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
         m = C.Model()
         self.assertEqual([f.name for f in m.features], [f.name for f in on])
-        self.assertEqual(list(m.commands())[-18:], ["/model", "/copy", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/commands", "/work", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile"])
+        self.assertEqual(list(m.commands())[-19:], ["/model", "/copy", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/commands", "/work", "/merge", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile"])
         self.assertEqual(C.feature_requests(on), {"menu": {"model", "models", "copy", "raw", "system"},
                           "files": {"list", "view", "attach", "insert", "not_secret"}, "pipe": {"piped"}})
 
