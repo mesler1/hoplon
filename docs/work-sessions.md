@@ -50,7 +50,8 @@ pauses. There is also a time
 limit, 2 hours without you by default. A message from you, such as "go on", gives a fresh budget
 and time. `:work end` (or exiting hoplon) ends the session; `:work` shows how far it has got. In
 hoplon-tui, `/work TASK`, `/work` and `/work end` do the same, and the info panel's WORK section shows
-the branch and each item as it is committed. Ctrl-C or `/stop` stops the turn, including a running
+the branch and each item as it is committed, with clocks: how long the current item and the whole session have run
+(`item 3 4m12s · all 18m05s`), and beside each finished item, how long it took. Ctrl-C or `/stop` stops the turn, including a running
 test, and the session pauses; `/work end` works mid-turn too, and quitting hoplon-tui ends the
 session the same way, as does a SIGTERM or SIGHUP to hoplon.
 

@@ -1222,7 +1222,7 @@ class TestWorkFeature(unittest.TestCase):
                   "auto": True})
         self.assertIn("finish item 1: core  (work session)", text_of(m.cards["p3"], 100))
         m.handle({"type": "work", "state": "item", "items": done, "current": 2, "role": "item"})
-        self.assertIn("item 1 committed as 1234567: Core model", self.shown(m))
+        self.assertRegex(self.shown(m), r"item 1 committed as 1234567 after \d+s: Core model")
         self.assertIn("✓  1. Core model  1234567", self.panel(m))
         self.assertIn("next, item 2 of 2", self.shown(m))
         self.assertNotIn("\x1b", self.panel(m))
@@ -1337,6 +1337,29 @@ class TestWorkFeature(unittest.TestCase):
         self.assertIn("WORK", self.panel(m))
         m.submit("/work")
         self.assertIn("1. t", self.shown(m))
+
+    def test_the_session_and_each_item_are_timed(self):
+        m = self.model()
+        clock = [1000.0]
+        items = [{"n": 1, "title": "one", "status": "todo"}, {"n": 2, "title": "two", "status": "todo"}]
+        with mock.patch("time.monotonic", lambda: clock[0]):
+            m.handle({"type": "work", "state": "started", "branch": "b", "base": "abc", "items": []})
+            clock[0] += 30
+            self.assertIn("all 30s", self.panel(m))                       # planning: the session's time only
+            m.handle({"type": "work", "state": "plan", "items": items, "current": 1})
+            clock[0] += 252
+            self.assertIn("item 1 4m12s · all 4m42s", self.panel(m))
+            done = [dict(items[0], status="done", commit="c0ffee1"), items[1]]
+            m.handle({"type": "work", "state": "item", "items": done, "current": 2})
+            self.assertIn("item 1 committed as c0ffee1 after 4m12s: one", self.shown(m, 2))
+            clock[0] += 5
+            panel = self.panel(m)
+            self.assertIn("1. one  c0ffee1 · 4m12s", panel)
+            self.assertIn("item 2 5s · all 4m47s", panel)
+            clock[0] += 3600
+            m.handle({"type": "work", "state": "ended", "why": "done", "branch": "b", "commits": [], "commands": []})
+            self.assertIn("work session done after 1h04m: the work is on branch b", self.shown(m))
+            self.assertNotIn("WORK", self.panel(m))
 
     def test_how_a_session_ended_is_told_apart(self):
         m = self.model()

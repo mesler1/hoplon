@@ -2,6 +2,8 @@
 own, in a copy of the repository, and commits it. Shown as notes in the conversation and a WORK section in the info
 panel; the branch is yours to review and merge when it ends."""
 
+import time
+
 from . import Feature
 
 
@@ -13,6 +15,16 @@ def items_of(ev):
 
 def number(v):
     return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def took(secs):
+    """A duration as the WORK section shows it: 42s, 4m12s, 1h05m."""
+    secs = max(int(secs), 0)
+    if secs < 60:
+        return f"{secs}s"
+    if secs < 3600:
+        return f"{secs // 60}m{secs % 60:02d}s"
+    return f"{secs // 3600}h{secs // 60 % 60:02d}m"
 
 
 def word(v):
@@ -33,6 +45,9 @@ class Work(Feature):
         self.last = None           # how the last one ended, for /work after it
         self.starting = False      # /work TASK was sent and hoplon hasn't said started, or refused, yet
         self.ending = False        # /work end was sent and hoplon hasn't answered yet
+        self.since = None          # time.monotonic() when the session started
+        self.item_since = None     # ... and when the current item did
+        self.took = {}             # item number -> seconds it took, once it moved on
 
     def command(self, m, cmd, arg):
         core = self.core
@@ -81,19 +96,39 @@ class Work(Feature):
         mark = {"done": "✓", "left out": "✗"}.get(word(it.get("status")), "▸" if it.get("n") == current else "·")
         commit = f"  {row(it['commit'])[:7]}" if it.get("commit") else ""
         n = number(it.get("n"))
-        return f"{mark} {n if n is not None else '?':>2}. {row(it.get('title', ''))}{commit}"
+        spent = self.took.get(n) if word(it.get("status")) == "done" else None
+        return f"{mark} {n if n is not None else '?':>2}. {row(it.get('title', ''))}{commit}" + \
+            (f" · {took(spent)}" if spent is not None else "")
+
+    def clock(self, w):
+        """How long the current item and the whole session have run: "item 3 4m12s · all 18m05s"."""
+        if self.since is None:
+            return ""
+        now, cur = time.monotonic(), number(w.get("current"))
+        part = f"item {cur} {took(now - self.item_since)} · " if cur and self.item_since is not None else ""
+        return f"{part}all {took(now - self.since)}"
 
     def event(self, m, ev):
         core = self.core
         clean, state = core.clean, ev.get("state")
         self.starting = False
+        now = time.monotonic()
         if state == "ended":
             self.ended(m, ev)
+            self.since = self.item_since = None
             return
+        if state == "started":
+            self.since, self.item_since, self.took = now, None, {}
+        was = number((self.info or {}).get("current"))
         self.info = {**(self.info or {}), **{k: v for k, v in ev.items() if k not in ("type", "state")}}
         if state == "context":
             self.info["role"] = ev.get("role")
             self.info["current"] = ev.get("item")
+        cur = number(self.info.get("current"))
+        if cur != was:                         # an item began: the last one's time is what it took
+            if was is not None and self.item_since is not None:
+                self.took[was] = now - self.item_since
+            self.item_since = now if cur is not None else None
         if state == "started":
             mins = (number(ev.get("time_limit")) or 0) // 60
             test = f"tests with {clean(str(ev['test']))}" if ev.get("test") else "no test command"
@@ -113,7 +148,10 @@ class Work(Feature):
             if done:
                 last = max(done, key=lambda it: number(it.get("n")) or 0)
                 commit = f" as {row(last['commit'])[:7]}" if last.get("commit") else ""
-                m.note(f"item {number(last.get('n')) or '?'} committed{commit}: {row(last.get('title', ''))}", core.D)
+                spent = self.took.get(number(last.get("n")))
+                spent = f" after {took(spent)}" if spent is not None else ""
+                m.note(f"item {number(last.get('n')) or '?'} committed{commit}{spent}: {row(last.get('title', ''))}",
+                       core.D)
             items = items_of(ev)
             nxt = number(ev.get("current"))
             if nxt and 0 < nxt <= len(items):
@@ -128,6 +166,8 @@ class Work(Feature):
         why = word(ev.get("why"))
         head = {"done": "work session done", "ended": "work session ended"}.get(
             why, f"work session ended ({core.one_row(str(ev.get('why')))})")
+        if self.since is not None:
+            head += f" after {took(time.monotonic() - self.since)}"
         self.info, self.ending = None, False
         for p in ev.get("problems") if isinstance(ev.get("problems"), list) else []:
             m.note(f"  {clean(str(p))}", core.R)
@@ -186,6 +226,7 @@ class Work(Feature):
         if w is None:
             return
         view["work"] = {"branch": self.core.one_row(w.get("branch", "")), "status": self.status(w),
+                        "clock": self.clock(w),
                         "items": [self.item_line(it, w.get("current")) for it in items_of(w)]}
 
     def help(self, m):

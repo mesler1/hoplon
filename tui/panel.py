@@ -122,6 +122,8 @@ def view(st, w, sel):
         head("WORK")
         add([(fit(one_row(work.get("branch", "")), w), A)])
         add([(fit(one_row(work.get("status", "")), w), "")])
+        if work.get("clock"):
+            add([(fit(one_row(work["clock"]), w), Q)])
         for line in (work.get("items") or [])[:14]:
             add([(fit(one_row(line), w), D if str(line).startswith("✓") else Q)])
         add([("/work end stops it", Q)])
