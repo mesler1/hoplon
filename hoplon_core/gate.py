@@ -228,6 +228,14 @@ class Gate:
         self.audit.log("register_tools", tools=added)
         return added
 
+    def unregister(self, names):
+        """Take back tools the wrapper registered (hoplon-tui: a panel you locked or closed). Returns those removed."""
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise HoplonError("unregister_tools needs 'tools': a list of names")
+        gone = [n for n in names if self.external.pop(n, None)]
+        self.audit.log("unregister_tools", tools=gone)
+        return gone
+
     def can_run(self):
         """Is run_in_sandbox offered? Coding mode, a sandbox that works here, and someone to see what runs."""
         return bool(self.box and self.session.coding and self.ui.performs and not self.box.problem())

@@ -35,6 +35,11 @@ ROLES = {
 # and offer text to attach after the user reviews it; the commands feature checks each request (tui/features/commands.py).
 SET_ROLE = re.compile(r"commands:[a-z][a-z0-9-]{0,30}")
 SET_KINDS = {"run", "insert", "attach"}
+# One of your own panels connects as "panel:NAME". It may say what functions it offers and what the model may read,
+# answer a call, put text in the input box and offer text to attach; the panels feature checks each one
+# (tui/features/panels.py), and the model reaches none of it unless you unlock the panel.
+PANEL_ROLE = re.compile(r"panel:[a-z][a-z0-9-]{0,30}")
+PANEL_KINDS = {"functions", "context", "result", "insert", "attach"}
 # What no feature may ever be given: answering a question or approving something is the prompt pane's alone.
 NEVER = {"hello", "input", "key", "scroll", "quit", "decision", "answer"}
 
@@ -116,6 +121,7 @@ class Hub:
         for role, kinds in (extra or {}).items():
             allow(self.roles, role, kinds)
         self.command_sets = False       # whether command set panes may connect (the commands feature is on)
+        self.panels = False             # whether your own panels may connect (the panels feature is on)
         self.inbox = queue.Queue()
         self.clients = []          # (connection, role)
         self.connections = set()   # includes sockets still sending a handshake
@@ -157,6 +163,8 @@ class Hub:
             role = hello.get("role") if hello and hello.get("type") == "hello" else None
             if isinstance(role, str) and SET_ROLE.fullmatch(role) and self.command_sets:
                 kinds = SET_KINDS
+            elif isinstance(role, str) and PANEL_ROLE.fullmatch(role) and self.panels:
+                kinds = PANEL_KINDS
             elif isinstance(role, str) and role in self.roles:
                 kinds = self.roles[role]
             else:

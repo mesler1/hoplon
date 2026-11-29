@@ -869,6 +869,15 @@ def command_set_lines(rows):
     return out or ["no command sets found"]
 
 
+def panel_lines(rows):
+    out = []
+    for r in rows:
+        out.append(f"  {one_line(r['name'])[0]:20} {r['status']:10} {one_line(r['description'])[0]}")
+        if not r["blessed"] and not r["error"]:
+            out.append(f"    to bless: hoplon --bless {one_line(shlex.quote(r['dir']))[0]}")
+    return out or ["no panels found (in ~/.config/hoplon/panels/; see docs/panels.md)"]
+
+
 def models_act(e, m, front):
     listed, err = choosable_models(e)
     reply = None
@@ -957,6 +966,8 @@ FRONT_COMMANDS = {c.name: c for c in [
                                   "next message"],
                  ":command_set NAME on|off", "command_set needs 'name' and 'on': true or false",
                  reply="command_sets"),
+    FrontCommand("panels", nothing, lambda m: True, lambda e, m, front: {"panels": panel_rows(e.cfg)},
+                 lambda e, m, r: panel_lines(r["panels"]), ":panels", ""),
     FrontCommand("models", nothing, lambda m: True, models_act, models_show, ":models", partial=True),
     FrontCommand("model", lambda t: {"model": t} if t else None, lambda m: isinstance(m.get("model"), str),
                  model_act, lambda e, m, r: [f"model: {one_line(e.endpoint.shown_model())[0]} from your next message"],
@@ -1461,7 +1472,8 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
     ui.emit({"type": "hello", "protocol": PROTOCOL, "version": VERSION, "bundle": ran,
              "host": socket.gethostname(), "user": user, "uid": uid, "remote": remote,
              "features": ["proposals", "decisions", "attach", "register_tools", "compact", "context", "coding",
-                          "fixtures", "leftovers", "not_secret", "images",
+                          "fixtures", "leftovers", "not_secret", "images", "panels",
+                          "unregister_tools",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
                           "models", "command_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress"],
              "endpoint": engine.endpoint.info(),
@@ -1549,6 +1561,11 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
             try:
                 names = engine.register(msg.get("tools") or [])
                 ui.emit({"type": "registered", "tools": names})
+            except HoplonError as err:
+                ui.error(str(err), "bad_tools")
+        elif t == "unregister_tools":
+            try:
+                ui.emit({"type": "unregistered", "tools": engine.unregister(msg.get("tools"))})
             except HoplonError as err:
                 ui.error(str(err), "bad_tools")
         elif t == "stop":

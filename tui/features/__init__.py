@@ -14,7 +14,7 @@ import importlib
 import json
 import os
 
-BUILTIN = ("model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images")
+BUILTIN = ("model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels")
 
 
 class Feature:
@@ -60,6 +60,12 @@ class Feature:
 
     def poll(self, app):
         """Once per App loop iteration, for things that have to be watched (such as hoplon-ssh's handshake)."""
+
+    def external(self, m, card, approved):
+        """The model called a tool hoplon-tui registered (an external proposal). approved is None when it has just
+        arrived: return True if this feature answers it without asking you. approved is True once you accepted it on
+        its card: return True if this feature carries it out. Either way the feature then sends hoplon the result."""
+        return False
 
     def run_started(self, m, card):
         """A command card was typed into the shell pane to run."""

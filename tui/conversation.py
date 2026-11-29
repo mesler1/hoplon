@@ -57,7 +57,8 @@ COMMANDS = {
     "/history": "list the commands run in the shell pane, numbered for /share N (also in the info panel)",
     "/mark": "shell context starts at the shell's current prompt (or right-click a line in the shell)",
     "/shell": "show the shell and move there (Ctrl-` hides it again)",
-    "/panel": "show or hide the right column (the info panel and any command set panes, as tabs)",
+    "/panel": "show or hide the right column (the info panel, command set panes and your panels, as tabs); "
+              "/panel NAME opens one of your panels",
     "/tab": "[NAME]: the next tab in the right column, or the one named",
     "/plan": "[clear]: show the approved plan, or drop it so everything asks again",
     "/stop": "stop the sandboxed run going on now, or hoplon's turn (Ctrl-C on an empty input does the same)",
@@ -831,6 +832,8 @@ class Model:
                     self.actions.append(("plan_cmd", card))
             elif ev.get("kind") == "samples":
                 card.state = "shown"                    # nothing to approve: you make them, then /fixtures
+            elif ev.get("kind") == "external" and any(f.external(self, card, None) for f in self.features):
+                pass                                    # a feature answers it (a read-only call of a panel's)
             elif ev.get("kind") == "invalid":
                 card.state = "error"
                 card.detail = f"the model asked for a tool that does not exist: {ev.get('tool', '?')}"
@@ -1203,6 +1206,10 @@ class Model:
             self.actions.append(("mark",))
         elif cmd == "/shell":
             self.actions.append(("focus_shell",))
+        elif cmd == "/panel" and arg.strip() and self.feature("panels"):
+            self.feature("panels").command(self, cmd, arg)
+        elif cmd == "/panel" and arg.strip():
+            self.note("this hoplon-tui has its panels feature switched off", W)
         elif cmd == "/panel":
             self.actions.append(("panel",))
         elif cmd == "/tab":
@@ -1334,6 +1341,14 @@ class Model:
         if accept and self.pending[0].cut and not self.pending[0].seen:
             return False
         card = self.pending.pop(0)
+        if card.ev.get("kind") == "external":            # hoplon takes a result for these, not a decision
+            if accept and any(f.external(self, card, True) for f in self.features):
+                return True
+            card.state = "declined" if not accept else "error"
+            card.detail = "" if not accept else "nothing in hoplon-tui carries out this tool"
+            card.changed()
+            self.send(answer(card, "result", status="declined" if not accept else "error", output=card.detail))
+            return True
         if accept and card.ev.get("kind") == "sandbox":
             card.start(self.can_stop())            # hoplon runs it as soon as it has the answer
         else:
@@ -1917,6 +1932,7 @@ class App:
         self.hub = Hub(self.state_dir, feature_requests(on)) if self.state_dir else None
         if self.hub:
             self.hub.command_sets = any(f.name == "commands" for f in on)
+            self.hub.panels = any(f.name == "panels" for f in on)
         fifo = fifo_path(self.state_dir) if self.state_dir else None
         self.rec = Recorder(fifo if fifo and os.path.exists(fifo) else None)   # each shell command and its output
         if shell:
@@ -2894,6 +2910,8 @@ class App:
                 self.m.request(msg, role)
             elif role.startswith("commands:") and self.m.feature("commands"):
                 self.m.feature("commands").request(self.m, role, msg)
+            elif role.startswith("panel:") and self.m.feature("panels"):
+                self.m.feature("panels").request(self.m, role, msg)
             elif role == "menu" and (msg.get("type") in ("share", "mark", "tabs", "tab") or self.m.takes(role, msg.get("type"))):
                 self.m.request(msg, role)
             elif role == "menu" and msg.get("type") == "menu" and msg.get("action") == "open":

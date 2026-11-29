@@ -637,6 +637,65 @@ def command_set_rows(cfg, active=(), found=None):
     return rows
 
 
+# --------------------------------------------------------------------------
+# Your own panels for hoplon-tui: hoplon lists and blesses them; hoplon-tui runs them
+
+PANEL_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")    # shown as a tab's name in tmux formats, so checked
+PANEL_KEYS = {"name", "description", "program"}
+
+
+class Panel:
+    """A directory under ~/.config/hoplon/panels/ with a panel.json that names a program in it. hoplon-tui runs the
+    program as you, outside the sandbox, in a tmux pane of its own; it draws itself (tui/panelkit.py helps) and talks
+    to hoplon-tui over its private socket. The directory is blessed as a whole, so any change to it asks again."""
+
+    def __init__(self, name, path):
+        self.name, self.path, self.description, self.program, self.hash, self.error = name, path, "", None, None, None
+        try:
+            files = snapshot_skill(path)
+            self.hash = hash_snapshot(files)
+            if not PANEL_NAME.fullmatch(name):
+                raise HoplonError("a panel's name (its directory's) must be a lowercase letter, then up to 30 "
+                                  "lowercase letters, digits or '-'")
+            data = parse_json_bytes(files["panel.json"], os.path.join(path, "panel.json"))
+            if not isinstance(data, dict):
+                raise HoplonError("panel.json must be an object")
+            unknown = set(data) - PANEL_KEYS
+            if unknown:
+                raise HoplonError(f"panel.json: unknown fields: {', '.join(sorted(unknown))}")
+            if data.get("name", name) != name:
+                raise HoplonError("panel.json's 'name' must be its directory's name")
+            self.description = data.get("description", "")
+            if not isinstance(self.description, str):
+                raise HoplonError("panel.json's 'description' must be a string")
+            prog = data.get("program")
+            if not (isinstance(prog, str) and "/" not in prog and prog in files):
+                raise HoplonError("panel.json's 'program' must name a file in the panel's directory")
+            self.program = prog
+        except (HoplonError, KeyError) as e:
+            self.error = "panel.json is missing" if isinstance(e, KeyError) else str(e)
+
+
+def find_panels(cfg):
+    d = os.path.join(cfg.home, "panels")
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return {}
+    return {n: Panel(n, os.path.abspath(os.path.join(d, n))) for n in names
+            if os.path.isfile(os.path.join(d, n, "panel.json"))}
+
+
+def panel_rows(cfg):
+    """Every panel found, for hoplon-tui's /panels and the panels message. Only a blessed one may run."""
+    rows = []
+    for n, p in find_panels(cfg).items():
+        st = "invalid" if p.error or p.hash is None else bless_status(cfg, "panel", p.path, p.hash)
+        rows.append({"name": n, "dir": p.path, "program": p.program, "description": p.description or p.error or "",
+                     "status": st, "blessed": st == "blessed", "error": p.error})
+    return rows
+
+
 def run_program(argv, env, cwd, timeout, cap):
     """Run argv with no shell, no stdin and its own process group. Returns (exit code, stdout, stderr, note); the
     exit code is None when the program was killed. Output past cap bytes (both streams together) is dropped and

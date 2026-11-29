@@ -574,7 +574,7 @@ def bless_status(cfg, kind, path, h=None):
         return "unblessed"
     try:
         if h is None:
-            h = hash_skill(path)[0] if kind in ("skill", "command_set") else hash_file(path)
+            h = hash_skill(path)[0] if kind in ("skill", "command_set", "panel") else hash_file(path)
     except (HoplonError, OSError):
         return "invalid"
     return "blessed" if h == entry.get("hash") else "changed"
