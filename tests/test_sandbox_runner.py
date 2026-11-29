@@ -219,6 +219,14 @@ class TestArgv(FakePodman):
         self.assertEqual(a[-2:], ["/work/.env", "/work/.aws"])
         self.assertFalse(any(x.startswith("--volume=" + os.path.expanduser("~")) for x in a))
 
+    def test_a_run_is_told_where_it_is(self):
+        box = self.box()
+        self.assertIn("--env=HOPLON_WHERE=hoplon/📦run", self.argv(box))
+        box.network, box.where = True, "📦🌐hoplon"
+        self.assertIn("--env=HOPLON_WHERE=📦🌐hoplon/📦🌐run", self.argv(box))
+        box.network, box.where = False, "hoplon/📦work"           # a work session's copy
+        self.assertIn("--env=HOPLON_WHERE=hoplon/📦work/📦run", self.argv(box))
+
     def test_no_image_runs_on_this_hosts_os(self):
         box = self.box(image=None)
         parent = self.path("hostroot")

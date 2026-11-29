@@ -483,6 +483,25 @@ def command_fingerprint(cmd):
     return {"command_sha256": hashlib.sha256(cmd.encode("utf-8", "replace")).hexdigest(), "command_len": len(cmd)}
 
 
+BOXED, NET = "\U0001F4E6", "\U0001F310"   # 📦 a sandboxed step; 🌐 right after it: that step has network
+
+
+def where_path(sb):
+    """Where hoplon runs, as a path of steps: each layer that starts another adds its step to HOPLON_WHERE
+    (sandbox/run adds 📦🌐hoplon or 📦shell). A step without 📦 is live. A sandbox hoplon only detects is taken to
+    have network, as hoplon needs it to reach the model."""
+    got = "/".join(s for s in re.sub(r"[^\w.+()/\U0001F4E6\U0001F310-]", "", os.environ.get("HOPLON_WHERE", ""),
+                                     flags=re.ASCII)[:200].split("/") if s)
+    if got.rsplit("/", 1)[-1].endswith("hoplon"):
+        return got
+    return (got + "/" if got else BOXED + NET if sb else "") + "hoplon"
+
+
+def run_step(network, work=False):
+    """A model's sandbox run, below hoplon: 📦run, 📦🌐run with network, 📦work/📦run in a work session's copy."""
+    return (BOXED + "work/" if work else "") + BOXED + (NET if network else "") + "run"
+
+
 def where_runs(sb):
     return f"inside the {sb['name']} sandbox" if sb else "OUTSIDE any sandbox, directly on this host"
 

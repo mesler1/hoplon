@@ -286,6 +286,7 @@ class Sandbox:
         self.excused = dict                 # -> the not-secret digests (Config.not_secret), set by the Engine
         self.let_through = []               # set by masks()
         self.counter = 0
+        self.where = "hoplon"               # hoplon's path (where_path); its runs get HOPLON_WHERE one step below
 
     def problem(self):
         """Why the sandbox can't run anything here, or None."""
@@ -378,7 +379,8 @@ class Sandbox:
         return ([self.podman, "--log-level=error", "run", "--rm", f"--name={name}"] + pull + ["--init",
                  "--userns=keep-id", f"--user={os.getuid()}:{os.getgid()}", "--read-only", f"--tmpfs=/tmp:rw,size={SANDBOX_TMP},mode=1777",
                  "--cap-drop=all", "--security-opt=no-new-privileges", "--workdir=/work",
-                 "--env=HOME=/tmp", f"--env=HOPLON_CMD={command}", f"--env=HOPLON_GUARD={guard}"]
+                 "--env=HOME=/tmp", f"--env=HOPLON_CMD={command}", f"--env=HOPLON_GUARD={guard}",
+                 f"--env=HOPLON_WHERE={self.where}/{run_step(self.network)}"]
                 + net + limits + mounts + base + ["/bin/sh", "-c", _GUARD, "hoplon-guard"]
                 + [f"/work/{p}" for p in files + dirs])
 

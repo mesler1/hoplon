@@ -108,16 +108,16 @@ class PlainUI:
 
 
 def place(kind, fields):
-    """Where a proposal acts, as hoplon-tui's cards say it: ▲ live, ⊡ isolated, an arrow where it crosses to the
-    user's side."""
+    """Where a proposal acts, as hoplon-tui's cards say it (▲ live, ⊡ isolated, → crossing to your side), a run with
+    hoplon's whole path (📦 a sandboxed step, 🌐 one with network)."""
     if kind in ("edit", "write"):
         return "⊡ the copy" if fields.get("work") or fields.get("in_copy") else "⊡→▲ your files"
-    return {"command": "⊡→▲ your shell", "trusted": "▲ runs live", "sandbox": "⊡ a copy"}.get(kind, "")
+    run = {"command": "cmd", "sandbox": run_step(fields.get("network"), fields.get("in_copy"))}.get(kind)
+    return f"{where_path(sandbox_info())}/{run}" if run else {"trusted": "▲ runs live"}.get(kind, "")
 
 
 def tagged(kind, fields):
-    t = place(kind, fields)
-    return f"{t} · " if t else ""
+    return f"{t} · " if (t := place(kind, fields)) else ""
 
 
 class Spinner:
@@ -1621,14 +1621,14 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
              "resumed": engine.session.resumed, "coding": engine.session.coding,
              "coding_from": engine.coding_from if engine.session.coding else None,
              "coding_override": engine.coding_override if engine.session.coding else None, "cwd": os.getcwd(),
-             "sandbox": engine.sandbox, "audit": engine.audit.path,
+             "sandbox": engine.sandbox, "where": engine.runs_in, "audit": engine.audit.path,
              "runner": engine.box.info() if engine.box else None, "edits": engine.edits_info(),
              "skills": [s.name for s in engine.skills],
              "command_sets": [p.name for p in engine.command_sets],
              "tools": list(INTRINSICS)})
     engine.audit.log("start", mode="json", bundle=ran, endpoint=engine.endpoint.info(),
                      profile=engine.profile.name if engine.profile else None, session=engine.session.id,
-                     sandbox=engine.sandbox)
+                     sandbox=engine.sandbox, where=engine.runs_in)
     for n in after_hello:
         ui.notice(n)
     ui.emit({"type": "command_sets", "command_sets": engine.command_set_rows()})

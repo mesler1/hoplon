@@ -779,8 +779,8 @@ class Gate:
         for p in props:
             if not p.error:
                 self.match_plan(p)
-                if p.kind in ("edit", "write") and self.work:
-                    p.fields["in_copy"] = True      # it lands in the copy, asked or not: the card says so
+                if p.kind in ("edit", "write", "sandbox") and self.work:
+                    p.fields["in_copy"] = True      # it lands in (or runs on) the copy, asked or not: the card says so
                 rule = self.standing(p)
                 if rule:
                     self.grant(p, rule)

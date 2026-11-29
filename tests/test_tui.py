@@ -410,7 +410,7 @@ class TestModel(unittest.TestCase):
         m.submit("/decline")                                   # the latest
         self.assertEqual((m.cards["p2"].state, m.cards["p1"].state), ("declined", "shown"))
         self.assertEqual((m.cards["p2"].key, m.keyed(1).id), (None, "p1"))   # Alt+1 moves to what's still open
-        self.assertIn("p2 · ⊡→▲ your shell · command", text_of(m.cards["p2"]))
+        self.assertIn("p2 · cmd · command", text_of(m.cards["p2"]))
         self.assertNotIn("/run p2", text_of(m.cards["p2"]))
         m.submit("/decline p2")
         self.assertIn("p2 is declined", text_of(m.blocks[-1]))
@@ -455,7 +455,7 @@ class TestModel(unittest.TestCase):
         self.assertIsNone(m.cards["p2"].key)
         self.assertIsNone(m.keyed(10))
         head = text_of(m.cards["p11"])
-        self.assertIn("p11 · ⊡→▲ your shell · command · Alt+1", head)
+        self.assertIn("p11 · cmd · command · Alt+1", head)
         self.assertIn("click it, press Alt+1, or /run p11", head)
 
     def test_model_picker(self):
@@ -878,7 +878,7 @@ class TestSandboxRuns(unittest.TestCase):
                   "network": False, "image": "dev:1", "auto": True})
         card = m.cards["p1"]
         self.assertEqual((card.state, m.pending), ("running", []))
-        self.assertIn("sandbox run · no network", text_of(card))
+        self.assertIn("p1 · 📦run · sandbox run ─", text_of(card))          # no 🌐: no network
         self.assertIn("$ make test\\x1b[2J", text_of(card))
         m.handle({"type": "result", "id": "p1", "status": "error", "detail": "exit 1 in 2.0 s", "exit": 1,
                   "output": "".join(f"line {i}\n" for i in range(20)) + "\x1b]0;t\x07"})
@@ -932,11 +932,11 @@ class TestSandboxStatus(unittest.TestCase):
     a run."""
     RUNNER = TestSandboxRuns.RUNNER
 
-    def model(self, sandbox=None, runner=RUNNER, features=("interrupt",), remote=False):
+    def model(self, sandbox=None, runner=RUNNER, features=("interrupt",), remote=False, where=None):
         m = C.Model()
         m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m", "base_url": "u"},
                   "sandbox": sandbox, "coding": True, "runner": runner, "features": list(features), "remote": remote,
-                  "host": "h", "user": "u", "uid": 1000, "cwd": "/w"})
+                  "host": "h", "user": "u", "uid": 1000, "cwd": "/w", **({"where": where} if where else {})})
         m.outbox.clear()
         return m
 
@@ -952,7 +952,8 @@ class TestSandboxStatus(unittest.TestCase):
         return m.cards[pid]
 
     def test_panel_states(self):
-        self.assertIn("hoplon itself ⊡ in the podman sandbox", self.panel(self.model(sandbox={"name": "podman"})))
+        self.assertIn("hoplon itself 📦🌐hoplon", self.panel(self.model(sandbox={"name": "podman"})))
+        self.assertIn("hoplon itself 📦shell/hoplon", self.panel(self.model(where="📦shell/hoplon\x1b[2J#[x]")))
         text = self.panel(self.model())
         self.assertIn("hoplon itself ▲ this host", text)
         self.assertIn("model's runs  ⊡ sandboxed · offline\n              dev:1", text)
@@ -996,19 +997,37 @@ class TestSandboxStatus(unittest.TestCase):
         m = self.model()
         for pid, ev, want in (("p1", {"kind": "edit", "path": "a.py"}, "⊡→▲ your files · edit a.py"),
                               ("p2", {"kind": "edit", "path": "a.py", "work": True}, "⊡ the copy · edit a.py"),
-                              ("p3", {"kind": "command", "command": "ls"}, "⊡→▲ your shell · command"),
+                              ("p3", {"kind": "command", "command": "ls"}, "─ p3 · cmd · command"),
                               ("p4", {"kind": "trusted", "set": "slurm", "command": "jobs"}, "▲ runs live · slurm"),
                               ("p5", {"kind": "read", "path": "a.py"}, "─ p5 · read a.py"),
-                              ("p6", {"kind": "write", "path": "b.py", "in_copy": True}, "⊡ the copy · create b.py")):
+                              ("p6", {"kind": "write", "path": "b.py", "in_copy": True}, "⊡ the copy · create b.py"),
+                              ("p7", {"kind": "sandbox", "command": "make"}, "─ p7 · 📦run · sandbox run ─"),
+                              ("p8", {"kind": "sandbox", "command": "pip", "network": True},
+                               "─ p8 · 📦🌐run · sandbox run · NETWORK ON ─")):
             m.handle(dict(ev, type="proposal", id=pid, reason="r"))
             head = "".join(t for t, _ in m.cards[pid].lines(80)[1])
             self.assertIn(want, head)
+        m.cards["p8"].start(True)                         # approved: the 🌐 alone says it
+        self.assertIn("─ p8 · 📦🌐run · sandbox run ─", "".join(t for t, _ in m.cards["p8"].lines(80)[1]))
+        m.handle({"type": "proposal", "id": "p9", "kind": "sandbox", "command": "make", "reason": "r", "auto": True,
+                  "in_copy": True})
+        self.assertIn("─ p9 · 📦work/📦run · sandbox run ─", text_of(m.cards["p9"]))      # a work session's test run
+        with mock.patch.object(C.locale, "getpreferredencoding", return_value="ANSI_X3.4-1968"):
+            self.assertIn("─ p8 · (s+net)run", "".join(t for t, _ in m.cards["p8"].lines(80)[1]))
+            self.assertIn("─ p9 · (s)work/(s)run", text_of(m.cards["p9"]))
+        shown = []
+        app = C.App.__new__(C.App)
+        app.m, app.view_text = m, lambda text: shown.append(text) or True
+        m.hello["where"] = "📦🌐hoplon"
+        app.view(m.cards["p9"])
+        self.assertTrue(shown[0].startswith("p9: 📦🌐hoplon/📦work/📦run · sandbox run\n"))
 
     def test_tmux_status_holds_only_fixed_words_and_a_checked_id(self):
         self.assertEqual(C.Model().tmux_status(), "")
         self.assertIn("⊡ model's runs sandboxed", self.model().tmux_status())
         self.assertIn("▲ no sandbox", self.model(runner=None).tmux_status())
-        self.assertIn("⊡ sandbox", self.model(sandbox={"name": "podman"}).tmux_status())
+        self.assertIn("📦🌐hoplon#", self.model(sandbox={"name": "podman"}).tmux_status())
+        self.assertIn("]📦shell/hoplonfgred#[default]", self.model(where="📦shell/hoplon#[fg=red]").tmux_status())
         waiting = self.model(runner=None)
         waiting.submit("go")
         waiting.handle({"type": "proposal", "id": "p1", "kind": "write", "path": "a", "content": "x", "reason": "r",

@@ -78,8 +78,8 @@ def view(st, w, sel):
     gw = h.get("hoplon_where")
     if gw:                                   # remote mode: ON host AS user in dir, red as root
         add([("hoplon itself ", Q), (fit("▲ " + clean(gw[0].removeprefix("hoplon runs ")), V), R if gw[1] == R else W)])
-    elif h.get("sandbox"):
-        add([("hoplon itself ", Q), (fit(f"⊡ in the {clean(h['sandbox'])} sandbox", V), D)])
+    elif h.get("hoplon_boxed"):                # its whole path: 📦🌐hoplon, or 📦shell/hoplon
+        add([("hoplon itself ", Q), (fit(clean(h.get("hoplon_path") or ""), V), D)])
     else:
         add([("hoplon itself ", Q), (fit("▲ this host", V), "")])      # the usual way to run it: not a fault
     work, edits = st.get("work"), st.get("edits") or {}

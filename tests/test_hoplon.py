@@ -240,13 +240,24 @@ class TestPlace(unittest.TestCase):
         self.assertEqual(G.place("edit", {}), "⊡→▲ your files")
         self.assertEqual(G.place("write", {"work": True}), "⊡ the copy")
         self.assertEqual(G.place("write", {"in_copy": True}), "⊡ the copy")     # a work-session write that asks
-        self.assertEqual(G.place("command", {}), "⊡→▲ your shell")
+        with mock.patch.dict(os.environ, {"HOPLON_WHERE": "📦shell"}), mock.patch.object(G, "sandbox_info", lambda: None):
+            self.assertEqual(G.place("command", {}), "📦shell/hoplon/cmd")       # hoplon's whole path, then the run
+        with mock.patch.dict(os.environ, {"HOPLON_WHERE": ""}), mock.patch.object(G, "sandbox_info", lambda: None):
+            self.assertEqual(G.place("command", {}), "hoplon/cmd")
+            self.assertEqual(G.place("sandbox", {"network": True}), "hoplon/📦🌐run")
+            self.assertEqual(G.place("sandbox", {"in_copy": True}), "hoplon/📦work/📦run")
         self.assertEqual(G.place("trusted", {}), "▲ runs live")
         self.assertEqual(G.tagged("read", {}), "")
+        for env, sb, want in (("", None, "hoplon"), ("", {"name": "podman"}, "📦🌐hoplon"),
+                              ("📦🌐hoplon", {"name": "podman"}, "📦🌐hoplon"),       # sandbox/run said so
+                              ("hoplon/📦run", None, "hoplon/📦run/hoplon"),          # a hoplon inside a model's run
+                              ("📦shell\x1b[2J/;rm", None, "📦shell2J/rm/hoplon")):   # only a path's characters
+            with mock.patch.dict(os.environ, {"HOPLON_WHERE": env}):
+                self.assertEqual(G.where_path(sb), want)
         out = io.StringIO()
         G.TtyUI(out).show_command(types.SimpleNamespace(id="p1", kind="command",
                                                          fields={"command": "ls", "reason": "look"}))
-        self.assertIn("⊡→▲ your shell · Proposed command [p1]", out.getvalue())
+        self.assertIn("/cmd · Proposed command [p1]", out.getvalue())
 
 
 class TestExactAndRedact(unittest.TestCase):
