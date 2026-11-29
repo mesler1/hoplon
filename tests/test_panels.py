@@ -1,0 +1,318 @@
+"""Your own panels (#85): found in ~/.config/hoplon/panels/NAME/, blessed as a whole, run by hoplon-tui as tabs, and
+reached by the model only while you unlock them. Run: python3 -m unittest tests.test_panels"""
+
+import contextlib
+import io
+import json
+import os
+import queue
+import shutil
+import sys
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_hoplon import G, Tmp, make_home  # noqa: E402
+from fakeapi import FakeAPI, call, reply  # noqa: E402
+import test_tui  # noqa: E402
+from test_tui import C, IPC, REPO, TmuxCase, text_of  # noqa: E402
+
+PK = __import__("panelkit")
+TODO = os.path.join(REPO, "panels", "todo")
+
+
+class Core(Tmp):
+    def setUp(self):
+        super().setUp()
+        self.home, _ = make_home(self.path("r"), "http://127.0.0.1:1/v1")
+        self.cfg = G.Config(self.home)
+        self.panels = os.path.join(self.home, "panels")
+        os.makedirs(self.panels)
+
+    def panel(self, name, data=None, program="p.py"):
+        d = os.path.join(self.panels, name)
+        os.makedirs(d)
+        with open(os.path.join(d, "panel.json"), "w") as f:
+            json.dump({"description": "a test", "program": program} if data is None else data, f)
+        with open(os.path.join(d, "p.py"), "w") as f:
+            f.write("print('hi')\n")
+        return d
+
+
+class TestFound(Core):
+    def test_listed_with_its_state_and_blessed_as_a_whole(self):
+        d = self.panel("todo")
+        rows = G.panel_rows(self.cfg)
+        self.assertEqual([(r["name"], r["status"], r["program"]) for r in rows], [("todo", "unblessed", "p.py")])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(G.bless(self.cfg, d, lambda q: True))
+        self.assertIn("as you, outside the sandbox", out.getvalue())
+        self.assertTrue(G.panel_rows(self.cfg)[0]["blessed"])
+        with open(os.path.join(d, "p.py"), "a") as f:
+            f.write("# changed\n")
+        self.assertEqual(G.panel_rows(self.cfg)[0]["status"], "changed")
+
+    def test_a_bad_panel_json_is_listed_as_invalid_and_cant_be_blessed(self):
+        for name, data in (("Bad", None), ("a", {"program": "missing.py"}), ("b", {"program": "../p.py"}),
+                           ("c", {"program": "p.py", "extra": 1}), ("d", {"program": "p.py", "name": "other"}),
+                           ("e", [])):
+            d = self.panel(name, data)
+            row = next(r for r in G.panel_rows(self.cfg) if r["name"] == name)
+            self.assertEqual(row["status"], "invalid", name)
+            with self.assertRaises(G.HoplonError), contextlib.redirect_stdout(io.StringIO()):
+                G.bless(self.cfg, d, lambda q: True)
+
+    def test_the_example_is_valid(self):
+        shutil.copytree(TODO, os.path.join(self.panels, "todo"))
+        row = G.panel_rows(self.cfg)[0]
+        self.assertIsNone(row["error"])
+        self.assertEqual(row["program"], "todo.py")
+
+    def test_registered_tools_can_be_taken_back(self):
+        gate = G.Gate.__new__(G.Gate)
+        gate.external, gate.trusted, gate.audit = {}, {}, G.Audit(self.path("a.log"))
+        gate.register([{"name": "panel_todo_list", "description": "d"}])
+        self.assertEqual(gate.unregister(["panel_todo_list", "nope"]), ["panel_todo_list"])
+        self.assertEqual(gate.external, {})
+        with self.assertRaises(G.HoplonError):
+            gate.unregister("panel_todo_list")
+
+
+class TestFeature(unittest.TestCase):
+    ROWS = [{"name": "todo", "description": "a list", "dir": "/opt/p/todo", "program": "todo.py", "status": "blessed",
+             "blessed": True, "error": None},
+            {"name": "new", "description": "x", "dir": "/opt/p/new", "program": "n.py", "status": "unblessed",
+             "blessed": False, "error": None}]
+
+    def model(self):
+        m = C.Model()
+        m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m", "base_url": "u"},
+                  "sandbox": None, "features": ["panels", "unregister_tools"]})
+        m.handle({"type": "panels", "panels": self.ROWS})
+        m.outbox.clear()
+        return m
+
+    def notes(self, m, n=4):
+        return "\n".join(text_of(b, 200) for b in m.blocks[-n:])
+
+    def opened(self, unlocked=False):
+        m = self.model()
+        f = m.feature("panels")
+        f.open["todo"] = F_OPEN("todo", "%9")
+        f.request(m, "panel:todo", {"type": "functions", "functions": [
+            {"name": "list", "description": "the list", "changes": False},
+            {"name": "add", "description": "add one", "changes": True,
+             "parameters": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            {"name": "Bad name", "description": "x"}, {"name": "context", "description": "x", "changes": False}]})
+        f.request(m, "panel:todo", {"type": "context", "text": "milk\neggs"})
+        if unlocked:
+            m.submit("/panel todo unlock")
+        return m, f
+
+    def test_open_needs_a_blessed_panel(self):
+        m = self.model()
+        m.submit("/panel todo")
+        self.assertEqual(m.actions[-1], ("panel_open", "todo", "/opt/p/todo/todo.py"))
+        m.submit("/panel new")
+        self.assertIn("bless it first: hoplon --bless /opt/p/new", self.notes(m, 1))
+        m.submit("/panel nope")
+        self.assertIn("no panel named nope", self.notes(m, 1))
+        m.submit("/panel todo lock")
+        self.assertIn("isn't open", self.notes(m, 1))
+        m.submit("/panels")
+        self.assertIn("[closed] todo: a list", self.notes(m))
+        self.assertIn("[closed] new (unblessed): x", self.notes(m))
+
+    def test_the_model_reaches_nothing_while_it_is_locked(self):
+        m, f = self.opened()
+        self.assertEqual(m.outbox, [])
+        f.poll(types_app(m))
+        self.assertFalse([x for x in m.outbox if x["type"] == "register_tools"])
+        m.handle({"type": "proposal", "id": "p1", "kind": "external", "tool": "panel_todo_list", "args": {},
+                  "digest": "d1"})
+        self.assertEqual(m.outbox[-1], {"type": "result", "id": "p1", "digest": "d1", "status": "error",
+                                        "output": "that panel is closed or locked; the user decides when it is "
+                                                  "unlocked"})
+        self.assertEqual(m.panes, [])
+
+    def test_unlocked_its_functions_are_tools_and_read_only_ones_are_answered(self):
+        m, f = self.opened(unlocked=True)
+        reg = [x for x in m.outbox if x["type"] == "register_tools"][-1]["tools"]
+        self.assertEqual(sorted(t["name"] for t in reg), ["panel_todo_add", "panel_todo_context", "panel_todo_list"])
+        self.assertIn("the user is asked first", next(t for t in reg if t["name"] == "panel_todo_add")["description"])
+        m.handle({"type": "proposal", "id": "p1", "kind": "external", "tool": "panel_todo_context", "args": {},
+                  "digest": "d1"})
+        self.assertEqual(m.outbox[-1]["output"], "milk\neggs")
+        m.handle({"type": "proposal", "id": "p2", "kind": "external", "tool": "panel_todo_list", "args": {},
+                  "digest": "d2"})
+        role, call = m.panes[-1]
+        self.assertEqual((role, call["function"]), ("panel:todo", "list"))
+        self.assertEqual(m.pending, [])
+        f.request(m, "panel:todo", {"type": "result", "id": call["id"], "ok": True, "output": "milk"})
+        self.assertEqual(m.outbox[-1], {"type": "result", "id": "p2", "digest": "d2", "status": "ok",
+                                        "output": "milk"})
+        f.request(m, "panel:other", {"type": "result", "id": call["id"], "output": "late"})
+        self.assertEqual(m.panes[-1], ("panel:other", {"type": "refused", "why": "hoplon-tui didn't open this panel"}))
+
+    def test_a_changing_function_asks_and_a_decline_reaches_neither(self):
+        m, f = self.opened(unlocked=True)
+        m.panes.clear()
+        m.handle({"type": "proposal", "id": "p3", "kind": "external", "tool": "panel_todo_add",
+                  "args": {"text": "bread"}, "digest": "d3"})
+        self.assertEqual(len(m.pending), 1)
+        self.assertEqual(m.panes, [])
+        m.decide(False)
+        self.assertEqual(m.outbox[-1]["status"], "declined")
+        self.assertEqual(m.panes, [])
+        m.handle({"type": "proposal", "id": "p4", "kind": "external", "tool": "panel_todo_add",
+                  "args": {"text": "bread"}, "digest": "d4"})
+        m.decide(True)
+        self.assertEqual(m.panes[-1][1]["args"], {"text": "bread"})
+
+    def test_locking_takes_the_tools_back(self):
+        m, f = self.opened(unlocked=True)
+        f.event(m, {"type": "registered", "tools": sorted(f.tools)})
+        m.submit("/panel todo lock")
+        gone = [x for x in m.outbox if x["type"] == "unregister_tools"][-1]["tools"]
+        self.assertEqual(gone, ["panel_todo_add", "panel_todo_context", "panel_todo_list"])
+        self.assertEqual(f.tools, set())
+
+    def test_an_unanswered_call_ends_in_an_error(self):
+        m, f = self.opened(unlocked=True)
+        m.handle({"type": "proposal", "id": "p5", "kind": "external", "tool": "panel_todo_list", "args": {},
+                  "digest": "d5"})
+        cid = m.panes[-1][1]["id"]
+        f.calls[cid] = (f.calls[cid][0], "todo", 0)
+        f.poll(types_app(m))
+        self.assertEqual((m.outbox[-1]["id"], m.outbox[-1]["status"]), ("p5", "error"))
+
+    def test_a_tool_no_panel_offers_isnt_taken(self):
+        m, f = self.opened(unlocked=True)
+        m.handle({"type": "proposal", "id": "p6", "kind": "external", "tool": "editor_open", "args": {},
+                  "digest": "d6"})
+        self.assertEqual(len(m.pending), 1)
+
+
+def F_OPEN(name, pane):
+    return __import__("features.panels", fromlist=["Open"]).Open(name, pane)
+
+
+def types_app(m):
+    class Dock:
+        def alive(self, pane):
+            return True
+
+        def tab(self, name):
+            return None
+    return type("App", (), {"m": m, "dock": Dock(), "shell": None})()
+
+
+class TestPanelkit(unittest.TestCase):
+    def test_a_call_is_answered_and_an_error_is_the_answer(self):
+        sent = []
+        p = PK.Panel("todo")
+        p.link = type("L", (), {"send": lambda self, msg: sent.append(msg) or True, "inbox": queue.Queue()})()
+        p.offer("list", "the list", lambda a: "milk")
+        p.offer("boom", "fails", lambda a: 1 / 0, changes=True)
+        self.assertEqual(sent[-1]["functions"][1], {"name": "boom", "description": "fails", "changes": True,
+                                                    "parameters": {"type": "object", "properties": {}}})
+        p.handle({"type": "call", "id": "c1", "function": "list", "args": {}})
+        self.assertEqual(sent[-1], {"type": "result", "id": "c1", "ok": True, "output": "milk"})
+        p.handle({"type": "call", "id": "c2", "function": "boom"})
+        self.assertEqual((sent[-1]["ok"], sent[-1]["output"]), (False, "ZeroDivisionError: division by zero"))
+        p.handle({"type": "call", "id": "c3", "function": "nope"})
+        self.assertFalse(sent[-1]["ok"])
+
+    def test_the_list_keeps_the_chosen_row_in_view(self):
+        lst = PK.List(range(10))
+        for _ in range(7):
+            lst.key(PK.curses.KEY_DOWN)
+        self.assertEqual([i for i, _, _ in lst.rows(3)], [5, 6, 7])
+        self.assertTrue([c for _, _, c in lst.rows(3)][2])
+
+
+class TestSocket(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.hub = IPC.Hub(self.dir)
+        self.addCleanup(self.hub.close)
+
+    def received(self, n, timeout=2.0):
+        out = []
+        for _ in range(n):
+            try:
+                out.append(self.hub.inbox.get(timeout=timeout))
+            except queue.Empty:
+                break
+        return out
+
+    def test_a_panel_may_only_send_what_a_panel_sends(self):
+        self.hub.panels = True
+        c = IPC.Client(self.dir, "panel:todo")
+        self.addCleanup(c.close)
+        for kind in ("input", "decision", "run", "coding", "result"):
+            c.send({"type": kind})
+        self.assertEqual(self.received(2), [("hello", "panel:todo"), ("panel:todo", {"type": "result"})])
+        self.assertEqual(self.received(1, timeout=0.3), [])
+
+    def test_panels_need_the_feature_and_a_good_name(self):
+        for on, role in ((False, "panel:todo"), (True, "panel:Bad"), (True, "panel:")):
+            self.hub.panels = on
+            c = IPC.Client(self.dir, role)
+            self.addCleanup(c.close)
+            c.send({"type": "result"})
+            self.assertEqual(self.received(1, timeout=0.3), [], role)
+
+
+@unittest.skipUnless(shutil.which("tmux") and shutil.which("script"), "needs tmux and script")
+class TestInHoplonTui(TmuxCase):
+    """The todo example, opened in a real hoplon-tui: locked the model can't reach it, unlocked it reads it."""
+    # hoplon-tui's own test helpers, by attribute: a module-level name for that class would run its tests here too
+    start, panes, screen, type, key = (test_tui.TestHoplonTui.start, test_tui.TestHoplonTui.panes,
+                                       test_tui.TestHoplonTui.screen, test_tui.TestHoplonTui.type,
+                                       test_tui.TestHoplonTui.key)
+
+    def test_open_unlock_read_and_lock(self):
+        turns = [call("panel_todo_list"), reply("It holds milk."), call("panel_todo_add", text="eggs"),
+                 reply("Added."), call("panel_todo_list"), reply("Locked now.")]
+        with FakeAPI(turns) as api:
+            home = self.home = self.config(api)
+            dest = os.path.join(home, "panels", "todo")
+            shutil.copytree(TODO, dest)
+            G.Config(home).set_blessed(dest, {"kind": "panel", "name": "todo", "hash": G.hash_skill(dest)[0]})
+            with open(os.path.join(self.tmp, "todo.txt"), "w") as f:
+                f.write("milk\n")
+            self.start(api, keep_home=True)
+            self.type("/panel todo")
+            self.wait_for("open and locked")
+            end = time.time() + 10
+            while time.time() < end and "todo" not in self.panes():
+                time.sleep(0.1)
+            self.wait_for("milk", pane="todo")
+            self.type("/panel todo unlock")
+            self.wait_for("panel todo is unlocked")
+            self.type("what is on my list?")
+            self.wait_for("It holds milk.")
+            tools = [t["function"]["name"] for t in api.requests[0]["body"].get("tools", [])]
+            self.assertIn("panel_todo_list", tools)
+            sent = [m for m in api.requests[1]["body"]["messages"] if m["role"] == "tool"]
+            self.assertIn("milk", sent[-1]["content"])
+            self.type("add eggs")
+            self.wait_for("tool panel_todo_add")
+            self.assertNotIn("eggs", self.screen("todo"))           # it asks before the panel hears of it
+            self.key("y")
+            self.wait_for("Added.")
+            self.wait_for("eggs", pane="todo")
+            with open(os.path.join(self.tmp, "todo.txt")) as f:
+                self.assertEqual(f.read(), "milk\neggs\n")
+            self.type("/panel todo lock")
+            self.wait_for("panel todo is locked")
+            self.type("and now?")
+            self.wait_for("Locked now.")
+        self.assertNotIn("panel_todo_list", [t["function"]["name"] for t in api.requests[-1]["body"].get("tools", [])])
+
+
+if __name__ == "__main__":
+    unittest.main()

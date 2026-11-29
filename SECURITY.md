@@ -206,6 +206,19 @@ model would choose the values, and in a pane the pane chooses them, which you bl
 pane, the boundary is your user account: another program running as you could connect in that role, as it could
 drive tmux. hoplon-tui starts the pane from the directory hoplon reported; it isn't re-hashed at that moment.
 
+Your own panels (hoplon-tui's `/panel NAME`, [docs/panels.md](docs/panels.md)) are programs in
+`~/.config/hoplon/panels/NAME/`, blessed as a whole directory like a skill, and run the same way: as you, outside the
+sandbox, in a tmux pane of their own. Only a blessed panel opens. Its socket role, `panel:NAME`, may only say what it
+offers the model (`functions`, `context`), answer a call (`result`), put text in the input box and offer text that
+opens in your editor first. The lock is for the model alone: you always have full use of a panel in its pane. Every
+panel opens locked, and while it is locked nothing of it reaches the model; a call of one of its tools is refused
+without reaching the panel. Unlocked (`/panel NAME unlock`), its functions are tools the model can call, through the
+gate's `external` proposals: one the panel marks read-only is answered without asking, and any other (a panel that
+doesn't say counts as changing) asks you on its card each time. Locking or closing it takes the tools back
+(`unregister_tools`). hoplon masks secrets in each answer and caps it before the model gets it, and logs each one
+(`external_result`); it can't check that a "read-only" function changes nothing: that is the panel's word, which you
+blessed. A panel draws itself, so escaping what it shows is its own job (`tui/panelkit.py` cleans what it draws).
+
 ### 4. Identity, privilege and credentials
 
 *ASI03, AML.T0083, AML.T0098.* Agents get compromised through the credentials within their

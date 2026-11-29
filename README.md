@@ -89,6 +89,7 @@ To let the model run its own builds and tests in an offline container, on this h
 - [Benchmark tasks](bench/README.md): fixed work-session tasks, to check a prompt or model change against real runs
 - [Sandbox](docs/sandbox.md): running hoplon in a container, and the model's own sandboxed builds and tests
 - [Command sets and scoped commands](docs/commands.md): narrow commands you approve once
+- [Panels](docs/panels.md): your own programs as tabs in hoplon-tui, which the model reaches only while you unlock them
 - [Hooks](docs/hooks.md): your own programs at fixed points ([HOOKS.md](HOOKS.md) has the design)
 - [JSON protocol](docs/json-protocol.md): driving hoplon from a wrapper
 

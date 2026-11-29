@@ -1,0 +1,5 @@
+{
+  "name": "todo",
+  "description": "A todo list in todo.txt beside you: the model may read it and, asking you each time, add to it",
+  "program": "todo.py"
+}

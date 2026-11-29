@@ -172,6 +172,10 @@ goes to the next tab, `/tab NAME` to that one, and a click on the border opens a
 screen keeps running, with its scrollback. `/commands NAME pane` on the tab that is on screen takes it out of the
 column (it keeps running; the same command brings it back).
 
+Your own panels open there too: `/panel NAME` opens one as a tab, or goes to it, and `/panel NAME close` ends it.
+`/panels` lists them. Each opens locked, so the model sees nothing of it until `/panel NAME unlock`. See
+[panels](panels.md).
+
 ## File tree
 
 `/files` shows or hides a file tree of the working directory on the left (`hoplon-tui --files` starts
@@ -234,7 +238,7 @@ remote mode `PATH` is on the remote host.
 
 ## Features
 
-hoplon-tui's `/model`, `/copy`, `/decline`, `/raw`, `/system`, `/files`, `/sandbox`, `/edits`, `/commands` and `/work`, and the `hoplon-ssh` handshake, are
+hoplon-tui's `/model`, `/copy`, `/decline`, `/raw`, `/system`, `/files`, `/sandbox`, `/edits`, `/commands`, `/work` and `/panels`, and the `hoplon-ssh` handshake, are
 features, each in its own module under `tui/features/`. To switch some off, list them in
 `~/.config/hoplon/tui.json` (`$XDG_CONFIG_HOME/hoplon/tui.json`):
 
@@ -243,7 +247,7 @@ features, each in its own module under `tui/features/`. To switch some off, list
 ```
 
 or set `HOPLON_TUI_DISABLE=copy,model` for one run. Names are `model`, `copy`, `decline`, `raw`,
-`ssh`, `files`, `sandbox`, `edits`, `commands` (without it, no command set's pane can connect), `work`, `fixtures`, `leftovers`, `alerts` (without it, no bell), `shared` (without it, hoplon-share sends nothing) and `images` (`/attach`). A disabled feature has no command, help line or menu item, and hoplon-tui's socket
+`ssh`, `files`, `sandbox`, `edits`, `commands` (without it, no command set's pane can connect), `work`, `fixtures`, `leftovers`, `alerts` (without it, no bell), `shared` (without it, hoplon-share sends nothing), `images` (`/attach`) and `panels` (`/panel NAME`, `/panels`; without it, no panel can connect). A disabled feature has no command, help line or menu item, and hoplon-tui's socket
 refuses its requests. Without `ssh`, a hoplon-ssh session isn't followed. No file means
 everything is on; a file that can't be read is ignored, with a note in the conversation.
 

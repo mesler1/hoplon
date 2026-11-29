@@ -73,6 +73,11 @@ touch the system, and each part uses only the parts before it.
 | A command run as root asks, reads too, and is listed apart | `commands.py: TrustedCommand.plain`<br>`commands.py: CommandSet.summary` | `test_commands.TestBlessing.test_a_command_run_as_root_is_listed_apart_and_asks_even_to_read` |
 | A run you ask for won't run a root command that asks | `gate.py: Gate.run_user` | none |
 | Output is masked for the endpoint key | `gate.py: Gate.run_trusted` | `test_commands.TestRunning.test_the_endpoint_key_is_masked` |
+| A panel opens only once blessed, as a whole directory | `commands.py: panel_rows`<br>`config.py: bless` | `test_panels.TestFound.test_listed_with_its_state_and_blessed_as_a_whole` |
+| A locked panel's tools are refused without reaching it | `tui/features/panels.py: Panels.external` | `test_panels.TestFeature.test_the_model_reaches_nothing_while_it_is_locked` |
+| An unlocked panel's changing function asks each time | `tui/features/panels.py: Panels.external`<br>`tui/conversation.py: Model.decide` | `test_panels.TestFeature.test_a_changing_function_asks_and_a_decline_reaches_neither` |
+| Locking a panel takes its tools back | `gate.py: Gate.unregister`<br>`tui/features/panels.py: Panels.sync` | `test_panels.TestFeature.test_locking_takes_the_tools_back` |
+| A panel's socket role sends only what a panel may | `tui/ipc.py: Hub._serve` | `test_panels.TestSocket.test_a_panel_may_only_send_what_a_panel_sends` |
 
 ## 4. Identity, privilege and credentials
 

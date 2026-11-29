@@ -620,15 +620,20 @@ def bless(cfg, path, ask):
     if os.path.isdir(path):
         files = snapshot_skill(path)
         cset = CommandSet(os.path.basename(path), path) if "commands.json" in files else None
+        panel = Panel(os.path.basename(path), path) if "panel.json" in files and not cset else None
         if cset and cset.error:
             raise HoplonError(f"{path}: {cset.error}")
-        if not cset and "SKILL.md" not in files:
-            raise HoplonError(f"{path}: a skill needs a SKILL.md, and a command set a commands.json")
-        if not cset and not SKILL_NAME.fullmatch(os.path.basename(path)):
+        if panel and panel.error:
+            raise HoplonError(f"{path}: {panel.error}")
+        if not cset and not panel and "SKILL.md" not in files:
+            raise HoplonError(f"{path}: a skill needs a SKILL.md, a command set a commands.json, and a panel a "
+                              "panel.json")
+        if not cset and not panel and not SKILL_NAME.fullmatch(os.path.basename(path)):
             raise HoplonError(f"{one_line(path)[0]}: a skill's name (its directory's) must be {SKILL_NAME_RULE}; "
                              "rename it, then bless it", EXIT_USAGE, "bad_name")
         h = hash_snapshot(files)
-        print(f"{'Command set' if cset else 'Skill'} {one_line(os.path.basename(path))[0]} at {one_line(path)[0]}")
+        what = "Command set" if cset else "Panel" if panel else "Skill"
+        print(f"{what} {one_line(os.path.basename(path))[0]} at {one_line(path)[0]}")
         for f in sorted(files):
             print(f"  {one_line(f)[0]} ({len(files[f])} bytes)")
         print(f"  hash: {h}")
@@ -645,9 +650,14 @@ def bless(cfg, path, ask):
             print("  [!] the name or a file name above had characters that were escaped; read carefully")
         if cset:
             print(cset.summary())
-        entry = {"kind": "command_set" if cset else "skill", "name": os.path.basename(path), "hash": h}
+        if panel:
+            print(f"  hoplon-tui runs {one_line(panel.program)[0]} as you, outside the sandbox, when you open the "
+                  "panel. The model reaches it only while you unlock it.")
+        entry = {"kind": "command_set" if cset else "panel" if panel else "skill", "name": os.path.basename(path),
+                 "hash": h}
         question = ("Have you read every command above, and may the model and you run them as shown?" if cset
-                    else "Have you read every file above, and do you want to use this skill?")
+                    else f"Have you read every file above, and may hoplon-tui run {one_line(panel.program)[0]} as "
+                         "you?" if panel else "Have you read every file above, and do you want to use this skill?")
     else:
         raw = read_regular(path)
         h = hash_bytes(raw)
