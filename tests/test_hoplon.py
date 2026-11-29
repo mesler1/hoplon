@@ -1326,6 +1326,35 @@ class TestEndToEnd(Tmp):
         self.assertEqual([v["path"] for v in saved.values()], [path])
         self.assertEqual([a["path"] for a in self.audit() if a["event"] == "not_secret"], [path])
 
+    def test_no_secrets_at_a_read_prompt_binds_to_the_text_you_were_asked_about(self):
+        """A file replaced while the question is open is not marked, nor is a name that is a secret by definition,
+        as with :not_secret."""
+        with FakeAPI([call("read_file", path="notes.txt", reason="r"), reply("a"),
+                      call("read_file", path="id_rsa", reason="r"), reply("b")]) as api:
+            g = self.start(api, "--coding")
+            path = os.path.join(self.wd, "notes.txt")
+            with open(path, "w") as f:
+                f.write("password = hunter2xyz\n")
+            with open(os.path.join(self.wd, "id_rsa"), "w") as f:
+                f.write("password = hunter2xyz\n")
+            g.send({"type": "user", "text": "1"})
+            p = g.until("proposal")
+            self.assertTrue(p.get("secret"))
+            with open(path, "w") as f:                              # changed while you decide
+                f.write("password = theRealOne99\n")
+            g.send({"type": "decision", "id": p["id"], "digest": p["digest"], "decision": "accept", "not_secret": True})
+            g.until("done")
+            self.assertTrue(any("changed while you decided" in e.get("message", "") for e in g.events if e["type"] == "notice"))
+            g.send({"type": "user", "text": "2"})
+            p = g.until("proposal")
+            self.assertTrue(p.get("secret"))
+            g.send({"type": "decision", "id": p["id"], "digest": p["digest"], "decision": "accept", "not_secret": True})
+            g.until("done")
+            self.assertTrue(any("its name says" in e.get("message", "") for e in g.events if e["type"] == "notice"))
+            g.close()
+        self.assertFalse(os.path.exists(os.path.join(self.home, "not-secret.json")))
+        self.assertEqual([a for a in self.audit() if a["event"] == "not_secret"], [])
+
     def test_you_can_mark_a_file_yourself_once_you_have_seen_it(self):
         with FakeAPI([]) as api:
             g = self.start(api)
@@ -1336,7 +1365,10 @@ class TestEndToEnd(Tmp):
             g.send({"type": "read", "path": "notes.txt"})
             seen = g.until("file")
             self.assertTrue(seen["secret"])
+            self.assertNotIn("hunter2xyz", seen["text"])                    # a plain view masks it
             self.assertEqual(seen["sha256"], G.text_digest("password = hunter2xyz\n"))
+            g.send({"type": "read", "path": "notes.txt", "whole": True})       # to mark it, you see what it is
+            self.assertEqual(g.until("file")["text"], "password = hunter2xyz\n")
             for path, why in (("notes.txt", "changed since you looked"), ("plain.txt", "nothing in it looks"),
                               ("deploy.key", "its name says"), ("../x", "'..' is not allowed")):
                 with self.subTest(path=path):
@@ -1739,11 +1771,11 @@ class TestEndToEnd(Tmp):
             self.assertEqual(g.until("hello")["sandbox"]["name"], "testbox")
             g.close()
 
-    def repl_run(self, sandbox_env):
+    def repl_run(self, sandbox_env, turns=None):
         """Drive the REPL in a pseudo-terminal through :run, with EDITOR=true (keeps text as is)."""
         import pty
         import select
-        turns = [call("propose_command", command="echo sandbox-check", reason="test"), reply("got it")]
+        turns = turns or [call("propose_command", command="echo sandbox-check", reason="test"), reply("got it")]
         with FakeAPI(turns) as api:
             home, path = make_home(self.tmp, api.url)
             bless_path(home, path)
@@ -1788,6 +1820,13 @@ class TestEndToEnd(Tmp):
                 os.close(master)
             sent = api.requests[-1]["body"]["messages"][-1]["content"]
             return out.decode(errors="replace"), sent
+
+    def test_a_bare_run_opens_the_command_that_was_shown_not_one_skipped_after_it(self):
+        turns = [calls(("propose_command", {"command": "echo shown-one", "reason": "r"}),
+                       ("propose_command", {"command": "echo skipped-one", "reason": "r"})), reply("got it")]
+        out, sent = self.repl_run({"HOPLON_SANDBOX": "none"}, turns)
+        self.assertIn("shown-one", sent)
+        self.assertNotIn("skipped-one", sent)
 
     def test_run_reports_outside_sandbox(self):
         out, sent = self.repl_run({"HOPLON_SANDBOX": "none"})

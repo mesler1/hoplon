@@ -157,7 +157,8 @@ it in searches or hide it from sandboxed runs, until the file changes. A file ho
 key always asks. Remove an entry from that file, or the file, to be asked again.
 
 You don't have to wait for the model to read a file. In the files pane, a file hoplon thinks holds
-secrets is marked ⚠; `s` on it shows it in the pager, then asks whether it holds no real secrets. Say
+secrets is marked ⚠; `s` on it shows it in the pager as it is (only the endpoint's key masked), then
+asks whether it holds no real secrets. Say
 `y` and hoplon marks the text you saw, refusing if the file changed in between. That is the way to let
 a project's test fixtures, full of fake keys, into the sandbox. A name that is a secret by definition
 (`.env`, `id_rsa`, `*.key`) can't be marked. A sandboxed run's card says how many files your list let

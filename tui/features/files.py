@@ -54,7 +54,8 @@ class Files(Feature):
             m.note("this hoplon can't mark files as holding no secrets", self.core.R)
         elif "read" in features:
             self.reading.append((path, kind))
-            m.send({"type": "read", "path": path})
+            # To mark it, you judge the real text: only the endpoint key is masked (it goes to this pane only).
+            m.send({"type": "read", "path": path, **({"whole": True} if kind == "not_secret" else {})})
         else:
             m.note(f"this hoplon can't read files, so it can't {kind} {self.core.clean(path)}", self.core.R)
 
@@ -110,18 +111,24 @@ class Files(Feature):
             if not ev.get("secret") or not isinstance(ev.get("sha256"), str):
                 app.m.note(f"{self.core.clean(str(ev.get('path')))}: hoplon doesn't take it for a secret now")
                 return
-            self.view(app, ev)                          # you see it first, then the core asks
+            if not self.view(app, ev, whole=True):      # you see it first, then the core asks
+                app.m.note(f"{self.core.clean(str(ev.get('path')))}: not marked, as it couldn't be shown",
+                           self.core.R)
+                return
             app.m.ask_approval("not_secret", ev)
         else:
             self.attach(app, action[2])
 
-    def view(self, app, ev):
+    def view(self, app, ev, whole=False):
         """The file in the pager: cleaned, so nothing in it reaches the terminal raw."""
         head = [f"{ev.get('path')} · {ev.get('size')} bytes"]
-        if ev.get("secret"):
+        if whole:
+            head.append("hoplon thinks this file holds secrets. It is shown as it is (only the endpoint key would be "
+                        "masked), so you can judge whether they are real")
+        elif ev.get("secret"):
             head.append("hoplon thinks this file holds secrets; masked: " + self.masked(ev))
         text = "\n".join(head) + "\n\n" + str(ev.get("text", ""))
-        app.view_text("\n".join(self.core.clean(ln) for ln in text.split("\n")))
+        return app.view_text("\n".join(self.core.clean(ln) for ln in text.split("\n")))
 
     def masked(self, ev):
         counts = ev.get("redacted") if isinstance(ev.get("redacted"), dict) else {}

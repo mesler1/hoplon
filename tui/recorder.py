@@ -56,6 +56,7 @@ class Command:
         self.size = 0                # bytes printed, including any that were dropped
         self.screen = False          # it used the alternate screen (a full-screen program)
         self.host = None             # the host a hoplon-ssh session ran it on; None for this one
+        self.relayed = False         # a hoplon-ssh session ran inside it: part of its output came from that host
         self._text = None
 
     def add(self, data):
@@ -211,6 +212,8 @@ class Recorder:
         r = self.remote
         if r and r.current is not None and data:
             self._into(r, data)
+            if self.current is not None:
+                self.current.relayed = True
         if not data or self.current is None:
             return
         self._into(self, data)

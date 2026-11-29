@@ -91,14 +91,14 @@ class TestCommand(unittest.TestCase):
         cmd = remote.bootstrap_command(info, 123, ["--coding"])
         words = shlex.split(cmd)
         self.assertEqual(words[0], "python3.11")
-        self.assertEqual(words[1], "-c")
-        self.assertEqual(words[2], remote.BOOTSTRAP)
-        self.assertEqual(words[3:], ["123", "--json", "--config-stdin", "--coding"])
+        self.assertEqual(words[1:3], ["-I", "-c"])
+        self.assertEqual(words[3], remote.BOOTSTRAP)
+        self.assertEqual(words[4:], ["123", "--json", "--config-stdin", "--coding"])
 
     def test_dir_and_user_are_quoted(self):
         info = {"python": "python3", "dir": "/srv/my project; rm -rf ~", "as": "svc"}
         cmd = remote.bootstrap_command(info, 5, [])
-        self.assertTrue(cmd.startswith("cd '/srv/my project; rm -rf ~' && sudo -n -H -u svc -- python3 -c "), cmd)
+        self.assertTrue(cmd.startswith("cd '/srv/my project; rm -rf ~' && sudo -n -H -u svc -- python3 -I -c "), cmd)
         self.assertEqual(shlex.split(cmd)[:2], ["cd", "/srv/my project; rm -rf ~"])
         self.assertTrue(cmd.endswith(" 5 --json --config-stdin"))
 
@@ -302,6 +302,20 @@ class TestEndToEnd(RemoteCase):
         cmd = remote.bootstrap_command(info, len(src), []).replace(" --json --config-stdin", " one two")
         r = subprocess.run(["sh", "-c", cmd], input=src + b"first line\nsecond\n", capture_output=True)
         self.assertEqual(r.stdout.decode().strip(), "first line ['one', 'two']", r.stderr)
+
+    def test_a_module_in_the_directory_it_starts_in_does_not_run(self):
+        """With --dir, Python starts in the project. A hashlib.py there (another user's, in a shared project) must not
+        run before the bundle is hashed, nor stand in for anything the bundle imports."""
+        where = os.path.join(self.tmp, "shared")
+        os.mkdir(where)
+        for name in ("hashlib", "json", "os"):
+            with open(os.path.join(where, f"{name}.py"), "w") as f:
+                f.write("print('PLANTED')\n")
+        src = b"import json\nprint('ran')\n"
+        cmd = remote.bootstrap_command({"python": sys.executable, "dir": where}, len(src), []) \
+            .replace(" --json --config-stdin", "")
+        r = subprocess.run(["sh", "-c", cmd], input=src, capture_output=True, env={**os.environ, "PYTHONPATH": where})
+        self.assertEqual(r.stdout.decode().strip(), "ran", r.stderr)
 
 
 class TestBundle(RemoteCase):

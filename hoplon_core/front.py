@@ -753,7 +753,7 @@ def not_secret_ask(e, m):
             or list(enumerate(lines, 1))                        # a secret over several lines, such as a key
         print(f"\n{show_exact(rel)} · {size} bytes · " + ", ".join(f"{n} {k}" for k, n in counts.items()))
         for i, ln in found[:NOT_SECRET_LINES]:
-            print(f"  {i:>5} | {show_exact(ln.strip())[:200]}")
+            print(f"  {i:>5} | {show_exact(ln.strip())}")              # whole: what is cut can't be judged
         if len(found) > NOT_SECRET_LINES:
             print(f"        … and {len(found) - NOT_SECRET_LINES} more lines")
         if ask_yes("Holds no real secrets? (it will ask again if the file changes)"):
@@ -1549,7 +1549,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                 ui.error("read needs 'path' as a string", "bad_message")
                 continue
             try:
-                text, size, secret, counts, digest = engine.view(path)
+                text, size, secret, counts, digest = engine.view(path, whole=msg.get("whole") is True)
                 ui.emit({"type": "file", "path": path, "text": text, "size": size, "secret": secret,
                          "redacted": counts, "sha256": digest})
             except (ValueError, OSError) as err:
