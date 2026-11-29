@@ -17,6 +17,7 @@ touch the system, and each part uses only the parts before it.
 | A tool hoplon did not offer is invalid | `gate.py: Gate.make_proposal` | `test_invariants.TestTable.test_a_tool_not_in_the_table_is_invalid` |
 | Shared text can't close its own fence | `base.py: shared_block` | `test_hoplon.TestSharedBlock.test_the_body_cant_close_its_own_fence` |
 | Each share is logged by size and sha256 | `gate.py: Gate.share` | none |
+| An image's line says it is data, not instructions | `base.py: image_block` | `test_images.TestAttachEndToEnd.test_an_image_goes_to_a_vision_endpoint_as_it_is_and_once` |
 
 ## 2. Data exfiltration and the "lethal trifecta"
 
@@ -190,6 +191,11 @@ touch the system, and each part uses only the parts before it.
 | A path error says only "declined" where reads ask | `gate.py: Gate.make_proposal` | `test_coding_guard.TestDiskFacts.test_model_hears_only_declined_when_reads_need_approval` |
 | The audit log keeps a command's hash, not its text | `base.py: command_fingerprint` | `test_display.TestRunShare.test_proposal_audit_has_hash_not_command` |
 | The editor's temporary file is 0600 | `front.py: edit_text` | none |
+| Only you attach an image, only to a `vision` endpoint | `turn.py: Engine.attach_image` | `test_images.TestAttachEndToEnd.test_refused_without_vision_and_for_what_isnt_an_image` |
+| An image goes exactly as the file is | `images.py: load_image` | `test_images.TestAttachEndToEnd.test_an_image_goes_to_a_vision_endpoint_as_it_is_and_once` |
+| The bytes decide an image's type, not its name | `images.py: image_kind` | `test_images.TestImageSize.test_the_bytes_decide_not_the_name` |
+| An image never goes to an endpoint without `vision` | `turn.py: wire` | `test_images.TestWire.test_vision_sends_parts_and_others_a_line` |
+| The audit log and the trace never hold an image | `turn.py: Engine.attach_image`<br>`client.py: Client._request` | `test_images.TestAttachEndToEnd.test_an_image_goes_to_a_vision_endpoint_as_it_is_and_once` |
 
 ## 11. Unbounded consumption
 
@@ -199,6 +205,7 @@ touch the system, and each part uses only the parts before it.
 | A whole reply is capped | `client.py: Client._chat` | `test_masking.TestReplyCap.test_oversized_non_streaming_reply` |
 | A streamed reply is capped | `client.py: Client._stream` | `test_masking.TestReplyCap.test_oversized_streamed_reply` |
 | Masking runs in linear time | `base.py: redact` | `test_masking.TestSpeed.test_redact_is_fast_on_adversarial_input` |
+| Images are bounded: size, sides, per message, per conversation | `images.py: read_image`<br>`turn.py: Engine.attach_image` | `test_images.TestEngine.test_a_conversation_holds_a_bounded_amount` |
 
 ## 12. Logging and accountability
 

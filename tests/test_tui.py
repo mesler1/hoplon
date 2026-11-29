@@ -323,6 +323,24 @@ class TestModel(unittest.TestCase):
         m.handle(dict({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m", "base_url": "u"},
                        "sandbox": None}, **extra))
 
+    def test_attach_sends_the_path_and_says_the_image_goes_as_it_is(self):
+        m = C.Model()
+        self.hello(m, features=["images"])
+        m.outbox.clear()
+        m.submit("/attach shot.png")
+        self.assertEqual(m.outbox, [{"type": "attach_image", "path": "shot.png"}])
+        m.handle({"type": "image_attached", "path": "shot.png", "kind": "png", "width": 4, "height": 3,
+                  "bytes": 90, "tokens": 255, "sha256": "0" * 64, "waiting": 1})
+        shown = text_of(m.blocks[-1])
+        self.assertIn("can't mask", shown)
+        self.assertIn("metadata included", shown)
+        old = C.Model()
+        self.hello(old)                                      # a hoplon without images: nothing is sent
+        old.outbox.clear()
+        old.submit("/attach shot.png")
+        self.assertEqual(old.outbox, [])
+        self.assertIn("can't attach images", text_of(old.blocks[-1]))
+
     def test_clear_asks_hoplon_to_start_over(self):
         m = C.Model()
         self.hello(m, features=["clear"])
@@ -1920,17 +1938,17 @@ class TestFeatures(unittest.TestCase):
 
     def test_all_built_in_features_load(self):
         on = F.load(core=C.CORE)
-        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared"])
+        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images"])
         m = C.Model()
         self.assertEqual([f.name for f in m.features], [f.name for f in on])
-        self.assertEqual(list(m.commands())[-14:], ["/model", "/copy", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/commands", "/work", "/fixtures", "/leftovers", "/alerts", "/shared"])
+        self.assertEqual(list(m.commands())[-15:], ["/model", "/copy", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/commands", "/work", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach"])
         self.assertEqual(C.feature_requests(on), {"menu": {"model", "models", "copy", "raw", "system"},
                           "files": {"list", "view", "attach", "insert", "not_secret"}, "pipe": {"piped"}})
 
     def test_environment_disables_a_feature(self):
         m, warning = self.model(self.environ(HOPLON_TUI_DISABLE="copy, model"))
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared"])
+        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images"])
         m.submit("/copy")
         self.assertIn("unknown command /copy (/help lists them)", text_of(m.blocks[-1]))
         m.submit("/help")
@@ -1946,7 +1964,7 @@ class TestFeatures(unittest.TestCase):
         self.write_config('{"disable": ["decline", "raw"]}')
         m, warning = self.model(self.environ())
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared"])
+        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images"])
         m.submit("/decline")
         self.assertIn("unknown command /decline", text_of(m.blocks[-1]))
 
@@ -1958,7 +1976,7 @@ class TestFeatures(unittest.TestCase):
         for text in ("{not json", '{"disable": "copy"}', '["copy"]', '{"disable": [1]}'):
             self.write_config(text)
             m, warning = self.model(self.environ())
-            self.assertEqual(len(m.features), 14, text)
+            self.assertEqual(len(m.features), 15, text)
             self.assertIn("was ignored, so every feature is on", warning)
 
     def test_the_hub_refuses_the_requests_of_a_disabled_feature(self):

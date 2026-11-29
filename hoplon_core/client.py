@@ -70,6 +70,9 @@ class Endpoint:
         self.allow_http = data.get("allow_http", False)
         if type(self.allow_http) is not bool:
             raise HoplonError(f"{path}: 'allow_http' must be true or false", EXIT_PROFILE)
+        self.vision = data.get("vision", False)       # its model takes images you attach
+        if type(self.vision) is not bool:
+            raise HoplonError(f"{path}: 'vision' must be true or false", EXIT_PROFILE)
         self.proxy = data.get("proxy")
         self.token = None       # remote mode: the session token the key proxy requires (see remote_config)
         if not isinstance(self.headers, dict) or not all(isinstance(v, str) for v in self.headers.values()):
@@ -193,7 +196,8 @@ class Endpoint:
         return "\n".join(lines), any(flags)
 
     def info(self):
-        return {"name": self.name, "base_url": self.base_url, "model": self.model, "alias": self.alias_of()}
+        return {"name": self.name, "base_url": self.base_url, "model": self.model, "alias": self.alias_of(),
+                "vision": self.vision}
 
 
 def alias_hint(ep, name):
@@ -257,7 +261,9 @@ class Client:
                      "(set in the endpoint; not shown)" if k in self.p.headers or (k == TOKEN_HEADER and self.p.token)
                      else v for k, v in headers.items()}
             self._ex = {"n": self.exchanges, "time": now(), "method": req.get_method(), "url": req.full_url,
-                        "headers": shown, "request": data.decode("utf-8", "replace") if data else "",
+                        "headers": shown, "request": IMAGE_DATA.sub(lambda m: f"{m.group(1)}[{len(m.group(2)) * 3 // 4} "
+                                                                      "bytes of image, not shown]",
+                                                                      data.decode("utf-8", "replace")) if data else "",
                         "status": "sending", "response": [], "response_bytes": 0, "started": time.time()}
             self.trace.append(self._ex)
         try:

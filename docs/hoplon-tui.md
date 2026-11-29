@@ -207,6 +207,31 @@ panel shows how many are waiting. `-r` opens the output in your editor before it
 is cut to its start and end, and hoplon masks the secrets it recognises, as for `/share`. Not yet in
 remote mode, where the shell pane is on the other host.
 
+## Images
+
+`/attach PATH` attaches a PNG or JPEG image to your next message, for an endpoint whose model takes images: one
+whose file has `"vision": true`. The REPL's `:attach PATH` does the same for an image. hoplon reads the file, so in
+remote mode `PATH` is on the remote host.
+
+- An image goes exactly as the file is, and what goes is your decision: hoplon can't mask what is in it. Look at a
+  screenshot before you attach it: a key, a password or a private message in it goes to the endpoint. So does its
+  metadata, such as where a photo was taken: save a copy without it if that matters. hoplon reads only the
+  header, for the size in pixels; it never decodes or changes the picture.
+- The bytes decide what a file is, not its name. Other formats (GIF, WebP, SVG and the rest) are refused; so is a
+  file over 5 MiB, one that says it is over 16384 pixels on a side, more than 4 images for one message, and more
+  than 20 MiB of images in one conversation. hoplon can't shrink an image: save a smaller copy.
+- The model can't read an image itself: `read_file` still refuses anything binary. Only you attach one.
+- The image stays with its message. A named session saves a copy in its private session file, so a resumed
+  conversation still has it; compaction drops it with the rest of an old turn's bulk, and never sends it to be
+  summarised.
+- An endpoint that isn't marked as taking images refuses the attach. If you switch to one later in the
+  conversation, the model gets a line saying an image was left out, never the image.
+- The audit log's `image` record has the path, the format, the size in pixels and bytes, and the sha256 of what
+  was sent; never the image. `/system` and the trace show
+  `[N bytes of image, not shown]` in its place.
+- The context gauge counts an image by its size in pixels, as OpenAI counts a detailed image (85 tokens, and 170
+  for each 512-pixel tile after scaling). Other servers count differently, so it is an estimate.
+
 ## Features
 
 hoplon-tui's `/model`, `/copy`, `/decline`, `/raw`, `/system`, `/files`, `/sandbox`, `/edits`, `/commands` and `/work`, and the `hoplon-ssh` handshake, are
@@ -218,7 +243,7 @@ features, each in its own module under `tui/features/`. To switch some off, list
 ```
 
 or set `HOPLON_TUI_DISABLE=copy,model` for one run. Names are `model`, `copy`, `decline`, `raw`,
-`ssh`, `files`, `sandbox`, `edits`, `commands` (without it, no command set's pane can connect), `work`, `fixtures`, `leftovers`, `alerts` (without it, no bell) and `shared` (without it, hoplon-share sends nothing). A disabled feature has no command, help line or menu item, and hoplon-tui's socket
+`ssh`, `files`, `sandbox`, `edits`, `commands` (without it, no command set's pane can connect), `work`, `fixtures`, `leftovers`, `alerts` (without it, no bell), `shared` (without it, hoplon-share sends nothing) and `images` (`/attach`). A disabled feature has no command, help line or menu item, and hoplon-tui's socket
 refuses its requests. Without `ssh`, a hoplon-ssh session isn't followed. No file means
 everything is on; a file that can't be read is ignored, with a note in the conversation.
 

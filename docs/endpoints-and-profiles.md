@@ -66,6 +66,7 @@ model, default skills, sampling settings and coding mode:
 | `headers` | no | an object of strings, with no credentials in it |
 | `params` | no | an object of request settings (sampling and the like), never `model`, `messages` or `tools` |
 | `aliases` | no | see below |
+| `vision` | no, false | `true` or `false`: its model takes images you attach (see [Images](hoplon-tui.md#images)) |
 | `description` | no | a string |
 
 A value of the wrong type or out of range is refused with the file and the field named; nothing is converted

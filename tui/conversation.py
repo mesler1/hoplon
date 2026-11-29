@@ -889,7 +889,7 @@ class Model:
                 self.exchanges[self.turn] = ev["exchanges"]
             self.note(f"error: {ev.get('message', '')}", R)
             if self.busy and not self.pending and ev.get("code") not in ("busy", "unknown_id", "bad_message",
-                                                                         "unknown_type", "not_running"):
+                                                                         "unknown_type", "not_running", "image"):
                 self.busy = False          # a failed turn ends without a done event
                 self.doing = self.gen = None
                 self.next_queued()

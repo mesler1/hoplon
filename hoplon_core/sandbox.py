@@ -833,6 +833,7 @@ def prune_bulk(msgs, upto):
             else:
                 first = (m.get("content") or "").split("\n\n[", 1)[0]
                 m["content"] = first + "\n\n[attached contents dropped to save room; ask for them again if needed]"
+                m.pop("_images", None)
             m["_pruned"] = True
             n += 1
         elif m.get("role") == "assistant" and m.get("tool_calls"):
