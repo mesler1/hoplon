@@ -112,7 +112,7 @@ def place(kind, fields):
     user's side."""
     if kind in ("edit", "write"):
         return "⊡ the copy" if fields.get("work") or fields.get("in_copy") else "⊡→▲ your files"
-    return {"command": "⊡→▲ your shell", "trusted": "▲ runs live", "sandbox": "⊡ throwaway copy"}.get(kind, "")
+    return {"command": "⊡→▲ your shell", "trusted": "▲ runs live", "sandbox": "⊡ a copy"}.get(kind, "")
 
 
 def tagged(kind, fields):

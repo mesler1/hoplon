@@ -664,7 +664,7 @@ class Card(Block):
         k = self.ev.get("kind")
         if k in ("edit", "write"):
             return "⊡ the copy" if self.ev.get("work") or self.ev.get("in_copy") else "⊡→▲ your files"
-        return {"command": "⊡→▲ your shell", "trusted": "▲ runs live", "sandbox": "⊡ throwaway copy",
+        return {"command": "⊡→▲ your shell", "trusted": "▲ runs live", "sandbox": "⊡ a copy",
                 "samples": "▲→⊡ from your side"}.get(k if isinstance(k, str) else None, "")
 
     def lines(self, w):
