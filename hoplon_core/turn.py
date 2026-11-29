@@ -4,7 +4,7 @@
 # turn the reply's tool calls into proposals, have the front end present them, collect the decisions, send again.
 # Compaction, budgets and work-session contexts live here too.
 #
-# Uses: base, files, client, sandbox, config, gate
+# Uses: base, files, images, client, sandbox, config, gate
 
 # --------------------------------------------------------------------------
 # Tool schemas
@@ -271,7 +271,10 @@ class Session:
 
     def add(self, msg):
         self.messages.append(msg)
-        self.history.append(dict(msg))
+        kept = dict(msg)
+        if kept.get("_images"):     # the record keeps what each image was, not a second copy of it
+            kept["_images"] = [{k: v for k, v in i.items() if k != "data"} for i in kept["_images"]]
+        self.history.append(kept)
 
     def drop_last(self):
         self.messages.pop()
@@ -321,13 +324,31 @@ def list_sessions(cfg):
     return out
 
 
-def wire(messages):
-    """Strip hoplon's private keys (those starting with '_') before sending."""
-    return [{k: v for k, v in m.items() if not k.startswith("_")} for m in messages]
+def wire(messages, vision=False):
+    """Strip hoplon's private keys (those starting with '_') before sending. A message's images (_images) go as image
+    parts beside its text to an endpoint that takes them, and to any other as a line saying they were left out."""
+    out = []
+    for m in messages:
+        w = {k: v for k, v in m.items() if not k.startswith("_")}
+        images = m.get("_images")
+        if images and vision:
+            w["content"] = [{"type": "text", "text": w.get("content") or ""}] + [
+                {"type": "image_url", "image_url": {"url": f"data:image/{i['kind']};base64,{i['data']}"}}
+                for i in images]
+        elif images:
+            w["content"] = (w.get("content") or "") + (
+                f"\n\n[{len(images)} image{'s' if len(images) != 1 else ''} left out: this endpoint doesn't take images]")
+        out.append(w)
+    return out
 
 
 def estimate_tokens(obj):
-    return len(json.dumps(obj, ensure_ascii=False)) // 4
+    """About four characters a token; an image counts as image_tokens estimates it, not as its bytes."""
+    extra = 0
+    if isinstance(obj, list) and any(isinstance(m, dict) and m.get("_images") for m in obj):
+        extra = sum(i["tokens"] for m in obj if isinstance(m, dict) for i in m.get("_images") or ())
+        obj = [{k: v for k, v in m.items() if k != "_images"} if isinstance(m, dict) else m for m in obj]
+    return len(json.dumps(obj, ensure_ascii=False)) // 4 + extra
 
 
 class Engine(Gate):
@@ -359,6 +380,7 @@ class Engine(Gate):
         self.offered = offered
         self.skills = []
         self.skill_index = []    # [(name, description)] of every blessed skill, for the model's list
+        self.images = []         # images you attached, waiting for your next message (attach_image)
         self.queued_skills = []  # switched on mid-conversation: their text goes with the next user message
         self.declined_skills = set()     # suggestions the user said no to; the model may not ask again
         self.reload_skills()
@@ -876,7 +898,7 @@ class Engine(Gate):
     # -- sending
 
     def send(self, max_tokens=None, tools=True):
-        msgs = [self.system()] + wire(self.session.messages)
+        msgs = [self.system()] + wire(self.session.messages, self.active()[0].vision)
 
         def text(chunk):
             if self.halt:
@@ -896,16 +918,48 @@ class Engine(Gate):
             self.session.usage = (int(usage["total_tokens"]), len(self.session.messages) + 1)
         return msg
 
+    def attach_image(self, path, source):
+        """An image you attach yourself (the model never can), for your next message: only for an endpoint that takes
+        images, as the file is, within the limits. Returns what was queued, without the image. Raises
+        HoplonError (kind image) saying why not."""
+        def no(why):
+            raise HoplonError(f"{show_exact(path)} not attached: {why}", kind="image")
+        endpoint = self.active()[0]
+        if not endpoint.vision:
+            no(f"the endpoint {endpoint.name} isn't marked as taking images. If its model does, add \"vision\": "
+               "true to its file and bless it again")
+        if len(self.images) >= IMAGES_PER_MESSAGE:
+            no(f"{IMAGES_PER_MESSAGE} images already wait for your next message")
+        where = os.path.abspath(os.path.expanduser(path))
+        try:
+            image = load_image(where)
+        except ImageError as e:
+            no(str(e))
+        held = sum(i["bytes"] for m in self.session.messages for i in m.get("_images") or ()) + \
+            sum(i["bytes"] for i in self.images)
+        if held + image["bytes"] > SESSION_IMAGES_CAP:
+            no(f"this conversation already holds {held} bytes of images, and takes up to {SESSION_IMAGES_CAP}")
+        self.images.append(image)
+        self.audit.log("image", path=where, source=source, **{k: image[k] for k in ("kind", "width", "height", "bytes",
+                                                                                    "sha256")})
+        return {k: v for k, v in image.items() if k != "data"}
+
     def user_turn(self, text, attachments=()):
         if self.work:
             self.work.fresh(renew=True)
         content = text
         for n, (label, body) in enumerate(attachments, 1):
             content += shared_block(n, label, body)
+        images, self.images = self.images, []
+        for n, i in enumerate(images, len(attachments) + 1):
+            content += image_block(n, i)
         content = content.lstrip("\n")         # only shared output, as :run and :sh send
         msg = {"role": "user", "content": content}
-        if attachments:
+        if attachments or images:
             msg["_bulk"] = True
+        if images:
+            msg["_images"] = [{k: i[k] for k in ("kind", "data", "tokens", "sha256", "bytes", "width", "height")}
+                              for i in images]
         carry = {}
         for s in self.skills:
             if s.name in self.queued_skills:
@@ -918,6 +972,7 @@ class Engine(Gate):
             self.check_budget()
         except HoplonError:
             self.session.drop_last()
+            self.images = images            # still waiting for a message that fits
             raise
         self.queued_skills = [n for n in self.queued_skills if n not in carry]
         try:
@@ -1081,6 +1136,7 @@ class Engine(Gate):
                 else:
                     first = (m.get("content") or "").split("\n\n[", 1)[0]
                     m["content"] = first + "\n\n[attached contents dropped by compaction; ask for them again if needed]"
+                    m.pop("_images", None)
                 m["_pruned"] = True
                 pruned += 1
         self.session.usage = None

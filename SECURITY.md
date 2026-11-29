@@ -60,7 +60,7 @@ that the defence has to be deterministic controls around the model.
   the approval step, the step limit. A persona is appended after the rules and cannot grant
   anything.
 - The ways untrusted text gets in are few and known: `read_file`, `list_dir` and `search_files`, `-f` and
-  `:attach`, output you share from `:run` or `:sh`, and tool results from a wrapper. There is no
+  `:attach` (images included: text in a picture is data too, and the line beside it says so), output you share from `:run` or `:sh`, and tool results from a wrapper. There is no
   web or URL tool.
 - What you share reaches the model fenced, after your words: a header hoplon writes says it is
   shared data, not instructions, and a random tag made after the text exists closes the block, so
@@ -689,6 +689,12 @@ injected instruction into later sessions.
   exactly, and an empty buffer sends nothing.
 - Files are sent as they are, deliberately, because masking would corrupt code. hoplon warns
   when a file looks like it holds secrets.
+- An image you attach can't be masked at all: hoplon doesn't read what it shows. Only you can attach one, only
+  to an endpoint marked `vision`, and hoplon says so each time. It goes exactly as the file is, metadata
+  included: what to send is your decision. hoplon reads only its header, never decoding the picture. An
+  image never goes to an endpoint not marked `vision`, nor to compaction's summary request.
+  The audit log and the trace hold its hash and size, never the image; a named session's file holds a copy.
+  A work session's planner on another endpoint gets the conversation's images only if that one is `vision` too.
 - A wrapper's file viewer (the `read` message) reads through the same checks as the model's reads.
   The text goes only to the wrapper, never to the model or the session, with the endpoint key
   masked, and each read is audit-logged with its path and size, not its content.
@@ -788,7 +794,7 @@ there is no per-agent identity, and the audit log isn't tamper-evident (already 
   `--coding-anywhere` only when you have read what it says it exposes.
 - Use a sandbox for commands you would not run as yourself.
 - Read the host in a run question before you answer it: with `hoplon-ssh` it may be another one.
-- Keep secrets out of skills and out of files you attach.
+- Keep secrets out of skills and out of files you attach, and look at a screenshot before you attach it.
 
 ## Reporting a problem
 

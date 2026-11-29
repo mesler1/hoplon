@@ -3,7 +3,7 @@
 # PlainUI, TtyUI and JsonUI present proposals; Repl is the terminal REPL and run_json the JSON Lines protocol;
 # FRONT_COMMANDS is the table of commands both have. Also the editor review, the pager, and main.
 #
-# Uses: base, commands, sandbox, config, leftovers, gate, turn
+# Uses: base, images, commands, sandbox, config, leftovers, gate, turn
 
 # --------------------------------------------------------------------------
 # Front ends
@@ -77,6 +77,19 @@ class PlainUI:
             p.decision = "decline" if p.kind != "external" else "declined"
             what = p.fields.get("path") or p.fields.get("tool") or p.fields.get("goal") or p.fields.get("argv")
             self.notice(f"{p.kind} proposal {p.id} ({one_line(str(what))[0]}) declined: no terminal")
+
+    def queue_image(self, msg):
+        path = msg.get("path")
+        if not isinstance(path, str) or not path:
+            self.error("attach_image needs 'path'", "bad_message")
+            return
+        try:
+            i = self.engine.attach_image(path, "wrapper")
+        except HoplonError as err:
+            self.error(str(err), err.kind)
+            return
+        self.emit({"type": "image_attached", "path": path, "waiting": len(self.engine.images),
+                   **{k: i[k] for k in ("kind", "width", "height", "bytes", "tokens", "sha256")}})
 
     def result(self, p, status, note, **extra):
         pass
@@ -426,6 +439,8 @@ class JsonUI:
                 self.error(f"no pending proposal {pid!r} of that kind", "unknown_id")
             elif t == "attach":
                 self.queue_attach(msg)
+            elif t == "attach_image":
+                self.queue_image(msg)
             elif t in ("trace", "system"):
                 inspect(self.engine, self, msg)
             elif t == "stop":
@@ -446,6 +461,19 @@ class JsonUI:
         label = str(msg.get("label") or "attachment")
         self.queue.append((label, red, msg.get("ref")))
         self.emit({"type": "attached", "label": label, "chars": len(red), "redacted": counts})
+
+    def queue_image(self, msg):
+        path = msg.get("path")
+        if not isinstance(path, str) or not path:
+            self.error("attach_image needs 'path'", "bad_message")
+            return
+        try:
+            i = self.engine.attach_image(path, "wrapper")
+        except HoplonError as err:
+            self.error(str(err), err.kind)
+            return
+        self.emit({"type": "image_attached", "path": path, "waiting": len(self.engine.images),
+                   **{k: i[k] for k in ("kind", "width", "height", "bytes", "tokens", "sha256")}})
 
     def result(self, p, status, note, **extra):
         ev = {"type": "result", "id": p.id, "status": status, "detail": note}
@@ -988,7 +1016,7 @@ HELP = """Type a message; a line with only '..' sends it (Ctrl-D also sends).
 Commands (on an empty buffer):
   :run [ID]       review, confirm and run a proposed command (latest by default)
   :sh             open a subshell; :capture on|off to share its output afterwards
-  :attach PATH    attach a file to your next message
+  :attach PATH    attach a file, or a PNG or JPEG image, to your next message
   :coding on|off  let the model read and list files here without asking
   :network [on|off]  the sandbox's network, for this session (on: each sandboxed run asks)
   :fixtures [add FILE…|use|drop|clear]  real samples, read-only at /fixtures in sandboxed runs once you approve them
@@ -1316,6 +1344,12 @@ class Repl:
             print(f"hoplon: {exact(str(err))[0]}")
 
     def do_attach(self, path):
+        if is_image_file(path):
+            i = self.e.attach_image(path, "repl")
+            print(f"attached {one_line(path)[0]} ({i['kind']} {i['width']}x{i['height']}, {i['bytes']} bytes, about "
+                  f"{i['tokens']} tokens) to your next message. It goes exactly as the file is, metadata included: hoplon "
+                  "can't mask what is in it")
+            return
         data = read_attachment(path)
         self.attachments.append((f"file {path}", data))
         print(f"attached {one_line(path)[0]} ({len(data)} characters) to your next message")
@@ -1387,7 +1421,7 @@ def read_attachment(path):
     if len(data) > ATTACH_CAP:
         raise HoplonError(f"{path} is larger than {ATTACH_CAP} bytes", EXIT_USAGE)
     if b"\0" in data[:8192]:
-        raise HoplonError(f"{path} looks binary; refused", EXIT_USAGE)
+        raise HoplonError(f"{path} looks binary; refused (images hoplon takes: PNG and JPEG)", EXIT_USAGE)
     text = data.decode("utf-8", "replace")
     if looks_secret(text):
         eprint(f"hoplon: warning: {one_line(path)[0]} looks like it contains secrets; it is sent as is "
@@ -1427,7 +1461,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
     ui.emit({"type": "hello", "protocol": PROTOCOL, "version": VERSION, "bundle": ran,
              "host": socket.gethostname(), "user": user, "uid": uid, "remote": remote,
              "features": ["proposals", "decisions", "attach", "register_tools", "compact", "context", "coding",
-                          "fixtures", "leftovers", "not_secret",
+                          "fixtures", "leftovers", "not_secret", "images",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
                           "models", "command_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress"],
              "endpoint": engine.endpoint.info(),
@@ -1509,6 +1543,8 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                 ui.error(str(err), err.kind)
         elif t == "attach":
             ui.queue_attach(msg)
+        elif t == "attach_image":
+            ui.queue_image(msg)
         elif t == "register_tools":
             try:
                 names = engine.register(msg.get("tools") or [])
