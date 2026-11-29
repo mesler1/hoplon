@@ -356,7 +356,7 @@ class Sandbox:
             looks, digest, holds = self.cache[key]
             if holds or not looks:
                 return holds
-            if digest in self.excused():
+            if digest in self.excused() and st.st_size <= READ_CAP:  # a mark is of a whole file, which is never larger
                 self.let_through.append(rel or path)
                 return False
             return True

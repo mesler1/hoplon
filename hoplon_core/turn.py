@@ -984,6 +984,7 @@ class Engine(Gate):
             end = next((i for i, p in enumerate(props) if not p.error and getattr(PROPOSAL_KINDS.get(p.kind), "shown", False)), None)
             after = props[end + 1:] if end is not None else []
             props = props[:end + 1] if end is not None else props
+            self.commands = [c for c in self.commands if c not in after]    # nor left for a bare :run to open
             self.decide(props)
             if any(not p.auto and not p.error for p in props):
                 step = 0                # you decided something: you are the brake, so the count starts again

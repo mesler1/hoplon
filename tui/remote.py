@@ -34,6 +34,9 @@ PYTHON_RE = re.compile(r"python3(?:\.[0-9]+)?")
 # Read N bytes of source from stdin and run it as __main__ (hoplon finds its own options in sys.argv, and reads the
 # rest of stdin as protocol lines: sys.stdin shares its buffer with sys.stdin.buffer, so nothing is swallowed). The
 # bytes are hashed as received, and hoplon reports that hash (BUNDLE_SHA256) in its hello and its audit log.
+# Python runs with -I: the directory it starts in (--dir, perhaps a project other users can write) is not on its
+# path, nor are PYTHON* variables or the user's site packages, so no file there can stand in for hashlib or any
+# other module before the hash is taken.
 BOOTSTRAP = ('import sys,hashlib;n=int(sys.argv[1]);del sys.argv[1];s=sys.stdin.buffer.read(n);'
              'BUNDLE_SHA256="sha256:"+hashlib.sha256(s).hexdigest();exec(compile(s,"hoplon","exec"),globals())')
 
@@ -56,7 +59,7 @@ def sudo_prefix(as_user):
 def bootstrap_command(info, size, hoplon_args):
     """The shell command that runs hoplon on the remote host, as one string for ssh (the remote login shell runs
     it). info is remote.json; size is the length of hoplon's source, which is sent first on stdin."""
-    cmd = f"{sudo_prefix(info.get('as'))}{shlex.quote(info.get('python') or 'python3')} -c {shlex.quote(BOOTSTRAP)} " \
+    cmd = f"{sudo_prefix(info.get('as'))}{shlex.quote(info.get('python') or 'python3')} -I -c {shlex.quote(BOOTSTRAP)} " \
           f"{int(size)} --json --config-stdin " + " ".join(shlex.quote(a) for a in hoplon_args)
     if info.get("dir"):
         cmd = f"cd {shlex.quote(info['dir'])} && {cmd}"

@@ -172,6 +172,21 @@ class TestMasks(FakePodman):
         box.let_through = []
         self.assertEqual((box.mask_note(2), box.mask_note(0)), ("2 secret-looking paths hidden", ""))
 
+    def test_a_mark_stops_counting_once_the_file_grows_past_what_is_read(self):
+        """The scan reads the first 256 KiB, and a mark is of a whole file no larger: text added after that must not
+        ride in under the mark of the part before it."""
+        head = "password = hunter2hunter2\n"
+        text = head + "x" * (G.READ_CAP - len(head) - 1) + "\n"
+        root = self.project({"fixture.ini": text})
+        box = G.Sandbox(conf(), root, print)
+        box.excused = lambda: {G.text_digest(text): {}}
+        self.assertEqual(box.masks(), ([], []))
+        with open(os.path.join(root, "fixture.ini"), "a") as f:
+            f.write("token = ghp_abcdefghijklmnopqrstuvwxyz0123456789\n")
+        box.let_through = []
+        self.assertEqual(box.masks(), (["fixture.ini"], []))
+        self.assertEqual(box.let_through, [])
+
     def test_the_endpoint_key_is_a_secret_too(self):
         root = self.project({"notes.txt": "the key is abcdef0123456789xyz\n"})
         box = G.Sandbox(conf(), root, print)
@@ -390,7 +405,9 @@ class TestInterrupt(FakePodman):
             bless_path(home, ep)
             prof = {"name": "coder", "endpoint": "test", "coding": True, "sandbox": {"image": "img:1"}}
             bless_path(home, write_json(os.path.join(home, "profiles", "coder.json"), prof))
-            self.project({"a.txt": "hi\n"})
+            text = "password = hunter2hunter2\n"                 # marked: its letting through is on record
+            self.project({"a.txt": "hi\n", "conf.ini": text})
+            write_json(os.path.join(home, "not-secret.json"), {G.text_digest(text): {"path": "conf.ini"}})
             g = Proc(home, self.path("wd"), ["-p", "coder"], env=self.env)
             hello = g.until("hello")
             self.assertIn("interrupt", hello["features"])
@@ -413,6 +430,9 @@ class TestInterrupt(FakePodman):
             self.assertEqual(g.until("done")["reason"], "reply")
             g.close()
         self.assertTrue(any("stopped by the user" in str(m.get("content")) for m in api.requests[1]["body"]["messages"]))
+        with open(os.path.join(home, "audit.log")) as f:
+            exits = [e for e in map(json.loads, f) if e["event"] == "sandbox_exit"]
+        self.assertEqual((exits[0].get("stopped"), exits[0].get("let_through")), (True, ["conf.ini"]))
 
 
     def test_stop_message_does_the_same_over_any_channel(self):

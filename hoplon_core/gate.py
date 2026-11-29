@@ -638,12 +638,20 @@ class Gate:
             rows.append(row)
         return rows, truncated
 
-    def view(self, path):
-        """A file for the user's viewer: read through the same checks as the model's reads, with the endpoint key
-        masked. It goes to the wrapper only, never into the session. Returns (text, size, secret, redacted)."""
+    def view(self, path, whole=False):
+        """A file for the user's viewer: read through the same checks as the model's reads, with what looks secret
+        masked, or with whole (to judge whether it holds real secrets, before marking it) only the endpoint key. It
+        goes to the wrapper only, never into the session. Returns (text, size, secret, redacted, sha256)."""
         text = self.wd.read(path)
         secret = self.secret_text(text)
-        shown, counts = redact(text, self.secrets())
+        if whole:
+            shown, counts = text, {}
+            for k in sorted({k for k in self.secrets() if k and len(k) >= 8}, key=len, reverse=True):
+                if k in shown:
+                    counts["endpoint key"] = counts.get("endpoint key", 0) + shown.count(k)
+                    shown = shown.replace(k, "[REDACTED endpoint key]")
+        else:
+            shown, counts = redact(text, self.secrets())
         self.audit.log("user_read", path=path, chars=len(text), secret=secret)
         return shown, len(text.encode()), secret, counts, text_digest(text)
 
@@ -698,6 +706,7 @@ class Gate:
             return True
         if self.secret_text(text):
             proposal.fields["secret"] = True
+            proposal.fields["_asked"] = text_digest(text)   # what you are asked about: a "no secrets" binds to it
             proposal.fields["to"] = to = self.active()[0].base_url     # where it goes: a planner may be elsewhere
             self.ui.notice(f"{path} looks like it contains secrets, so reading it needs your OK; allowing sends it "
                            f"to {to}")
@@ -705,11 +714,17 @@ class Gate:
         proposal.fields["_read_text"] = text
         return True
 
-    def remember_not_secret(self, path, text):
-        """You said this file holds no secrets: don't ask about this exact text again. Not when it holds the endpoint
-        key, which always counts."""
-        if any(k and k in text for k in self.secrets()):
-            self.ui.notice(f"{path} holds the endpoint's key, so it will still ask")
+    def remember_not_secret(self, path, text, asked):
+        """You said this file holds no secrets: don't ask about this exact text again. asked is the sha256 of the text
+        that was checked when you were asked; if the file changed while you decided, nothing is remembered. The same
+        limits as :not_secret: not a name that is a secret by definition, nothing in .git, not the endpoint key."""
+        parts = split_rel(path)
+        why = ("its name says it holds secrets, so it will still ask" if any(secret_name(x) for x in parts) else
+               "files in .git always ask" if ".git" in parts else
+               "it holds the endpoint's key, so it will still ask" if any(k and k in text for k in self.secrets()) else
+               "it changed while you decided, so it will ask again" if text_digest(text) != asked else None)
+        if why:
+            self.ui.notice(f"{path} not marked: {why}")
             return
         digest = text_digest(text)
         where = os.path.join(self.wd.root, path)
@@ -1001,6 +1016,7 @@ class Gate:
                 ran, rc, out, note = self.box.run(w.test, self.secrets(), timeout=w.left())
             except KeyboardInterrupt:
                 p.stopped = True
+                self.audit.log("work_test", id=p.id, item=n, exit=None, ran=True, stopped=True, **self.admitted())
                 self.ui.result(p, "stopped", "the test command was stopped")
                 return "stopped by the user before the test command finished"
             except HoplonError as e:
@@ -1062,7 +1078,7 @@ class Gate:
                 result = text
                 note = f"read {len(text)} characters"
                 if p.fields.get("_not_secret") and not p.auto:
-                    self.remember_not_secret(p.fields["path"], text)
+                    self.remember_not_secret(p.fields["path"], text, p.fields.get("_asked"))
                 if self.secret_text(text):
                     self.ui.notice(f"warning: {p.fields['path']} looks like it contains secrets; it was sent as is")
             elif p.kind == "search":
@@ -1123,7 +1139,7 @@ class Gate:
             ran, rc, out, note = self.box.run(p.fields["command"], self.secrets(), timeout=left, fixtures=mount)
         except KeyboardInterrupt:
             p.stopped = True
-            self.audit.log("sandbox_exit", id=p.id, exit=None, stopped=True)
+            self.audit.log("sandbox_exit", id=p.id, exit=None, stopped=True, **self.admitted())
             self.ui.result(p, "stopped", "the container was killed")
             return "stopped by the user before it finished"
         except HoplonError as e:
@@ -1144,6 +1160,11 @@ class Gate:
         self.ui.result(p, "ok" if rc == 0 else "error", "; ".join([f"{head} in {secs:.1f} s"] + extra),
                        output=out, exit=rc)
         return f"{head} (sandbox, {where}, {secs:.1f} s). Output:\n" + (out if out.strip() else "(none)")
+
+    def admitted(self):
+        """For the audit record of a run stopped part way: the files your not-secret list let into it, if any."""
+        let = getattr(self.box, "let_through", None)
+        return {"let_through": list(let)} if isinstance(let, list) and let else {}
 
     def perform_trusted(self, p):
         """Run an accepted scoped command for the model: the exit code and the output, redacted and clipped."""

@@ -150,6 +150,8 @@ def run_mark(command, shell_where=None):
     only: a script that starts podman itself is "live", which is the safe way to be wrong."""
     if (shell_where or "").startswith("inside"):
         return "sandbox", "the shell pane is in a sandbox"
+    # A newline ends a command as ; does (shlex would take it for a space); a backslash before it joins the lines.
+    command = command.replace("\\\n", " ").replace("\n", " ; ")
     try:
         lex = shlex.shlex(command, posix=True, punctuation_chars=True)
         lex.whitespace_split = True
@@ -2014,7 +2016,8 @@ class App:
                      [("  e", A), (" choose steps or change commands first   ", ""), ("n", A), (" no   ", ""),
                       ("v", A), (" view it all", "")]]
             if self.plan_review and self.plan_review[0] == c.id:
-                lines[1][-1] = (" press a again to approve automatic runs", "")
+                lines[1][-1] = (" again to approve automatic runs", "")
+                lines.append([("  Each one's output then goes to the model on its own.", Q)])
             if c.cut and not c.seen:
                 lines[1][0:2] = [("  It doesn't all fit: ", W), ("y", A), (" views it in full first   ", "")]
             if cmds and "OUTSIDE" in self.where():
@@ -2496,7 +2499,10 @@ class App:
             self.m.decide_plan(auto=True, context=context)
             return
         if self.view_text(f"{card.id}: automatic commands run {self.where()}\n"
-                          f"Directory: {clean(context[1])}\n\n{card.full_text()}\n"):
+                          f"Directory: {clean(context[1])}\n"
+                          "Each one's output goes to the model on its own when it finishes, without asking "
+                          "(hoplon still masks the secrets it recognises).\n\n"
+                          f"{card.full_text()}\n"):
             self.plan_review = (card.id, context)
         else:
             self.plan_review = None
@@ -2627,10 +2633,14 @@ class App:
         if not r or self.rec.done <= r["done"]:
             return
         self.running = None
-        c, card = self.rec.last(), r["card"]
+        new = self.rec.done - r["done"]
+        done = self.rec.finished()
+        c, card = done[-new] if new <= len(done) else done[0], r["card"]   # the first to finish since it started
         card.state, card.detail = "ran", f"exit {c.rc}"
         card.changed()
-        if r.get("plan") and not c.host:      # a step of a plan you let run on its own: its output follows it
+        # A step of a plan you let run on its own: its output follows it. Not when something else finished too (which
+        # one is the step's isn't certain), nor output from another host, even relayed through a local hoplon-ssh.
+        if r.get("plan") and new == 1 and not c.host and not c.relayed:
             text = review_buffer(r["command"], c.rc, self.ran_where(c), self.output_of(c))
             kept = text.split("\n", 2)[-1].strip("\n")              # as s sends it, without the editor's # lines
             self.m.note(f"{card.id} finished (exit {c.rc}): its output went to the model on its own, as plan "

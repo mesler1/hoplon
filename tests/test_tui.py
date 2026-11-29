@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -1553,6 +1554,8 @@ class TestRecorder(unittest.TestCase):
         r.feed(b"Connection closed\r\n" + done(255, "hoplon-ssh hpc1"))     # ssh ended: the local prompt is back
         self.assertIsNone(r.remote)
         self.assertEqual((r.last().host, r.last().cmd), (None, "hoplon-ssh hpc1"))
+        self.assertTrue(r.last().relayed)          # local, but what it printed came from hpc1
+        self.assertFalse(r.finished()[0].relayed)
         self.assertNotIn(key, "".join(c.text() for c in r.finished()))
 
     def test_hoplon_ssh_handshake_is_once_for_the_session_announced_and_in_time(self):
@@ -2071,7 +2074,7 @@ class TestFilesFeature(unittest.TestCase):
     def test_marking_a_file_shows_it_then_asks_then_sends_the_hash_you_saw(self):
         m = self.model(features=["files", "read", "not_secret"])
         m.request({"type": "not_secret", "path": "conf/a.ini"}, "files")
-        self.assertEqual(m.outbox, [{"type": "read", "path": "conf/a.ini"}])
+        self.assertEqual(m.outbox, [{"type": "read", "path": "conf/a.ini", "whole": True}])   # the real text, to judge
         ev = {"type": "file", "path": "conf/a.ini", "text": "password = x\n", "size": 13, "secret": True,
               "redacted": {"secret assignment": 1}, "sha256": "h1"}
         m.handle(ev)
@@ -2091,6 +2094,10 @@ class TestFilesFeature(unittest.TestCase):
         m.handle({"type": "not_secret", "marked": [{"path": "conf/a.ini", "sha256": "h1"}]})
         self.assertIn("conf/a.ini: marked as holding no secrets", text_of(m.blocks[-1]))
         self.assertEqual(m.outbox, [{"type": "files", "path": "conf"}])           # the tree drops its ⚠
+        app.view_text.return_value = False                                      # the pager couldn't show it
+        m.feature("files").action(app, ("file", "not_secret", ev))
+        self.assertIsNone(m.ask)
+        self.assertIn("not marked, as it couldn't be shown", text_of(m.blocks[-1]))
 
     def test_a_file_that_no_longer_looks_secret_is_not_asked_about_and_n_marks_nothing(self):
         m = self.model(features=["files", "read", "not_secret"])
@@ -2291,6 +2298,42 @@ class TestSocket(unittest.TestCase):
         self.assertTrue(panel.inbox.empty())
 
 
+class TestPlanShare(unittest.TestCase):
+    """A step of an automatic plan sends its output on its own only when it is certainly that step's, and local."""
+
+    def poll(self, commands, done_before=0):
+        m = types.SimpleNamespace(shared=[], asked=None, notes=[])
+        m.share = lambda *a: m.shared.append(a)
+        m.note = lambda *a: m.notes.append(a)
+        card = types.SimpleNamespace(id="p3", state="", detail="", changed=lambda: None)
+        rec = types.SimpleNamespace(done=len(commands), finished=lambda: list(commands),
+                                    last=lambda: commands[-1])
+        app = types.SimpleNamespace(rec=rec, m=m, ran_where=lambda c: "on this machine",
+                                    output_of=lambda c: c.out,
+                                    running={"done": done_before, "card": card, "command": "cat a.txt", "plan": "p1"})
+        C.App.poll_run(app)
+        return m
+
+    def cmd(self, out, host=None, relayed=False):
+        return types.SimpleNamespace(rc=0, host=host, relayed=relayed, out=out)
+
+    def test_one_local_command_is_sent(self):
+        m = self.poll([self.cmd("step output")])
+        self.assertEqual(len(m.shared), 1)
+        self.assertIn("step output", m.shared[0][1])
+
+    def test_when_another_finished_too_it_asks_about_the_first(self):
+        m = self.poll([self.cmd("step output"), self.cmd("private")])
+        self.assertEqual(m.shared, [])
+        self.assertEqual(m.ask["output"], "step output")
+
+    def test_output_from_another_host_asks(self):
+        for c in (self.cmd("remote", host="hpc1"), self.cmd("remote", relayed=True)):
+            m = self.poll([c])
+            self.assertEqual(m.shared, [])
+            self.assertEqual(m.ask["kind"], "share")
+
+
 class TestRunMark(unittest.TestCase):
     """Which line goes above a command run from a card: yellow sandbox only when every part starts a container."""
 
@@ -2306,7 +2349,10 @@ class TestRunMark(unittest.TestCase):
                 ("podman run a && rm -rf build", ("live", "this machine")),
                 ("cd /tmp", ("live", "this machine")),
                 ("echo 'unclosed", ("live", "this machine")),
-                ("podman run a | tee log", ("live", "this machine"))):
+                ("podman run a | tee log", ("live", "this machine")),
+                ("podman run image true\npwd", ("live", "this machine")),
+                ("podman run image true\n\ndocker run b", ("sandbox", "podman run, docker run")),
+                ("podman run --rm \\\n  image make", ("sandbox", "podman run"))):
             with self.subTest(command=command):
                 self.assertEqual(C.run_mark(command), want)
         self.assertEqual(C.run_mark("make test", "inside the podman sandbox"),
@@ -3137,7 +3183,7 @@ class TestHoplonTui(TmuxCase):
             self.type("fix a")
             self.wait_for("Approve plan p1 (3 steps, 1 command)?")
             self.key("a")
-            self.wait_for("press a again")
+            self.wait_for("output then goes to the model on its own")
             self.key("a")
             self.wait_for("Allow p3: edit a.txt?")                     # the read didn't ask; the edit does
             self.assertIn("step 2 of the plan", self.screen())

@@ -99,10 +99,11 @@ coding mode the model reads non-hidden files in the working directory without as
 name starting with `.`, or one the sandbox hides as a secret, such as `id_rsa` or `*.key`; a file
 that looks like it holds secrets still asks), so treat the directory as shared with the
 endpoint. When you allow such a read and say the file holds no secrets after all, hoplon
-remembers the sha256 of that text (`not-secret.json`, and a `not_secret` event in the audit log):
+remembers the sha256 of the text it asked about, unless the file changed while you decided
+(`not-secret.json`, and a `not_secret` event in the audit log):
 that text no longer asks, is searched and is not hidden in the sandbox; any change asks again. A
 file holding the endpoint key is never excused. You can also mark a file yourself, with
-`:not_secret` or `s` in hoplon-tui's files pane; the model can't. Only a file caught by its
+`:not_secret` or `s` in hoplon-tui's files pane; the model can't. Either way, only a file caught by its
 contents can be marked: never a name that is a secret by definition (`.env`, `id_rsa`, `*.key`),
 nor anything in `.git`. Each mark carries the sha256 of the text you were shown, and is refused if
 the file has changed since. A sandboxed run says how many files your list let through, and its
@@ -367,7 +368,8 @@ can read under `/usr` and `/etc`, and under anything a sandbox hook mounted.
 For sandboxed runs: a container shares the host's kernel, so it holds against a model that is
 wrong or has been steered by what it read, not against a kernel exploit. Detecting secrets by name
 and content is a heuristic; a secret in an unusual form in a non-hidden file can be read and sent
-to the endpoint, as it could by `read_file` in coding mode. A run on the host's OS can read whatever your
+to the endpoint, as it could by `read_file` in coding mode. The sandbox looks at only a file's first
+256 KiB, so a secret after that in a larger file is not hidden (`read_file` refuses such a file). A run on the host's OS can read whatever your
 user can read under `/usr` and `/etc`. Virtual environments and
 `node_modules` are not scanned. Overlay writes go to podman's storage and are not size-limited
 until the run ends. Without delegated cgroups, only the time limit and `/tmp`'s size bound a run.
@@ -472,7 +474,9 @@ safe and prompts are rare enough to be read.
     rely on hoplon's word alone. In that case its output then goes to the model on its own, as
     `s` sends it (masked for the secrets hoplon recognises, without the review in your editor),
     and the conversation says so: choosing automatic runs for the plan is choosing that. A planned
-    command you run yourself, or one on another host, still asks before its output is shared.
+    command you run yourself, or one on another host, still asks before its output is shared, and
+    so does a step whose output came through a `hoplon-ssh` session it started, or one during which
+    another command also finished in the shell pane (which output is the step's isn't certain).
   - A command, edit or write the plan doesn't name is flagged "not in the plan" and asks as
     usual. A new plan needs a new approval.
   - A plan is never saved with a session, so it doesn't survive a resume. `/plan clear` (or
@@ -602,7 +606,8 @@ How hoplon-tui sets it up (`hoplon-tui --remote`), and what each part is for:
   exactly N bytes and executes them, so the host can't have a different or older hoplon than the one you have here.
   What is sent is `hoplon --bundle`: the parts in `hoplon_core/` joined into one script, in a fixed order, the same
   bytes for the same files. It is what runs here too: the `hoplon` script only builds it and runs it. The bootstrap
-  hashes the bytes as it receives them; hoplon there names that sha256 in its `hello` and in its audit log's `start`,
+  hashes the bytes as it receives them, with Python isolated (`-I`), so no module in the directory it starts in,
+  `PYTHONPATH` or your site packages can run first; hoplon there names that sha256 in its `hello` and in its audit log's `start`,
   and hoplon-tui ends it unless the hash is that of exactly what it sent. Every `start` record carries `bundle`, the
   hash of the hoplon that ran, so it can be checked against the source you audited (`hoplon --bundle` prints it).
 - The shell pane is `hoplon-ssh` over the same master, with the same handshake and key as always (see 7); with `--as`,
