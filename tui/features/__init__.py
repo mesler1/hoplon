@@ -14,7 +14,7 @@ import importlib
 import json
 import os
 
-BUILTIN = ("model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless")
+BUILTIN = ("model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile")
 
 
 class Feature:

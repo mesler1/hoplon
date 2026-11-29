@@ -183,6 +183,15 @@ opens a tmux popup running `hoplon --bless PATH`, the same program and the same 
 blesses nothing itself, and the answer is what you type in the popup, which neither the model nor any other pane can
 reach. When the popup closes, the listings (`/panels`, `/commands`, the info panel's skills) are fresh.
 
+## Profiles
+
+Skills, command sets, the model and coding mode that you switch during a session are unsaved changes to the
+running profile: the header shows `coder*`, the info panel lists them above the skills, and `/profile` says what
+they are. `/profile save` keeps them (blessed at once: they are your own choices), `/profile save NAME` saves a new
+profile from this session, and `/profile edit` opens the profile in your editor, then the bless popup. Quitting with
+unsaved changes asks: `s` save, then quit; `d` discard and quit; `c` stay. See
+[Saving a profile](endpoints-and-profiles.md#saving-a-profile-from-a-session).
+
 ## File tree
 
 `/files` shows or hides a file tree of the working directory on the left (`hoplon-tui --files` starts
@@ -245,7 +254,7 @@ remote mode `PATH` is on the remote host.
 
 ## Features
 
-hoplon-tui's `/model`, `/copy`, `/decline`, `/raw`, `/system`, `/files`, `/sandbox`, `/edits`, `/commands`, `/work`, `/panels` and `/bless`, and the `hoplon-ssh` handshake, are
+hoplon-tui's `/model`, `/copy`, `/decline`, `/raw`, `/system`, `/files`, `/sandbox`, `/edits`, `/commands`, `/work`, `/panels`, `/bless` and `/profile`, and the `hoplon-ssh` handshake, are
 features, each in its own module under `tui/features/`. To switch some off, list them in
 `~/.config/hoplon/tui.json` (`$XDG_CONFIG_HOME/hoplon/tui.json`):
 
@@ -254,7 +263,7 @@ features, each in its own module under `tui/features/`. To switch some off, list
 ```
 
 or set `HOPLON_TUI_DISABLE=copy,model` for one run. Names are `model`, `copy`, `decline`, `raw`,
-`ssh`, `files`, `sandbox`, `edits`, `commands` (without it, no command set's pane can connect), `work`, `fixtures`, `leftovers`, `alerts` (without it, no bell), `shared` (without it, hoplon-share sends nothing), `images` (`/attach`), `panels` (`/panel NAME`, `/panels`; without it, no panel can connect) and `bless` (`/bless`). A disabled feature has no command, help line or menu item, and hoplon-tui's socket
+`ssh`, `files`, `sandbox`, `edits`, `commands` (without it, no command set's pane can connect), `work`, `fixtures`, `leftovers`, `alerts` (without it, no bell), `shared` (without it, hoplon-share sends nothing), `images` (`/attach`), `panels` (`/panel NAME`, `/panels`; without it, no panel can connect), `bless` (`/bless`) and `profile` (`/profile`; without it, quitting doesn't ask about unsaved changes). A disabled feature has no command, help line or menu item, and hoplon-tui's socket
 refuses its requests. Without `ssh`, a hoplon-ssh session isn't followed. No file means
 everything is on; a file that can't be read is ignored, with a note in the conversation.
 

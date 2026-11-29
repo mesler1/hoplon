@@ -226,6 +226,12 @@ in full in your pager, from the same read it hashes, before it asks; reading the
 role can send `/bless`: only what you type in the prompt pane runs it. The model can write a panel in the working
 directory (the `hoplon-panel` skill helps), through the usual proposals; installing and blessing it is your step.
 
+`:profile save` (`/profile save`) blesses the profile it writes without a review screen. It writes only the running
+profile as you blessed it, with its name and the session's skills, command sets, model and coding mode put in:
+choices you made yourself, each skill, command set and endpoint blessed on its own. A changed persona or sandbox is
+never blessed that way: `/profile edit` ends in the `hoplon --bless` popup. Only the prompt pane sends it; the model
+has no tool for it, and no pane's socket role can send a `profile` message.
+
 ### 4. Identity, privilege and credentials
 
 *ASI03, AML.T0083, AML.T0098.* Agents get compromised through the credentials within their

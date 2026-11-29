@@ -293,7 +293,9 @@ class Profile:
 
     @classmethod
     def parse(cls, raw, path):
-        return cls(parse_json_bytes(raw, path), os.path.abspath(path))
+        p = cls(parse_json_bytes(raw, path), os.path.abspath(path))
+        p.hash = hash_bytes(raw)             # of the bytes it was made from: saving refuses a file changed since
+        return p
 
     def summary(self):
         """The review screen. One-line fields are escaped; the persona carries its own warning.
@@ -964,3 +966,89 @@ def new_endpoint(cfg, ask=input, out=print, client=None):
     out(f"Read it, then bless it (only you can): hoplon --bless {path}")
     out(f"Then try it: hoplon -e {name} \"hello\"")
     return path
+
+
+# --------------------------------------------------------------------------
+# Saving a profile from a session (/profile save)
+
+PROFILE_CHOICES = ("model", "skills", "commands", "coding")   # what a session changes, and saving keeps
+
+
+def session_choices(e):
+    """What the session has chosen that a profile records."""
+    return {"model": e.endpoint.alias_of() or e.endpoint.model, "skills": list(e.session.skills),
+            "commands": [c.name for c in e.command_sets], "coding": bool(e.session.coding)}
+
+
+def choice_changes(base, chosen):
+    """What changed from base to chosen, in a few words each: "+slurm", "-bash", "+commands db", "model big"."""
+    out = []
+    for k, tag in (("skills", ""), ("commands", "commands ")):
+        out += [f"+{tag}{n}" for n in chosen[k] if n not in base[k]] + \
+            [f"-{tag}{n}" for n in base[k] if n not in chosen[k]]
+    if chosen["model"] != base["model"]:
+        out.append(f"model {chosen['model']}")
+    if chosen["coding"] != base["coding"]:
+        out.append(f"coding {'on' if chosen['coding'] else 'off'}")
+    return out
+
+
+def profile_state(e):
+    """The running profile and what the session changed since it started (or was last saved)."""
+    p, chosen = e.profile, session_choices(e)
+    home = os.path.join(e.cfg.home, "profiles")
+    return {"name": p.name if p else None, "path": p.path if p else None,
+            "own": bool(p) and os.path.dirname(p.path) == os.path.abspath(home),
+            "changes": choice_changes(e.saved_choices or chosen, chosen)}
+
+
+def save_profile(e, name=None):
+    """Write the session's choices into ~/.config/hoplon/profiles/NAME.json (the running profile's name by default),
+    starting from the running profile, or from nothing but the endpoint. Only the name and your own choices differ
+    from what you blessed before, so it is blessed at once. The session goes on as that profile. Returns its path."""
+    p, cfg = e.profile, e.cfg
+    name = name or (p.name if p else None)
+    if e.offered is not None:
+        raise HoplonError("a profile can't be saved in remote mode", EXIT_USAGE, "profile")
+    if not name:
+        raise HoplonError("no profile is running: /profile save NAME makes one from this session", EXIT_USAGE,
+                          "profile")
+    if not NAME_RE.fullmatch(name):
+        raise HoplonError("a profile's name is letters, digits, '.', '_' and '-'", EXIT_USAGE, "profile")
+    path = os.path.join(os.path.abspath(cfg.home), "profiles", f"{name}.json")
+    if os.path.lexists(path):
+        if not p or path != p.path:
+            raise HoplonError(f"a profile named {name} is already in {path}; choose another name", EXIT_USAGE,
+                              "profile")
+        if hash_bytes(read_bytes_or_missing(path, "profile")) != p.hash:
+            raise HoplonError(f"{path} changed since this session loaded it; nothing was saved. Bless it, then "
+                              "/profile reload (or save under another name)", EXIT_USAGE, "profile")
+    chosen, was = session_choices(e), e.saved_choices or {}
+    data = dict(p.data if p else {"endpoint": e.endpoint.name}, name=name)
+    for k in PROFILE_CHOICES:
+        if not (p and k not in p.data and chosen[k] == was.get(k)):   # left out, and unchanged: still left out
+            data[k] = chosen[k]
+    raw = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    saved = Profile.parse(raw.encode(), path)                        # checked before anything is written
+    write_private(path, raw)
+    cfg.set_blessed(path, {"kind": "profile", "name": name, "hash": saved.hash, "blessed_at": now()})
+    cfg.audit.log("bless", path=path, kind="profile", hash=saved.hash, source="profile save")
+    e.profile, e.saved_choices = saved, chosen
+    e.session.profile = name
+    e.session.save()
+    return path
+
+
+def reload_profile(e):
+    """After you edit and bless the running profile: its persona from the next request on. Returns the other fields
+    that changed, which take effect in a new session."""
+    if not e.profile:
+        raise HoplonError("no profile is running", EXIT_USAGE, "profile")
+    obj, st = load_named(e.cfg, "profile", e.profile.path)
+    if st != "blessed":
+        raise HoplonError(f"profile {e.profile.name} is {st}: bless it first (/bless {e.profile.path})", EXIT_USAGE,
+                          "profile")
+    later = sorted(k for k in PROFILE_KEYS - {"persona", "description"} if obj.data.get(k) != e.profile.data.get(k))
+    e.profile = obj
+    e.session.usage = None          # the system prompt changed
+    return later

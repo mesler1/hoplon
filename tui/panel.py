@@ -137,6 +137,10 @@ def view(st, w, sel):
             add([(f"  … {len(edits['files']) - 10} more (/edits)", Q)])
         add([(fit("/edits reset forgets them", w), Q)])
     head("SKILLS")
+    if st.get("unsaved"):
+        add([(fit(f"profile {clean(h.get('profile') or '?')} · unsaved: {' '.join(clean(x) for x in st['unsaved'])}",
+                  w), W)])
+        add([("/profile save keeps them", Q)])
     skills = st.get("skills")
     if skills is None:
         add([("r loads the list", Q)])

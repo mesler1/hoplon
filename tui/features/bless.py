@@ -68,6 +68,7 @@ class Bless(Feature):
         for kind in ("skills", "command_sets", "panels"):          # fresh listings, so the new state shows at once
             if kind in feats:
                 app.m.send({"type": kind})
+        return code
 
 
 FEATURE = Bless
