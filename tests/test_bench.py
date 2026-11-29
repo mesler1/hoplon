@@ -152,7 +152,7 @@ class TestBench(FakePodman):
         os.makedirs(os.path.join(self.tasks, "broken"))
         with self.assertRaisesRegex(B.BenchError, "broken: missing task.md, repo, check.sh"):
             B.load_tasks(self.tasks)
-        self.assertEqual(sorted(B.load_tasks(B.TASKS)), ["parser-fix", "read-first", "refactor", "roguelike"])
+        self.assertEqual(sorted(B.load_tasks(B.TASKS)), ["gpu-panel", "parser-fix", "read-first", "refactor", "roguelike"])
         row = {"task": "t", "passed": True, "end": "done", "items": [3, 4], "retries": 0, "fresh_contexts": 1,
                "requests": 9, "tokens": 1200, "seconds": 61.0, "diff": {"files": 2, "added": 10, "removed": 3}}
         self.assertIn("t     pass   done  2      3/4", B.table([row]))
@@ -161,6 +161,62 @@ class TestBench(FakePodman):
         self.assertIn("t:  <- now FAILS", text)
         self.assertIn("after:  FAIL, 2 items, 7 requests in items, 0 retries, 900 tokens, 61s", text)
         self.assertIn("before: 1/1 passed, 1200 tokens", text)
+
+
+class TestGpuPanelTask(unittest.TestCase):
+    """The gpu-panel task: its check passes a known-good panel and fails one that runs nvidia-smi on every tick, and
+    its panelkit stand-in keeps the real one's API."""
+
+    TASK = os.path.join(B.TASKS, "gpu-panel")
+
+    def check(self, change=None):
+        import shutil
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copytree(os.path.join(self.TASK, "reference", "gpu"), os.path.join(d, "gpu"))
+            if change:
+                p = os.path.join(d, "gpu", "gpu.py")
+                with open(p) as f:
+                    s = f.read()
+                self.assertIn(change[0], s)
+                with open(p, "w") as f:
+                    f.write(s.replace(*change))
+            return subprocess.run(["sh", os.path.join(self.TASK, "check.sh")], cwd=d, capture_output=True, text=True,
+                                  env=dict(os.environ, BENCH=self.TASK), timeout=120)
+
+    def test_the_check_passes_a_good_panel_and_fails_one_that_refreshes_on_every_tick(self):
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("failing: ok", r.stdout)
+        r = self.check(("if time.monotonic() - self.last >= EVERY:", "if True:"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("refresh on a timer", r.stderr)
+
+    def test_the_stand_in_has_the_real_panelkits_api(self):
+        import importlib.util
+        import inspect
+        tui = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tui")
+        sys.path.insert(0, tui)
+        try:
+            import panelkit as real
+        finally:
+            sys.path.remove(tui)
+        spec = importlib.util.spec_from_file_location("standin", os.path.join(self.TASK, "repo", "panelkit.py"))
+        fake = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "dont_write_bytecode", True):   # no __pycache__ in the task's repo/
+            spec.loader.exec_module(fake)
+        for name in ("QUIET", "ACCENT", "WAITING", "GOOD", "RISK", "MAX_TEXT", "MAX_FUNCTIONS", "clean", "fit",
+                     "width", "run", "Panel", "List"):
+            self.assertTrue(hasattr(fake, name), name)
+        for cls in ("Panel", "List"):
+            for name, f in vars(getattr(real, cls)).items():
+                if callable(f) and not name.startswith("_") and name not in ("connect", "declare", "handle", "pump"):
+                    with self.subTest(method=f"{cls}.{name}"):
+                        self.assertEqual(inspect.signature(getattr(getattr(fake, cls), name)), inspect.signature(f))
+        self.assertEqual(inspect.signature(fake.Panel.__init__), inspect.signature(real.Panel.__init__))
+        self.assertLessEqual(vars(real.Panel()).keys(), vars(fake.Panel()).keys())
+        self.assertEqual(fake.fit("ab\u4e00cd", 4), real.fit("ab\u4e00cd", 4))
 
 
 if __name__ == "__main__":
