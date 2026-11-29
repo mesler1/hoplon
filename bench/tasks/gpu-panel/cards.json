@@ -1,0 +1,16 @@
+{"gpus": [
+  {"index": "0", "name": "NVIDIA RTX A6000", "uuid": "GPU-0a7e3c11-2b4d-4f6a-8c9e-1d2f3a4b5c6d",
+   "pci.bus_id": "00000000:41:00.0", "driver_version": "550.54.14", "utilization.gpu": "83",
+   "utilization.memory": "64", "memory.total": "49140", "memory.used": "41250", "memory.free": "7890",
+   "temperature.gpu": "74", "power.draw": "281.95", "power.limit": "300.00", "fan.speed": "71",
+   "clocks.sm": "1800", "clocks.mem": "8001", "pstate": "P2"},
+  {"index": "1", "name": "NVIDIA GeForce RTX 3060", "uuid": "GPU-9f8e7d6c-5b4a-4321-8fed-cba987654321",
+   "pci.bus_id": "00000000:61:00.0", "driver_version": "550.54.14", "utilization.gpu": "6",
+   "utilization.memory": "[N/A]", "memory.total": "12288", "memory.used": "1046", "memory.free": "11242",
+   "temperature.gpu": "[N/A]", "power.draw": "[N/A]", "power.limit": "[N/A]", "fan.speed": "[N/A]",
+   "clocks.sm": "[N/A]", "clocks.mem": "[N/A]", "pstate": "P8"}],
+ "apps": [
+  {"pid": "77123", "process_name": "/opt/conda/bin/python", "used_memory": "39800",
+   "gpu_uuid": "GPU-0a7e3c11-2b4d-4f6a-8c9e-1d2f3a4b5c6d", "gpu_bus_id": "00000000:41:00.0"},
+  {"pid": "5150", "process_name": "/usr/local/bin/llama-server", "used_memory": "902",
+   "gpu_uuid": "GPU-9f8e7d6c-5b4a-4321-8fed-cba987654321", "gpu_bus_id": "00000000:61:00.0"}]}

@@ -47,6 +47,7 @@ It prints a table, and with `-o` it writes a JSON file for `compare`. For each t
 | `refactor` | A rename and a constant moved into one module, across files, with no change in behaviour. |
 | `read-first` | A JSON output that must follow a format document to the character: it needs reading before editing. |
 | `roguelike` | A small game from an empty project, against a stated interface, with tests it writes itself. |
+| `gpu-panel` | A hoplon-tui panel for NVIDIA GPUs, written from its docs, against a stand-in `nvidia-smi`: a narrow pane, a refresh on a timer, a function for the model, and no crash without a driver. The check uses cards the model never saw; `reference/` is a known-good answer, for the tests. |
 
 ## Writing a task
 

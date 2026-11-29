@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""A stand-in for nvidia-smi, for trying a panel on a machine without an NVIDIA GPU: PATH="$PWD/bin:$PATH".
+
+It answers nvidia-smi's query interface the way the real one does:
+
+  nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits
+  nvidia-smi --query-compute-apps=pid,process_name,used_memory,gpu_uuid --format=csv
+  nvidia-smi -L
+  nvidia-smi -i 0 --query-gpu=...
+
+A field the card can't report is "[N/A]", as on a real card. FAKE_NVIDIA_DATA names a JSON file of other cards
+({"gpus": [{field: value}], "apps": [...]}); FAKE_NVIDIA_FAIL=1 makes it fail as it does with no driver.
+"""
+
+import json
+import os
+import sys
+
+GPUS = [{"index": "0", "name": "NVIDIA GeForce RTX 4090", "uuid": "GPU-5f1c2a90-77d3-4b1e-9a51-0c2d83e4f601",
+         "pci.bus_id": "00000000:01:00.0", "driver_version": "550.54.14", "utilization.gpu": "37",
+         "utilization.memory": "21", "memory.total": "24564", "memory.used": "8123", "memory.free": "16441",
+         "temperature.gpu": "61", "power.draw": "212.40", "power.limit": "450.00", "fan.speed": "38",
+         "clocks.sm": "2520", "clocks.mem": "10501", "pstate": "P2"}]
+APPS = [{"pid": "2817", "process_name": "/usr/bin/python3", "used_memory": "7012",
+         "gpu_uuid": "GPU-5f1c2a90-77d3-4b1e-9a51-0c2d83e4f601", "gpu_bus_id": "00000000:01:00.0"},
+        {"pid": "1904", "process_name": "/usr/lib/xorg/Xorg", "used_memory": "412",
+         "gpu_uuid": "GPU-5f1c2a90-77d3-4b1e-9a51-0c2d83e4f601", "gpu_bus_id": "00000000:01:00.0"}]
+UNITS = {"utilization.gpu": "%", "utilization.memory": "%", "memory.total": "MiB", "memory.used": "MiB",
+         "memory.free": "MiB", "used_memory": "MiB", "power.draw": "W", "power.limit": "W", "fan.speed": "%",
+         "clocks.sm": "MHz", "clocks.mem": "MHz"}
+GPU_FIELDS = set(GPUS[0]) | {"count", "timestamp", "serial", "temperature.memory", "clocks.gr", "power.max_limit"}
+APP_FIELDS = {"pid", "process_name", "used_memory", "gpu_uuid", "gpu_bus_id", "gpu_name", "gpu_serial", "timestamp"}
+
+
+def fail(text, code):
+    print(text, file=sys.stderr if code != 9 else sys.stdout)
+    sys.exit(code)
+
+
+def options(argv):
+    out, i = {}, 0
+    while i < len(argv):
+        a = argv[i]
+        name, eq, value = a.partition("=")
+        if name in ("--query-gpu", "--query-compute-apps", "--format", "-i", "--id"):
+            if not eq:
+                i += 1
+                if i >= len(argv):
+                    fail(f'Option "{name}" requires a value.', 2)
+                value = argv[i]
+            out[{"--id": "-i"}.get(name, name)] = value
+        elif a in ("-L", "--list-gpus", "-h", "--help"):
+            out[a] = True
+        else:
+            fail(f"Invalid combination of input arguments. Please run 'nvidia-smi -h' for help.", 2)
+        i += 1
+    return out
+
+
+def main(argv):
+    if os.environ.get("FAKE_NVIDIA_LOG"):
+        with open(os.environ["FAKE_NVIDIA_LOG"], "a") as f:
+            f.write(json.dumps(argv) + "\n")
+    if os.environ.get("FAKE_NVIDIA_FAIL"):
+        fail("NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver. Make sure that the "
+             "latest NVIDIA driver is installed and running.", 9)
+    gpus, apps = GPUS, APPS
+    if os.environ.get("FAKE_NVIDIA_DATA"):
+        with open(os.environ["FAKE_NVIDIA_DATA"]) as f:
+            data = json.load(f)
+        gpus, apps = data["gpus"], data["apps"]
+    o = options(argv)
+    if "-h" in o or "--help" in o:
+        print(__doc__.strip())
+        return 0
+    if "-i" in o:
+        gpus = [g for g in gpus if g["index"] == o["-i"] or g["uuid"] == o["-i"]]
+        if not gpus:
+            fail("No devices were found", 6)
+        apps = [a for a in apps if a["gpu_uuid"] in {g["uuid"] for g in gpus}]
+    if "-L" in o or "--list-gpus" in o:
+        for g in gpus:
+            print(f"GPU {g['index']}: {g['name']} (UUID: {g['uuid']})")
+        return 0
+    query = o.get("--query-gpu") or o.get("--query-compute-apps")
+    if not query:
+        for g in gpus:                       # the plain table, much shortened
+            print(f"| {g['index']}  {g['name']:<28} | {g['memory.used']}MiB / {g['memory.total']}MiB | "
+                  f"{g['utilization.gpu']}% |")
+        for a in apps:
+            print(f"| {a['pid']:>7}  {a['process_name']:<30} {a['used_memory']}MiB |")
+        return 0
+    if "--format" not in o:
+        fail('"--format" must be specified when "--query-*" is used.', 2)
+    fmt = o["--format"].split(",")
+    if fmt[0] != "csv" or not set(fmt[1:]) <= {"noheader", "nounits"}:
+        fail(f'"{o["--format"]}" is not a valid format.', 2)
+    fields = [f.strip() for f in query.split(",")]
+    gpu_query = "--query-gpu" in o
+    for f in fields:
+        if f not in (GPU_FIELDS if gpu_query else APP_FIELDS):
+            fail(f'Field "{f}" is not a valid field to query.', 2)
+    units = "nounits" not in fmt
+    if "noheader" not in fmt:
+        print(", ".join(f + (f" [{UNITS[f]}]" if units and f in UNITS else "") for f in fields))
+    by_uuid = {g["uuid"]: g for g in gpus}
+    for row in gpus if gpu_query else apps:
+        out = []
+        for f in fields:
+            if f == "count":
+                v = str(len(gpus))
+            elif f == "gpu_name":
+                v = by_uuid.get(row.get("gpu_uuid"), {}).get("name", "[N/A]")
+            else:
+                v = row.get(f, "[N/A]")
+            if units and f in UNITS and v != "[N/A]":
+                v = f"{v} {UNITS[f]}"
+            out.append(v)
+        print(", ".join(out))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
