@@ -145,7 +145,7 @@ class TestReviewScreens(Tmp):
         self.assertIn("[!] SKILL.md has hidden or control characters: U+E0049 x3", out)
         self.assertIn("n\\x1b[2Kote.txt", out)
         self.assertIn("blob.bin: binary", out)
-        self.assertLess(out.index("U+E0049"), out.index("Have you read"))
+        self.assertLess(out.index("U+E0049"), out.index("Bless the skill"))
 
     def test_listings_are_escaped(self):
         home = self.home()

@@ -78,6 +78,9 @@ touch the system, and each part uses only the parts before it.
 | An unlocked panel's changing function asks each time | `tui/features/panels.py: Panels.external`<br>`tui/conversation.py: Model.decide` | `test_panels.TestFeature.test_a_changing_function_asks_and_a_decline_reaches_neither` |
 | Locking a panel takes its tools back | `gate.py: Gate.unregister`<br>`tui/features/panels.py: Panels.sync` | `test_panels.TestFeature.test_locking_takes_the_tools_back` |
 | A panel's socket role sends only what a panel may | `tui/ipc.py: Hub._serve` | `test_panels.TestSocket.test_a_panel_may_only_send_what_a_panel_sends` |
+| A directory's files can be read in full before blessing, from the read that is hashed | `config.py: bless` | `test_panels.TestFound.test_the_review_is_offered_first_and_shows_what_is_blessed` |
+| hoplon-tui's `/bless` runs `hoplon --bless` in a terminal of its own | `tui/features/bless.py: Bless.action` | `test_panels.TestInHoplonTui.test_install_and_bless_in_the_popup` |
+| A panel installs only as a real directory with no symlinks | `tui/features/panels.py: install` | `test_panels.TestInstall.test_what_could_never_be_a_panel_is_refused` |
 
 ## 4. Identity, privilege and credentials
 

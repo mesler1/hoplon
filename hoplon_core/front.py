@@ -966,7 +966,7 @@ FRONT_COMMANDS = {c.name: c for c in [
                                   "next message"],
                  ":command_set NAME on|off", "command_set needs 'name' and 'on': true or false",
                  reply="command_sets"),
-    FrontCommand("panels", nothing, lambda m: True, lambda e, m, front: {"panels": panel_rows(e.cfg)},
+    FrontCommand("panels", nothing, lambda m: True, lambda e, m, front: {"panels": panel_rows(e.cfg), "home": os.path.join(e.cfg.home, "panels")},
                  lambda e, m, r: panel_lines(r["panels"]), ":panels", ""),
     FrontCommand("models", nothing, lambda m: True, models_act, models_show, ":models", partial=True),
     FrontCommand("model", lambda t: {"model": t} if t else None, lambda m: isinstance(m.get("model"), str),
@@ -1687,7 +1687,7 @@ def main(argv=None):
         if args.bless:
             if not sys.stdin.isatty():
                 raise HoplonError("blessing needs a terminal: it asks you to confirm you have read it", EXIT_USAGE)
-            return EXIT_OK if bless(cfg, args.bless, ask_yes) else EXIT_ERROR
+            return EXIT_OK if bless(cfg, args.bless, ask_yes, view=page) else EXIT_ERROR
         if args.new_endpoint:
             if not sys.stdin.isatty():
                 raise HoplonError("--new-endpoint needs a terminal: it asks you questions", EXIT_USAGE)

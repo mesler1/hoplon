@@ -219,6 +219,13 @@ doesn't say counts as changing) asks you on its card each time. Locking or closi
 (`external_result`); it can't check that a "read-only" function changes nothing: that is the panel's word, which you
 blessed. A panel draws itself, so escaping what it shows is its own job (`tui/panelkit.py` cleans what it draws).
 
+hoplon-tui's `/bless PATH` (and `/panel install DIR`, after copying the panel into place) blesses nothing itself: it
+opens a tmux popup running `hoplon --bless PATH`, a process with its own terminal, so blessing still needs a terminal
+and the same review. For a skill, command set or panel, `--bless` lists every file and its hash, then offers them all
+in full in your pager, from the same read it hashes, before it asks; reading them is your call. The model has no tool that blesses, installs or reaches `~/.config/hoplon/`, and no pane's socket
+role can send `/bless`: only what you type in the prompt pane runs it. The model can write a panel in the working
+directory (the `hoplon-panel` skill helps), through the usual proposals; installing and blessing it is your step.
+
 ### 4. Identity, privilege and credentials
 
 *ASI03, AML.T0083, AML.T0098.* Agents get compromised through the credentials within their

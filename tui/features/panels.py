@@ -5,6 +5,9 @@ as a tab in the right column.
   /panel NAME close    end it
   /panel NAME unlock   let the model read what it offers and call its functions; /panel NAME lock takes that back
   /panels              every panel hoplon found, and whether it is blessed, open and unlocked
+  /panel install DIR   copy a panel you (or the model) wrote into ~/.config/hoplon/panels/NAME/, then bless it there,
+                       in a popup running hoplon --bless (tui/features/bless.py), which offers every file in the
+                       pager first
 
 A panel runs as you, outside the sandbox, in a tmux pane of its own, and draws itself (tui/panelkit.py). It connects to
 the private socket as "panel:NAME" (tui/ipc.py) and may only say what it offers (functions, context), answer a call
@@ -20,7 +23,9 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
+import tempfile
 import time
 
 from . import Feature
@@ -34,6 +39,56 @@ MAX_FUNCTIONS = 16
 MAX_DESCRIPTION = 500
 MAX_PARAMETERS = 4096      # bytes of one function's JSON schema
 CALL_TIMEOUT = 60          # seconds a panel has to answer the model
+MAX_FILES = 200            # a panel you install: files, and bytes in all
+MAX_BYTES = 8 << 20
+SKIP = shutil.ignore_patterns("__pycache__", "*.pyc", ".git")
+
+
+def install(src, home, running=()):
+    """Copy the panel in directory src into home/NAME, replacing what is there. Returns (name, its new directory).
+    Raises ValueError saying why not. NAME is panel.json's "name", or src's own name. The copy is checked again,
+    and blessed as a whole, by hoplon --bless; this only refuses what could never be a panel."""
+    src = os.path.abspath(src)
+    if os.path.islink(src) or not os.path.isdir(src):
+        raise ValueError(f"{src} is not a directory")
+    try:
+        with open(os.path.join(src, "panel.json"), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{src}/panel.json can't be read: {e}") from None
+    name = data.get("name", os.path.basename(src)) if isinstance(data, dict) else None
+    if not (isinstance(name, str) and PANEL_NAME.fullmatch(name)) or name == "install":
+        raise ValueError("a panel's name must be a lowercase letter, then up to 30 lowercase letters, digits or '-' "
+                         "(and not 'install'): set \"name\" in panel.json")
+    if name in running:
+        raise ValueError(f"the {name} panel is open: /panel {name} close first")
+    count = size = 0
+    for root, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs if d not in ("__pycache__", ".git")]
+        for n in dirs + files:
+            full = os.path.join(root, n)
+            if os.path.islink(full):
+                raise ValueError(f"{full} is a symlink: a panel can't have one")
+        for n in files:
+            if not n.endswith(".pyc"):
+                count, size = count + 1, size + os.lstat(os.path.join(root, n)).st_size
+    if count > MAX_FILES or size > MAX_BYTES:
+        raise ValueError(f"{src} holds {count} files, {size} bytes: a panel may have {MAX_FILES} files, "
+                         f"{MAX_BYTES >> 20} MiB")
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    dest = os.path.join(home, name)
+    if os.path.realpath(src) == os.path.realpath(dest):
+        return name, dest                                   # already in place: only blessing is left
+    tmp = tempfile.mkdtemp(prefix=f".{name}-", dir=home)
+    try:
+        shutil.copytree(src, os.path.join(tmp, name), symlinks=True, ignore=SKIP)
+        if os.path.lexists(dest):
+            old = os.path.join(tmp, "old")
+            os.rename(dest, old)                            # the old copy goes with the temporary directory
+        os.rename(os.path.join(tmp, name), dest)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return name, dest
 
 
 class Open:
@@ -51,10 +106,12 @@ class Panels(Feature):
     needs = "panels"
     cant = "list panels"
     events = ("panels", "registered", "unregistered")
-    actions = ("panel_open", "panel_close", "panel_attach")
+    actions = ("panel_open", "panel_close", "panel_attach", "panel_install")
 
     def __init__(self):
         self.rows = None           # hoplon's panels reply
+        self.home = None           # where hoplon looks for panels, from that reply
+        self.to_install = None     # a /panel install DIR waiting for the reply
         self.want = None           # a /panel NAME waiting for the listing
         self.open = {}             # name -> Open
         self.tools = set()         # the tool names hoplon has registered for panels
@@ -71,6 +128,14 @@ class Panels(Feature):
         t = ev.get("type")
         if t == "panels" and isinstance(ev.get("panels"), list):
             self.rows = ev["panels"]
+            if isinstance(ev.get("home"), str) and os.path.isabs(ev["home"]):
+                self.home = ev["home"]
+            if self.to_install:
+                src, self.to_install = self.to_install, None
+                if self.home:
+                    m.actions.append(("panel_install", src))
+                else:
+                    m.note("this hoplon doesn't say where its panels go, so hoplon-tui can't install one", self.core.R)
             if self.want:
                 name, self.want = self.want, None
                 self.command(m, "/panel", name)
@@ -90,10 +155,13 @@ class Panels(Feature):
         if cmd == "/panels" or not words:
             self.list(m)
             return
+        if words[0] == "install":
+            self.install(m, arg.strip()[len("install"):].strip())
+            return
         name, what = words[0], (words[1] if len(words) > 1 else "")
         if len(words) > 2 or what not in ("", "close", "lock", "unlock") or not PANEL_NAME.fullmatch(name):
-            m.note("usage: /panel NAME, /panel NAME close, /panel NAME lock, /panel NAME unlock (/panels lists them)",
-                   c.R)
+            m.note("usage: /panel NAME, /panel NAME close, /panel NAME lock, /panel NAME unlock, /panel install DIR "
+                   "(/panels lists them)", c.R)
             return
         if what == "":
             if name in self.open:
@@ -117,6 +185,22 @@ class Panels(Feature):
             m.note(f"panel {name} is unlocked: the model can read what it offers and call its functions; the ones "
                    f"that change something ask you · /panel {name} lock" if what == "unlock" else
                    f"panel {name} is locked: the model reaches nothing of it", c.W if what == "unlock" else c.D)
+
+    def install(self, m, text):
+        c = self.core
+        try:
+            words = shlex.split(text)
+        except ValueError:
+            words = []
+        if len(words) != 1:
+            m.note("usage: /panel install DIR (quote it if it has spaces)", c.R)
+        elif m.remote():
+            m.note("panels don't run in remote mode yet, so they can't be installed from it", c.W)
+        elif self.home is None:
+            self.to_install = os.path.abspath(os.path.expanduser(words[0]))
+            m.send({"type": "panels"})
+        else:
+            m.actions.append(("panel_install", os.path.abspath(os.path.expanduser(words[0]))))
 
     def list(self, m):
         c = self.core
@@ -311,6 +395,19 @@ class Panels(Feature):
             else:
                 app.m.attach(f"{name}: {label}", kept)
             return
+        if action[0] == "panel_install":
+            try:
+                name, dest = install(action[1], self.home, running=set(self.open))
+            except (ValueError, OSError) as e:
+                app.m.note(f"not installed: {c.clean(str(e))}", c.R)
+                return
+            app.m.note(f"copied to {c.clean(dest)}; the popup offers its files in the pager, then asks whether to "
+                       "bless it", c.D)
+            if app.m.feature("bless"):
+                app.m.feature("bless").action(app, ("bless", dest))
+            else:
+                app.m.note(f"to bless it: hoplon --bless {c.clean(shlex.quote(dest))}", c.W)
+            return
         if not app.shell or not app.state_dir:
             app.m.note("panels need hoplon-tui", c.R)
             return
@@ -342,6 +439,7 @@ class Panels(Feature):
         tui = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         pid = app.shell.tmux("new-window", "-d", "-n", f"tab {name}",
                              "-e", f"HOPLON_TUI_STATE={app.state_dir}", "-e", f"HOPLON_TUI_PANEL={name}",
+                             "-e", "PYTHONDONTWRITEBYTECODE=1",       # a __pycache__ would change what you blessed
                              "-e", f"PYTHONPATH={tui}", "-c", os.path.dirname(path), "-P", "-F", "#{pane_id}",
                              cmd).strip()
         if not pid:
