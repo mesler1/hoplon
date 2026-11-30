@@ -19,6 +19,7 @@ WORK_CLEAR_FRACTION = 0.4      # a work session drops old file contents and outp
 WORK_CLEAR_AGAIN = 0.1         # ... and again only after it has grown by this much more (keeps the prompt cacheable)
 WORK_KEEP_OUTPUTS = 4          # tool results kept in full when it does
 WORK_NOTES_MAX = 2000          # characters of handoff notes kept per finished item
+WORK_CHECK_MAX = 500           # characters of an approved per-item check command
 COMMIT_TITLE = 64              # characters of a work commit's title, after "N. "
 SANDBOX_TIMEOUT = 300          # seconds a sandboxed command may run before it is killed
 SANDBOX_TMP = "1g"             # size of the sandbox's /tmp, which is also its HOME
@@ -699,6 +700,20 @@ class Copy:
     def head(self):
         return self.git(["rev-parse", "HEAD"])[1].strip()
 
+    def item_stat(self, sha):
+        """Diff stat for one work commit, or '' if unavailable."""
+        try:
+            return self.git(["show", "--no-ext-diff", "--no-textconv", "--stat", "--format=", sha])[1].strip()
+        except HoplonError:
+            return ""
+
+    def working_evidence(self):
+        """(status, stat, diff) for uncommitted changes in the copy."""
+        status = self.git(["status", "--short", "--untracked-files=all"])[1].strip()
+        stat = self.git(["diff", "--no-ext-diff", "--no-textconv", "--stat"])[1].strip()
+        diff = self.git(["diff", "--no-ext-diff", "--no-textconv"])[1].strip()
+        return status, stat, diff
+
     def missing(self, paths):
         """Which of these paths (from the copy's top), files the model wrote that are still there, the last commit
         doesn't have: files git ignores, and files inside a submodule's directory, which the copy only holds as
@@ -769,14 +784,15 @@ class Work:
         self.tree, self.task, self.steps, self.seconds, self.test = tree, task, steps, seconds, test
         self.home = home            # the Workdir hoplon goes back to when the session ends
         self.goal = None
-        self.items = None           # the approved plan: [{"n", "title", "status", "commit"}]
+        self.items = None           # the approved plan: [{"n", "title", "check", "status", "commit"}]
         self.current = 0            # the item being worked on (0: no plan yet)
         self.used = 0
         self.since = time.monotonic()
         # Each item runs in a fresh context; the planner's context waits meanwhile, and gets a stuck item back.
         self.role = "plan"          # whose context is being sent: "plan", "item" or "review" (the planner, again)
         self.planner = None         # the planner's messages while an item's context runs
-        self.reports = []           # finished items, for the next item's context: {"n", "summary", "notes", "commit"}
+        self.reports = []           # finished items: [{"n", "summary", "notes", "commit", "stat", "checks"}]
+        self.last_check = None      # latest failed finish_item test/check: {"item", "kind", "command", "exit", "ran", "output"}
         self.reviewed = set()       # items the planner has already reviewed in this stretch
         self.swap = None            # (role, hint): a context swap due after the current step's tool results
         self.cleared_at = 0         # tokens in use when old output was last dropped
@@ -831,20 +847,36 @@ def short_title(text, n=COMMIT_TITLE):
     return cut.rstrip(" ,;:.-\u2014") + "\u2026"
 
 
+def format_reports(reports):
+    """Format finished-item reports with git and check evidence ahead of the worker's claims."""
+    lines = []
+    for r in reports:
+        checks = r.get("checks") or []
+        tag = (" · " + ", ".join(f"{c['kind']} passed" for c in checks)) if checks else ""
+        lines.append(f"- Item {r['n']} ({r['commit']}){tag}")
+        if r.get("stat"):
+            lines.append("  git stat:")
+            lines += ["    " + ln for ln in r["stat"].splitlines()]
+        lines.append(f"  worker's claim: {r['summary']}")
+        if r.get("notes"):
+            lines.append("  worker's notes (unverified claims):")
+            lines += ["    " + ln for ln in r["notes"].splitlines()]
+    return "\n".join(lines)
+
+
 def item_brief(work, hint=None):
     """The first message of an item's fresh context: the task, the item, and what earlier items left for it."""
     it = work.items[work.current - 1]
     parts = [f"Work session. The task:\n\n{work.task}",
-             f"You are working on item {it['n']} of {len(work.items)}: {it['title']}",
-             "This is a fresh context: the conversations about earlier items are gone, but their changes are in the "
-             "working directory, committed. Read the files you need before you change them."]
+             f"You are working on item {it['n']} of {len(work.items)}: {it['title']}"]
+    if it.get("check"):
+        parts.append("Approved check for this item (runs offline in the sandbox on finish_item; only a new approved "
+                     f"plan can change it):\n  {it['check']}")
+    parts.append("This is a fresh context: the conversations about earlier items are gone, but their changes are in "
+                 "the working directory, committed. Read the files you need before you change them.")
     if work.reports:
-        lines = []
-        for r in work.reports:
-            lines.append(f"- {r['n']}. {r['summary']} ({r['commit']})")
-            if r["notes"]:
-                lines += ["    " + ln for ln in r["notes"].splitlines()]
-        parts.append("Finished so far, with the notes each left for later items:\n" + "\n".join(lines))
+        parts.append("Finished so far (git and check evidence first; each item's summary and notes are the worker's "
+                     "own claims — read the files to verify):\n" + format_reports(work.reports))
     if hint:
         parts.append("For this attempt:\n" + hint)
     parts.append(f"When the item is done and tested, call finish_item with n={it['n']}, and leave notes for the "

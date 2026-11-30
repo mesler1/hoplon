@@ -56,8 +56,8 @@ TOUCHES = re.compile(r"^(subprocess|socket|urllib\.request|http\.client|shutil|c
                      r"|rmdir|removedirs|chmod|chown|symlink|link|mkdir|makedirs|truncate|set\w*id|write|mkfifo)$")
 
 # A line budget per part, so the drift the split undid doesn't come back. Raise one on purpose, not by habit.
-BUDGET = {"base": 700, "files": 350, "images": 200, "client": 450, "commands": 750, "sandbox": 1000, "config": 1075,
-          "leftovers": 500, "gate": 1300, "turn": 1200, "front": 1990}
+BUDGET = {"base": 700, "files": 350, "images": 200, "client": 450, "commands": 750, "sandbox": 1050, "config": 1075,
+          "leftovers": 500, "gate": 1375, "turn": 1200, "front": 2000}
 
 
 def read(name):

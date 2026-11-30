@@ -17,8 +17,10 @@ and merge what you want, with git.
    session if it was off, and goes back off when it ends; files you approved with edits
    `approved-files` are set aside until then.
 2. **The model proposes a plan:** items in order, one line each, each small enough to finish and
-   commit on its own. You approve it once. A new plan later asks again. Until a plan is approved,
-   every edit and write asks.
+   commit on its own, with an optional per-item shell `check` command (`checks` in
+   `propose_work_plan`). You approve the plan and its checks once. A new plan later asks again:
+   item checks are immutable without a new plan approval. Until a plan is approved, every edit and
+   write asks.
 3. **It works through the items without asking.** Reads, searches, edits and writes in the copy
    apply at once (you see each one), except to hidden or secret-looking files and `pyvenv.cfg`,
    which still ask. While the planner reviews a stuck item, its edits apply without asking too. The sandbox's
@@ -26,10 +28,11 @@ and merge what you want, with git.
    Offline sandbox runs work on a throwaway overlay of the copy, as usual: they see the model's
    edits, and their own changes are discarded.
 4. **It finishes each item with `finish_item`.** hoplon runs the profile's test command in the
-   sandbox, if there is one, commits the changes in the copy, and fetches the commit into the
-   branch in your repository. An item whose test fails, or
-   that changed nothing, isn't finished, and the model is told why. The commit's title is the
-   model's short summary; its body names the plan item and holds the model's notes for later items.
+   sandbox, if there is one, and any approved per-item `check` offline in the sandbox alongside it
+   (logged as `work_test` and `work_check`), commits the changes in the copy, and fetches the commit
+   into the branch in your repository. An item whose test or check fails, or that changed nothing,
+   isn't finished, and the model is told why. The commit's title is the model's short summary; its
+   body names the plan item and holds the model's notes for later items.
 5. **At the end** hoplon commits anything left, removes the copy and shows the branch: its commits,
    the diff stat, and the commands to review it, merge it or delete it. hoplon never touches your
    own branch unless you say so: hoplon-tui asks `m` merge it, `d` look at the diff first, or `k` keep the
@@ -43,16 +46,19 @@ and merge what you want, with git.
    copy isn't deleted: hoplon says where it is, and what is committed still goes to the branch.
 
 **Contexts.** Each plan item runs in a fresh context: the model sees the task, the plan and the
-notes earlier items left, not their conversations, so a long session doesn't fill up. The context
-that made the plan waits meanwhile. Within an item, old file contents and command output are
-dropped once the context is 40% full (the model reads them again if it needs to), and an item
-that still fills it goes on in a fresh context, with notes the model writes first.
+handoff from earlier items, not their conversations, so a long session doesn't fill up. For
+evidence-first handoff, git diff/stat and recorded test/check outcomes are shown ahead of and apart
+from the worker's notes, which are explicitly framed as the worker's claims. The context that made
+the plan waits meanwhile. Within an item, old file contents and command output are dropped once the
+context is 40% full (the model reads them again if it needs to), and an item that still fills it
+goes on in a fresh context, with notes the model writes first.
 
 **Limits.** Each plan item gets a budget of model steps (default 20). Finishing an item starts the
-next with a fresh budget, but not fresh time. An item that uses up its budget goes back to the planning context, with
-what it changed and its last words; the planner finishes it, starts a fresh attempt with a hint, or
-proposes a new plan. If the planner uses up its steps too, or the item gets stuck again, the session
-pauses. There is also a time
+next with a fresh budget, but not fresh time. An item that uses up its budget goes back to the
+planning context with evidence-first review: git diff/stat and test/check outcomes are shown ahead
+of and apart from the worker's notes and last words, which are framed as the worker's claims; the
+planner finishes it, starts a fresh attempt with a hint, or proposes a new plan. If the planner uses
+up its steps too, or the item gets stuck again, the session pauses. There is also a time
 limit, 2 hours without you by default. A message from you, such as "go on", gives a fresh budget
 and time. `:work end` (or exiting hoplon) ends the session; `:work` shows how far it has got. In
 hoplon-tui, `/work TASK`, `/work` and `/work end` do the same, and the info panel's WORK section shows

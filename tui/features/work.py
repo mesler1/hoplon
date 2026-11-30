@@ -91,6 +91,9 @@ class Work(Feature):
         m.note(f"work session on branch {core.one_row(w.get('branch', '?'))} · {self.status(w)}", core.A)
         for it in items_of(w):
             m.note(self.item_line(it, w.get("current")))
+            chk = it.get("check")
+            if isinstance(chk, str) and chk.strip():
+                m.note(f"      check: {core.one_row(chk)}", core.Q)
         m.note("/work end stops it; what's committed stays on the branch", core.Q)
 
     def status(self, w):
