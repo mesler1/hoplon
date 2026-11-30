@@ -85,8 +85,17 @@ class Fixtures:
         self.approved = None          # the digest the user approved, this process only
         self.used_in_work = False
 
+    def _contained(self, require=False):
+        g = os.path.realpath(self.group)
+        ok = self.job not in ("", ".", "..") and os.path.realpath(self.dir).startswith(g + os.sep)
+        if require and not ok:
+            raise HoplonError(f"bad samples folder name '{self.job}'", EXIT_USAGE, "fixtures")
+        return ok
+
     def problem(self):
         """Why the root can't hold samples, or None."""
+        if not self._contained():
+            return f"bad samples folder name '{self.job}'"
         real, home = os.path.realpath(self.root), os.path.realpath(os.path.expanduser("~"))
         if real == home or home.startswith(real + os.sep):
             return f"fixtures_dir {self.root} is or holds your home directory"
@@ -97,8 +106,7 @@ class Fixtures:
         return None
 
     def ensure(self):
-        problem = self.problem()
-        if problem:
+        if problem := self.problem():
             raise HoplonError(problem, EXIT_USAGE, "fixtures")
         for d in (self.root, self.group, self.dir):
             ensure_dir(d)
@@ -112,6 +120,7 @@ class Fixtures:
 
     def scan(self, values=()):
         """What the folder holds: [{name, size, sha256, flag}], flag saying why a file can't be used, or None."""
+        self._contained(True)
         out, total = [], 0
         if not os.path.isdir(self.dir):
             return out
@@ -136,8 +145,7 @@ class Fixtures:
                     data = fh.read(FIXTURES_BYTES + 1)
                 total += len(data)
                 if total > FIXTURES_BYTES:
-                    raise HoplonError(f"the samples come to more than {FIXTURES_BYTES // 2**20} MB", EXIT_USAGE,
-                                      "fixtures")
+                    raise HoplonError(f"the samples come to more than {FIXTURES_BYTES // 2**20} MB", EXIT_USAGE, "fixtures")
                 row["size"], row["sha256"] = len(data), hashlib.sha256(data).hexdigest()
                 text = data.decode("utf-8", "replace")
                 counts = redact(text, values)[1]
@@ -189,6 +197,7 @@ class Fixtures:
     def mount(self, values=()):
         """The folder to mount for a run, after checking it is what the user approved; None if nothing is approved.
         Raises HoplonError (and forgets the approval) if it changed."""
+        self._contained(True)
         if not self.approved:
             return None
         rows = self.scan(values)
@@ -199,6 +208,7 @@ class Fixtures:
         return self.dir
 
     def clear(self):
+        self._contained(True)
         self.approved = None
         if os.path.isdir(self.dir):
             shutil.rmtree(self.dir)
@@ -895,11 +905,9 @@ def prune_bulk(msgs, upto):
 def work_limits(steps, seconds, where):
     """A work session's limits, checked: model steps per plan item, and seconds unattended."""
     if steps is not None and (type(steps) is not int or not 1 <= steps <= WORK_STEPS_MAX):
-        raise HoplonError(f"{where}: steps per item must be a number from 1 to {WORK_STEPS_MAX}", EXIT_USAGE,
-                         "bad_message")
+        raise HoplonError(f"{where}: steps per item must be a number from 1 to {WORK_STEPS_MAX}", EXIT_USAGE, "bad_message")
     if seconds is not None and (type(seconds) is not int or not 60 <= seconds <= WORK_TIME_MAX):
-        raise HoplonError(f"{where}: the time limit must be seconds, from 60 to {WORK_TIME_MAX}", EXIT_USAGE,
-                         "bad_message")
+        raise HoplonError(f"{where}: the time limit must be seconds, from 60 to {WORK_TIME_MAX}", EXIT_USAGE, "bad_message")
     return steps, seconds
 
 
@@ -921,8 +929,7 @@ def parse_work(data, path):
     planner = data.get("planner")
     if planner is not None:
         if not isinstance(planner, dict) or not planner or set(planner) - {"endpoint", "model"}:
-            raise HoplonError(f"{path}: work 'planner' must be an object with 'model', 'endpoint' or both",
-                             EXIT_PROFILE)
+            raise HoplonError(f"{path}: work 'planner' must be an object with 'model', 'endpoint' or both", EXIT_PROFILE)
         ep, model = planner.get("endpoint"), planner.get("model")
         if ep is not None and (not isinstance(ep, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", ep)):
             raise HoplonError(f"{path}: work planner 'endpoint' must be an endpoint's name", EXIT_PROFILE)

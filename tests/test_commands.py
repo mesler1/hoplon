@@ -511,6 +511,23 @@ class TestBinary(CommandSetBase):
         self.assertEqual(sorted(env), ["FAKE_ALLOWED", "HOME", "LANG", "LOGNAME", "PATH", "USER"])
         self.assertEqual((env["FAKE_ALLOWED"], env["HOME"], env["LANG"]), ("yes", "/home/me", "C.UTF-8"))
 
+    def test_symlink_to_escalation_binary_is_refused(self):
+        for target in ("/usr/bin/sudo", "/usr/bin/pkexec"):
+            self.manifest["commands"] = {"x": {"argv": ["mytool"], "access": "read", "network": "none"}}
+            cmd = self.load().commands["x"]
+            with mock.patch.object(G, "trusted_binary", return_value=(target, (1, 2, 3, 4))):
+                with self.assertRaises(G.HoplonError) as cm:
+                    cmd.resolve()
+                self.assertIn("resolves to", str(cm.exception))
+
+    def test_bless_snapshots_command_set_once(self):
+        d = self.set_dir()
+        cfg = mock.Mock(home=self.path("h"))
+        with mock.patch.object(G, "snapshot_skill", wraps=G.snapshot_skill) as snap, \
+                mock.patch("sys.stdout", io.StringIO()):
+            self.assertTrue(G.bless(cfg, d, lambda q: True))
+        self.assertEqual(snap.call_count, 1)
+
 
 # ---------------------------------------------------------------- blessing and enabling
 

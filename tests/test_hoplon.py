@@ -219,6 +219,52 @@ class TestWorkdir(Tmp):
         self.assertTrue(G.is_hidden(G.split_rel("a/.git/config")))
         self.assertFalse(G.is_hidden(G.split_rel("./a/b")))
 
+    def test_edit_secret_oracle_blocked_in_coding_mode(self):
+        with open(self.path("wd", "id_rsa"), "w") as f:
+            f.write("plain text\n")
+        with open(self.path("wd", "server.key"), "w") as f:
+            f.write("plain text\n")
+        with open(self.path("wd", "config.txt"), "w") as f:
+            f.write("password=hunter2222\n")
+        gate = G.Gate.__new__(G.Gate)
+        gate.wd = self.wd
+        gate.work = None
+        gate.session = types.SimpleNamespace(coding=True)
+        gate.ui = types.SimpleNamespace(performs=True)
+        gate.cfg = types.SimpleNamespace(not_secret=lambda: set())
+        gate.client = types.SimpleNamespace(_key=None)
+        for path in ("id_rsa", "server.key", "config.txt"):
+            p = gate.build_edit("p1", "c1", {"path": path, "old_text": "nope", "new_text": "x"}, "r", "edit_file")
+            self.assertEqual(p.kind, "invalid")
+            self.assertEqual(p.reply, "declined by the user")
+        with self.assertRaisesRegex(ValueError, "appears 0 times"):
+            gate.build_edit("p2", "c2", {"path": "a.txt", "old_text": "nope", "new_text": "x"}, "r", "edit_file")
+
+    def test_session_id_rejects_dot_and_dotdot_and_fixtures_containment(self):
+        cfg = types.SimpleNamespace()
+        for bad in (".", "..", ".hidden", "-dash", ""):
+            with self.assertRaises(G.HoplonError):
+                G.Session.open(cfg, bad)
+            with self.assertRaises(ValueError):
+                G.remote_session({"name": bad, "data": None}, ValueError)
+        proj = self.path("proj")
+        os.makedirs(proj, exist_ok=True)
+        fx_root = self.path("fixtures")
+        sibling = os.path.join(fx_root, "keep")
+        os.makedirs(sibling)
+        with open(os.path.join(sibling, "sample.txt"), "w") as f:
+            f.write("keep me\n")
+        for bad_job in (".", "..", ""):
+            fx = G.Fixtures(fx_root, proj, bad_job)
+            self.assertIsNotNone(fx.problem())
+            with self.assertRaises(G.HoplonError):
+                fx.scan()
+            with self.assertRaises(G.HoplonError):
+                fx.mount()
+            with self.assertRaises(G.HoplonError):
+                fx.clear()
+        self.assertTrue(os.path.isfile(os.path.join(sibling, "sample.txt")))
+
 
 # ---------------------------------------------------------------- display and redaction
 

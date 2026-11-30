@@ -480,16 +480,18 @@ class Gate:
             raise ValueError("old_text and new_text are required")
         parts = split_rel(path)
         Gate.no_git(self, path)
+        secret = False
         try:
             state, previous = self.wd.snapshot(path)
             if state is None:
                 raise FileNotFoundError(f"{path} does not exist")
             current = self.wd.decode(previous, WRITE_CAP)
+            secret = self.secret_text(current)
             n = current.count(old)
             if n != 1:
                 raise ValueError(f"old_text appears {n} times in {path}; it must appear exactly once")
         except (ValueError, OSError) as e:
-            if self.read_allowed(parts):
+            if self.read_allowed(parts) and not secret:
                 raise
             # The model may not learn anything about this file, so it only hears "declined".
             p = Proposal(pid, "invalid", call_id, tool=name)
@@ -772,8 +774,9 @@ class Gate:
         return {"path": "/".join(parts), "sha256": digest}
 
     def read_allowed(self, parts):
-        """Would reading this path be allowed without asking? (coding mode, not hidden)"""
-        return bool(self.session.coding and not is_hidden(parts) and self.ui.performs)
+        """Would reading this path be allowed without asking? (coding mode, not hidden or secret-named)"""
+        return bool(self.session.coding and not is_hidden(parts)
+                    and not any(secret_name(x) for x in parts) and self.ui.performs)
 
     def decide(self, props):
         for p in props:

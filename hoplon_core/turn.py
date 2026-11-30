@@ -223,7 +223,7 @@ class Session:
     def open(cls, cfg, sid):
         if sid is None:
             return cls(cfg)
-        if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", sid):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", sid):
             raise HoplonError(f"bad session name '{sid}'", EXIT_USAGE)
         s = cls(cfg, sid)
         data = read_state_json(s.path)
