@@ -287,6 +287,26 @@ class TestShellDispatch(unittest.TestCase):
                 shell.type("echo reviewed", expected=("123", "/work"))
         tmux.assert_not_called()
 
+    def test_tmux_formats_are_stripped_or_escaped_in_shell_ui(self):
+        self.assertEqual(C.remote_where("evil#(id)"), "ON ANOTHER HOST, evilid, over ssh, OUTSIDE any sandbox")
+        self.assertEqual(C.remote_where("#()"), "ON ANOTHER HOST, ?, over ssh, OUTSIDE any sandbox")
+        self.assertEqual(C.remote_where("user@node-1.example.com:22"),
+                         "ON ANOTHER HOST, user@node-1.example.com:22, over ssh, OUTSIDE any sandbox")
+
+        shell = C.Shell("%1")
+        with mock.patch.object(shell, "popup_menu") as popup:
+            shell.menu("p1", "ON ANOTHER HOST, evil#(id) #{x} #[red]")
+        args = popup.call_args.args
+        menu_title = args[args.index("-T") + 1]
+        self.assertEqual(menu_title, " p1: runs ON ANOTHER HOST, evil##(id) ##{x} ##[red] ")
+        self.assertNotIn("#", menu_title.replace("##", ""))
+
+        with mock.patch.object(shell, "tmux") as tmux:
+            shell.title("hoplon · ep#(id): model#{x}\n#[fg=red]")
+        tmux.assert_called_once_with("set", "-p", "-t", mock.ANY, "@hoplon_title",
+                                     "hoplon · ep##(id): model##{x} ##[fg=red]")
+        self.assertNotIn("#", tmux.call_args.args[-1].replace("##", ""))
+
 
 class TestEditor(unittest.TestCase):
     def test_multiline_editing_and_history(self):
@@ -992,6 +1012,13 @@ class TestSandboxStatus(unittest.TestCase):
         self.assertIn("▲ LIVE: your shell on fgredevilhost, over ssh", m.shell_title())   # no tmux format gets in
         m.shell_where = "with unverified isolation"
         self.assertTrue(m.shell_title().startswith("your shell, isolation unverified"))
+
+    def test_shell_title_escapes_tmux_formats_in_sandbox_label(self):
+        m = self.model()
+        m.shell_where = "inside box#(id) #{x} #[fg=red]"
+        title = m.shell_title()
+        self.assertTrue(title.startswith(C.palette.tmux("patina", bold=True)))
+        self.assertIn("⊡ your shell, inside box##(id) ##{x} ##[fg=red]#[default]", title)
 
     def test_cards_name_where_they_act(self):
         m = self.model()
@@ -1728,11 +1755,11 @@ class TestRecorder(unittest.TestCase):
         self.assertIsNone(r.take_handshake())                          # typed once
         self.assertIsNone(r.remote_prompt())                           # not until the remote prompt comes
         r.feed(b"Welcome to hpc1\r\n" + self.rdone(0, None, key))
-        self.assertEqual(r.remote_prompt(), ("login1[2J", "/scratch/me"))   # what the other host says, printable
+        self.assertEqual(r.remote_prompt(), ("login12J", "/scratch/me"))    # what the other host says, safe host
         r.feed(b"make\r\n" + mark("S", nonce=key) + b"built\r\n" + self.rdone(2, "make", key))
         c = r.last()
-        self.assertEqual((c.host, c.cmd, c.rc, c.text()), ("login1[2J", "make", 2, "built"))
-        self.assertEqual(REC.label(c), "login1[2J: make")
+        self.assertEqual((c.host, c.cmd, c.rc, c.text()), ("login12J", "make", 2, "built"))
+        self.assertEqual(REC.label(c), "login12J: make")
         r.feed(mark("S", nonce=key) + b"long job\r\n")
         self.assertIsNone(r.remote_prompt())                           # busy there: nothing can be sent
         self.assertEqual(r.running().text(), "long job")
@@ -1779,6 +1806,21 @@ class TestRecorder(unittest.TestCase):
         r.feed(mark("H") + mark("S") + b"real\r\n" + done(0, "x", nonce="ffffffffffffffff") + mark("H", nonce="ab" * 8)
                + b"more\r\n" + done(0, "cat evil"))
         self.assertEqual([(c.cmd, c.text()) for c in r.finished()], [("cat evil", "real\nmore")])
+
+    def test_remote_host_strips_tmux_format_characters(self):
+        r = REC.Recorder()
+        key = self.remote_session(r, dest="evil#(id)#{x}#[red]")
+        self.assertEqual(r.remote_host(), "evilidxred")
+        r.feed(self.rdone(0, None, key, cwd="/tmp/#(ok)", host="box#(id)#{x}#[red]"))
+        self.assertEqual(r.remote_prompt(), ("boxidxred", "/tmp/#(ok)"))
+        r.feed(mark("S", nonce=key) + b"ok\r\n" + self.rdone(0, "ls", key, cwd="/tmp/#(ok)", host="box#(id)#{x}#[red]"))
+        self.assertEqual(r.last().host, "boxidxred")
+
+        normal = REC.Recorder()
+        nkey = self.remote_session(normal, dest="user@node-1.example.com:22")
+        self.assertEqual(normal.remote_host(), "user@node-1.example.com:22")
+        normal.feed(self.rdone(0, None, nkey, host="user@node-1.example.com:22"))
+        self.assertEqual(normal.remote_prompt()[0], "user@node-1.example.com:22")
 
     def test_markers_before_the_word_is_announced_are_output(self):
         r = REC.Recorder()

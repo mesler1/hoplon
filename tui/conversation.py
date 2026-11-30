@@ -1061,7 +1061,7 @@ class Model:
         hints = " · Ctrl-` hides it · right-click: shell context"
         where = self.shell_where or ""
         if where.startswith("inside"):
-            return f"{palette.tmux('patina', bold=True)}⊡ your shell, {where}#[default]{hints}"
+            return f"{palette.tmux('patina', bold=True)}⊡ your shell, {tmux_text(where)}#[default]{hints}"
         if where.startswith("ON ANOTHER HOST"):
             host, how = (self.hello or {}).get("host"), ", over ssh"
         elif where.startswith("OUTSIDE"):
@@ -1613,6 +1613,7 @@ def strip_comments(text, top_only=False):
 
 
 def remote_where(host):
+    host = re.sub(r"[^A-Za-z0-9._@:-]", "", str(host or "")) or "?"
     return f"ON ANOTHER HOST, {host}, over ssh, OUTSIDE any sandbox"
 
 
@@ -1642,6 +1643,12 @@ CORE = Core()
 
 class Busy(Exception):
     pass
+
+
+def tmux_text(text):
+    """Plain text placed inside a tmux format (menu title, pane title): single-line, cleaned, and '#' doubled
+    so tmux never expands #(...), #{...} or #[...]."""
+    return clean(str(text)).replace("\n", " ").replace("#", "##")
 
 
 def menu_text_ok(name, key):
@@ -1803,7 +1810,7 @@ class Shell:
         for name, key, what in extra:
             if menu_text_ok(name, key) and re.fullmatch(r"[a-z]{1,12}", what):
                 items += [name, key, pick(what)]
-        self.popup_menu("-x", at, "-y", at, "-T", f" {pid}: runs {where} ",
+        self.popup_menu("-x", at, "-y", at, "-T", f" {pid}: runs {tmux_text(where)} ",
                         "Run it in the shell pane", "r", pick("run"),
                         "Edit it, then run", "e", pick("edit"),
                         "Put it at the shell prompt (you press Enter)", "p", pick("prompt"),
@@ -1827,7 +1834,7 @@ class Shell:
                         *items, *([""] if items else []), "Cancel", "q", "")
 
     def title(self, text):
-        self.tmux("set", "-p", "-t", os.environ.get("TMUX_PANE", ""), "@hoplon_title", text)
+        self.tmux("set", "-p", "-t", os.environ.get("TMUX_PANE", ""), "@hoplon_title", tmux_text(text))
 
 
 # --------------------------------------------------------------------------
