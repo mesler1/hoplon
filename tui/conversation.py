@@ -740,6 +740,9 @@ class Card(Block):
         if k in ("command", "sandbox"):
             run = "cmd" if k == "command" else run_step(self.ev.get("network"), self.ev.get("in_copy"))
             return mark(f"{base}/{run}" if base else run)
+        if k == "external":
+            return ("▲ panel" if isinstance(self.ev.get("tool"), str) and self.ev["tool"].startswith("panel_")
+                    else "▲ runs live")
         return {"trusted": "▲ runs live", "samples": "▲→⊡ from your side"}.get(k if isinstance(k, str) else None, "")
 
     def lines(self, w):
@@ -2464,8 +2467,8 @@ class App:
         self.dock.prune()
         items = []
         for i, name in enumerate(self.dock.names()):          # names are checked: [a-z][a-z0-9-]*
-            items += [("• " if name == self.dock.active else "  ") + name, str(i + 1) if i < 9 else "",
-                      menu_item("tab", str(i))]
+            items += [("• " if name == self.dock.active else "  ") + self.dock.label(name),
+                      str(i + 1) if i < 9 else "", menu_item("tab", str(i))]
         items += ["", "Hide the column", "h", menu_item("tabs", "hide"), "", "Cancel", "q", ""]
         self.shell.popup_menu("-x", "R", "-y", "S", "-T", " tabs · ↑↓ Enter ", *items)
 
@@ -2503,6 +2506,11 @@ class App:
             toggle = os.environ.get("HOPLON_TUI_TOGGLE")
             if toggle:
                 subprocess.run([toggle, "show" if want["shell"] else "hide"], capture_output=True, timeout=5)
+        if (isinstance(layout.get("panels"), list) and self.dock and not self.m.remote()
+                and "panel" not in self.chosen and want.get("panel") is not False):
+            pf = self.m.feature("panels")
+            if pf:
+                pf.open_at_start(self.m, layout["panels"])
 
     def click(self):
         """The wheel scrolls; a click on a command card opens its menu; a right-click anywhere opens the raw view's.

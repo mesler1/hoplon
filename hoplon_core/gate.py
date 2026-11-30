@@ -1077,7 +1077,7 @@ class Gate:
         out, counts = redact(str(p.result or ""), self.secrets())
         self.audit.log("external_result", id=p.id, tool=p.fields["tool"], status=status,
                        chars=len(out), redacted=counts)
-        return f"{status}" + (f":\n{clip(out)}" if out else "")
+        return f"{status}" + (f":\n{external_block(p.fields['tool'], clip(out))}" if out else "")
 
     def perform_file(self, p):
         """read, list, search, write and edit, through the working directory's checks."""

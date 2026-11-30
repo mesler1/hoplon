@@ -62,10 +62,11 @@ class Panel:
         self.name = name or os.environ.get("HOPLON_TUI_PANEL", "")
         self.functions = {}        # name -> (declaration, handler)
         self.msg = ""              # the bottom line, until the next key
-        self.hint = "q leaves · the model sees nothing until you /panel %s unlock" % self.name
+        self.hint = "q leaves"
         self.link = None
         self.done = False
         self.offered = None        # the last context()
+        self.unlocked = False
         self.height = 24           # the rows lines() has before it scrolls
 
     def lines(self, w):

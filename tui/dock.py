@@ -17,6 +17,7 @@ class Dock:
         self.tmux, self.me, self.environ = tmux, me, environ
         self.tabs = []        # [name, pane id, width], in the order they were added
         self.active = None    # the name of the tab that is on screen, or would be when the column is shown
+        self.marks = {}       # name -> short badge string
 
     # -- what is where
 
@@ -109,6 +110,7 @@ class Dock:
             else:
                 self.hide()
         self.tabs.remove(t)
+        self.marks.pop(name, None)
         self.tmux("set", "-pu", "-t", t[1], "@hoplon_tabs")
         if self.active == name:
             self.active = self.tabs[0][0] if self.tabs else None
@@ -116,16 +118,32 @@ class Dock:
 
     # -- how it looks
 
+    def mark(self, name, badge=""):
+        """Set or clear a short sanitized badge shown before name in the tab strip and menu."""
+        raw = "" if badge is None else str(badge)
+        clean_badge = "".join(ch for ch in raw if ch >= " " and ch not in "#[]")[:4]
+        if clean_badge:
+            self.marks[name] = clean_badge
+        else:
+            self.marks.pop(name, None)
+        if self.tab(name):
+            self.titles()
+
+    def label(self, name):
+        """A tab's display label, with any mark prefix."""
+        return f"{self.marks[name]} {name}" if self.marks.get(name) else name
+
     def strip(self):
         """The tab strip for the active pane's border: the active tab bronze, the others muted."""
         T = lambda *a, **k: palette.tmux(*a, environ=self.environ, **k)
         out = []
         for name in self.names():
+            lbl = self.label(name)
             if name == self.active:
                 on = T('iron', 'bronze', bold=True) if palette.enabled(self.environ) else "#[reverse]"
-                out.append(f"{on} {name} #[default]")
+                out.append(f"{on} {lbl} #[default]")
             else:
-                out.append(f"{T('muted')} {name} #[default]")
+                out.append(f"{T('muted')} {lbl} #[default]")
         return " ".join(out) + f" {T('dim')}click: tabs#[default]"
 
     def titles(self):

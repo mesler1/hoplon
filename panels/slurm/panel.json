@@ -1,0 +1,5 @@
+{
+  "name": "slurm",
+  "description": "Slurm cluster status: nodes, partitions, queue, job details, and cancelling a job (asks first)",
+  "program": "slurm.py"
+}

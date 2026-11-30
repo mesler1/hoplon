@@ -18,7 +18,7 @@ a lowercase letter, then up to 30 lowercase letters, digits or `-`. It holds a `
 ```
 
 `name` is optional and must be the directory's name (and not `install`); `program` must be a file in the directory. A `.py` program runs
-with the Python that runs hoplon-tui; any other must be executable. The repository has an example in `panels/todo/`.
+with the Python that runs hoplon-tui; any other must be executable. The repository has examples in `panels/todo/` and `panels/slurm/`.
 
 A panel runs as you, outside the sandbox, so hoplon-tui opens only a blessed one. Blessing covers the whole directory,
 like a skill: any change to any file in it means blessing it again.
@@ -49,9 +49,14 @@ it.
 | `/panel NAME lock` | Takes that back. |
 | `/panel` | As before: shows or hides the right column. |
 
+A profile's `"layout"` can also list `"panels": ["todo", ...]` to open blessed panels (locked) when hoplon-tui starts
+(see [Endpoints and profiles](endpoints-and-profiles.md)).
+
 ## The lock
 
 The lock is for the model only. Every panel opens locked, and while it is locked nothing of it reaches the model.
+The tab strip, tab menu, info panel and the panel's own border and bottom bar show its lock state (`🔒` locked,
+`🔓` unlocked).
 
 Unlocked, what the panel offers becomes tools the model can call:
 
@@ -59,7 +64,7 @@ Unlocked, what the panel offers becomes tools the model can call:
 - `panel_NAME_FUNCTION` calls one of the functions it offered. A read-only one is answered at once. Any other asks you
   on its card each time, as a write does; a panel that doesn't say which kind a function is counts as changing.
 
-Locking or closing the panel takes the tools back. hoplon masks secrets in each answer and caps it before the model
+Locking or closing the panel takes the tools back. hoplon fences and masks secrets in each answer and caps it before the model
 gets it, and logs each answer in the audit log (`external_result`). hoplon can't check that a "read-only" function
 changes nothing: that is the panel's word, and you blessed it.
 
@@ -99,6 +104,7 @@ sys.exit(pk.run(p))
 | `insert(text)` | Puts text in the input box, where you see it before anything is sent. |
 | `attach(label, text)` | Offers text for your next message; it opens in your editor first. |
 | `ask(prompt)` | A line you type at the bottom of the panel. |
+| `self.unlocked` | `True` while unlocked for the model, `False` when locked (shown on the bottom bar automatically). |
 | `List(items)` | A list for the arrow keys: `key(k)`, `chosen()`, `rows(h)`. |
 | `QUIET`, `ACCENT`, `WAITING`, `GOOD`, `RISK`, `"chosen"` | Styles. |
 | `clean`, `fit`, `width` | Strip control characters; cut to a width in cells; the width of text. |
