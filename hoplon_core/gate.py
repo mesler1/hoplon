@@ -56,7 +56,8 @@ def work_text(work):
     lines = [f"Goal: {work.goal}"]
     for it in work.items:
         note = {"done": " (done)", "todo": " (CURRENT)" if it["n"] == work.current else ""}[it["status"]]
-        lines.append(f"{it['n']}. {it['title']}{note}")
+        check = f" [check: {it['check']}]" if it.get("check") else ""
+        lines.append(f"{it['n']}. {it['title']}{check}{note}")
     return "\n".join(lines)
 
 
@@ -509,16 +510,52 @@ class Gate:
         if not self.work:
             raise ValueError("propose_work_plan is only available in a work session")
         goal, items = args.get("goal"), args.get("items")
-        if not isinstance(goal, str) or not goal.strip():
+        if not isinstance(goal, str) or not plain_text(goal).strip():
             raise ValueError("goal is required")
-        if (not isinstance(items, list) or not 1 <= len(items) <= PLAN_STEPS
-                or not all(isinstance(x, str) and x.strip() for x in items)):
+        if not isinstance(items, list) or not 1 <= len(items) <= PLAN_STEPS:
             raise ValueError(f"items must be a list of 1 to {PLAN_STEPS} lines of text")
-        items = [plain_text(x).strip() for x in items]
-        if any(len(x.splitlines()) != 1 or "\t" in x for x in items):     # any line break, U+2028 too
-            raise ValueError("each item must be one line of text")
+
+        def valid_check(c):
+            if not isinstance(c, str):
+                raise ValueError("each check must be a command string")
+            c = plain_text(c).strip()
+            if not c or len(c.splitlines()) != 1 or "\t" in c:
+                raise ValueError("each check must be one non-empty line")
+            if len(c) > WORK_CHECK_MAX:
+                raise ValueError(f"each check must be at most {WORK_CHECK_MAX} characters")
+            return c
+
+        titles, checks = [], {}
+        for n, x in enumerate(items, 1):
+            if isinstance(x, str):
+                t, c = x, None
+            elif isinstance(x, dict) and not (set(x) - {"title", "check"}) and isinstance(x.get("title"), str):
+                t, c = x["title"], x.get("check")
+            else:
+                raise ValueError(f"items must be a list of 1 to {PLAN_STEPS} lines of text")
+            t = plain_text(t).strip()
+            if not t:
+                raise ValueError(f"items must be a list of 1 to {PLAN_STEPS} lines of text")
+            if len(t.splitlines()) != 1 or "\t" in t:     # any line break, U+2028 too
+                raise ValueError("each item must be one line of text")
+            titles.append(t)
+            if c is not None:
+                checks[str(n)] = valid_check(c)
+        raw_checks = args.get("checks")
+        if raw_checks is not None:
+            if not isinstance(raw_checks, dict):
+                raise ValueError("checks must be an object mapping item numbers to commands")
+            valid_keys = {str(i) for i in range(1, len(titles) + 1)}
+            for k, v in raw_checks.items():
+                if not isinstance(k, str) or k not in valid_keys:
+                    raise ValueError(f"check key {k!r} must be a valid item number (1..{len(titles)})")
+                if k in checks:
+                    raise ValueError(f"item {k} has checks in both items and checks")
+                checks[k] = valid_check(v)
+        checks = {k: checks[k] for k in sorted(checks, key=int)}
         goal = plain_text(goal).strip()
-        return Proposal(pid, "work_plan", call_id, goal=goal, items=items, reason=goal)
+        return Proposal(pid, "work_plan", call_id, goal=goal, items=titles, reason=goal,
+                        **({"checks": checks} if checks else {}))
 
     def build_finish(self, pid, call_id, args, reason, name):
         if not self.work:
@@ -538,8 +575,10 @@ class Gate:
         summary = plain_text(summary).strip()
         if not summary:
             raise ValueError("n (the item's number) and summary are required")
+        item_check = self.work.items[n - 1].get("check")
         p = Proposal(pid, "finish", call_id, n=n, summary=one_line(summary)[0][:200], reason=summary,
-                     test=self.work.test, notes=plain_text(notes or "").strip()[:WORK_NOTES_MAX])
+                     test=self.work.test, notes=plain_text(notes or "").strip()[:WORK_NOTES_MAX],
+                     **({"check": item_check} if item_check else {}))
         return p
 
     def build_retry(self, pid, call_id, args, reason, name):
@@ -987,10 +1026,13 @@ class Gate:
         w = self.work
         if p.decision != "accept" or not w:
             return "declined by the user: the plan was not approved. Stop and ask what they want instead."
+        checks = p.fields.get("checks") or {}
         w.goal = p.fields["goal"]
-        w.items = [{"n": n, "title": t, "status": "todo", "commit": None} for n, t in enumerate(p.fields["items"], 1)]
+        w.items = [{"n": n, "title": t, "check": checks.get(str(n)), "status": "todo", "commit": None}
+                   for n, t in enumerate(p.fields["items"], 1)]
         w.current = 1
         w.reports = []          # a new plan numbers its items afresh; what was done is committed on the branch
+        w.last_check = None
         w.fresh(renew=True)
         if w.role == "item":
             # An item's context replanned: the planner's context stays its own (an item's conversation doesn't go to
@@ -1000,7 +1042,8 @@ class Gate:
         else:
             w.role = "plan"     # the planner's context, or the first plan's: it plans from now on
         w.swap = ("item", None, "the plan was approved")
-        self.audit.log("work_plan", id=p.id, items=len(w.items))
+        self.audit.log("work_plan", id=p.id, items=len(w.items),
+                       **({"checks": {k: command_fingerprint(v) for k, v in checks.items()}} if checks else {}))
         self.ui.work({"state": "plan", **w.info()})
         return ("The user approved this plan. Work through it item by item, without asking; call finish_item when "
                 "each is done.\n" + work_text(w))
@@ -1013,33 +1056,45 @@ class Gate:
         return f"A fresh attempt at item {p.fields['n']} starts now, with your hint."
 
     def perform_finish(self, p):
-        """Finish the current item: the test command must pass in the sandbox, then everything is committed."""
+        """Finish the current item: test and item check must pass in the sandbox, then everything is committed."""
         w, n = self.work, p.fields["n"]
-        if w.test and self.box.network:     # set_network refuses this; checked again, as the test doesn't ask
-            self.ui.result(p, "error", f"item {n} not finished: the sandbox's network is on")
-            return "not finished: the sandbox's network is on, and the test only runs offline. Ask the user."
-        if w.test and w.left() < 1:
-            why = f"the work session has run {w.seconds // 60} min without you"
-            self.ui.result(p, "skipped", f"item {n} not finished: {why}")
-            return f"not finished: {why}, so the test did not run"
+        item_check = w.items[n - 1].get("check")
+        runs = []
         if w.test:
+            runs.append(("test", "work_test", "the test command", w.test))
+        if item_check:
+            runs.append(("check", "work_check", "the item's check", item_check))
+        if runs and self.box.network:     # set_network refuses this; checked again, as checks don't ask
+            self.ui.result(p, "error", f"item {n} not finished: the sandbox's network is on")
+            return "not finished: the sandbox's network is on, and checks only run offline. Ask the user."
+        passed_checks = []
+        for kind, audit_ev, label, cmd in runs:
+            if w.left() < 1:
+                why = f"the work session has run {w.seconds // 60} min without you"
+                self.ui.result(p, "skipped", f"item {n} not finished: {why}")
+                return f"not finished: {why}, so {label} did not run"
+            extra_cmd = {"command": command_fingerprint(cmd)} if kind == "check" else {}
             try:
-                ran, rc, out, note = self.box.run(w.test, self.secrets(), timeout=w.left())
+                ran, rc, out, note = self.box.run(cmd, self.secrets(), timeout=w.left())
             except KeyboardInterrupt:
                 p.stopped = True
-                self.audit.log("work_test", id=p.id, item=n, exit=None, ran=True, stopped=True, **self.admitted())
-                self.ui.result(p, "stopped", "the test command was stopped")
-                return "stopped by the user before the test command finished"
+                self.audit.log(audit_ev, id=p.id, item=n, exit=None, ran=True, stopped=True,
+                               **extra_cmd, **self.admitted())
+                self.ui.result(p, "stopped", f"{label} was stopped")
+                return f"stopped by the user before {label} finished"
             except HoplonError as e:
                 ran, rc, out, note = False, None, "", str(e)
             out = clip(redact(out, self.secrets())[0])
             let = self.box.let_through if ran and isinstance(getattr(self.box, "let_through", None), list) else []
-            self.audit.log("work_test", id=p.id, item=n, exit=rc, ran=ran, **({"let_through": let} if let else {}))
+            self.audit.log(audit_ev, id=p.id, item=n, exit=rc, ran=ran,
+                           **extra_cmd, **({"let_through": let} if let else {}))
             if not ran or rc != 0:
-                why = f"the test command could not run: {note}" if not ran else \
-                    (f"the test command failed (exit {rc})" if rc is not None else f"the test command was {note}")
+                w.last_check = {"item": n, "kind": kind, "command": cmd, "exit": rc, "ran": ran, "output": out}
+                why = (f"{label} could not run: {note}" if not ran
+                       else (f"{label} failed (exit {rc})" if rc is not None else f"{label} was {note}"))
                 self.ui.result(p, "error", f"item {n} not finished: {why}", output=out, exit=rc)
                 return f"not finished: {why}. Output:\n" + (out if out.strip() else "(none)")
+            passed_checks.append({"kind": kind, "exit": 0})
         try:
             summary, notes = p.fields["summary"], p.fields["notes"]
             title = short_title(summary)
@@ -1054,8 +1109,11 @@ class Gate:
         if sha is None:
             self.ui.result(p, "error", f"item {n} not finished: nothing changed since the last item")
             return "not finished: no files changed since the last item. Make the changes first."
+        stat = w.tree.item_stat(sha)
+        w.last_check = None
         w.items[n - 1].update(status="done", commit=sha)
-        w.reports.append({"n": n, "summary": p.fields["summary"], "notes": p.fields["notes"], "commit": sha})
+        w.reports.append({"n": n, "summary": p.fields["summary"], "notes": p.fields["notes"],
+                          "commit": sha, "stat": stat, "checks": passed_checks})
         self.audit.log("work_item", id=p.id, item=n, commit=sha)
         nxt = next((it for it in w.items if it["status"] == "todo"), None)
         w.current = nxt["n"] if nxt else 0

@@ -353,6 +353,9 @@ in between.
     `pyvenv.cfg` file).
   - The sandbox still hides secrets and runs offline: a session can't start with the network on,
     the network can't be turned on during one, and a finish test checks again before it runs.
+    Per-item checks approved with the plan run offline in the sandbox on `finish_item` just like
+    `work.test`, are logged as `work_check` (with `command_fingerprint` and any `let_through`
+    files), and cannot be changed or weakened without a new plan approval.
   - Only the tools offered at that point can be called: a call to any other is refused.
   - The session's state is its own: coding mode, if the session turned it on, and approved files
     go back to what they were when it ends, or when starting fails (`:edits reset` or `:edits ask`
@@ -378,8 +381,9 @@ in between.
     profile's endpoint may see, it may see.
   - Each plan item has a step budget and the session a time limit without you, which also cuts
     off a sandboxed run or test that would outlast it. A stuck item goes back to the planning
-    context once; after that, or at the time limit, it pauses. Every step,
-    edit, test, commit and context swap is in the audit log.
+    context once with evidence-first review (diffs have secrets redacted before reaching a planner);
+    after that, or at the time limit, it pauses. Every step,
+    edit, test, check, commit and context swap is in the audit log.
   - What remains: the branch contains whatever the model wrote, including test files and build
     configuration, and nothing in it has been reviewed until you review it. Running its tests or
     build on your machine before reading the diff runs the model's code as you. Filter drivers

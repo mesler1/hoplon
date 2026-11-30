@@ -1583,6 +1583,43 @@ class TestWorkFeature(unittest.TestCase):
         p.key("\x03")
         self.assertEqual(sent, [{"type": "stop"}, {"type": "stop"}, {"type": "quit"}])
 
+    def test_work_plan_card_shows_item_checks_safely(self):
+        m = self.model()
+        m.handle({"type": "proposal", "id": "p1", "kind": "work_plan", "goal": "g", "reason": "g",
+                  "items": ["First", "Second", "Third"],
+                  "checks": {"1": "pytest -q\n\x1b[2J", "2": "   ", "3": "ruff check ."}, "digest": "d"})
+        card = m.cards["p1"]
+        self.assertEqual(card.body(), [("g", C.Q), (" 1. First", ""), ("    check: pytest -q⏎\\x1b[2J", C.Q),
+                                       (" 2. Second", ""), (" 3. Third", ""), ("    check: ruff check .", C.Q)])
+        text = text_of(card, 100)
+        self.assertIn("    check: pytest -q⏎\\x1b[2J", text)
+        self.assertIn("    check: ruff check .", text)
+        self.assertEqual(text.count("check:"), 2)
+
+    def test_a_finish_check_runs_with_a_clock_and_stops(self):
+        m = self.model(features=("work", "stop"))
+        m.handle({"type": "proposal", "id": "p1", "kind": "finish", "n": 1, "summary": "s",
+                  "test": None, "check": "pytest -q\n\x1b[2J", "notes": "later", "auto": True})
+        card = m.cards["p1"]
+        self.assertIs(m.running_card(), card)
+        text = text_of(card, 100)
+        self.assertIn("check: pytest -q⏎\\x1b[2J", text)
+        self.assertLess(text.index("check: "), text.index("notes for later items:"))
+        m.stop()
+        self.assertEqual(m.outbox[-1], {"type": "stop"})
+
+    def test_work_command_lists_item_checks(self):
+        m = self.model()
+        items = [{"n": 1, "title": "Core", "status": "done", "commit": "1234567", "check": "pytest -q\n\x1b[2J"},
+                 {"n": 2, "title": "UI", "status": "todo", "check": None}]
+        m.handle({"type": "work", "state": "started", "branch": "hoplon/work-1", "base": "abc", "items": []})
+        m.handle({"type": "work", "state": "plan", "items": items, "current": 2, "role": "item"})
+        self.assertNotIn("check:", self.panel(m))
+        m.submit("/work")
+        shown = self.shown(m, 5)
+        self.assertIn("      check: pytest -q⏎\\x1b[2J", shown)
+        self.assertEqual(shown.count("check:"), 1)
+
 
 class TestCommandsFeature(unittest.TestCase):
     ROWS = [{"name": "slurm", "description": "cluster", "enabled": True, "blessed": True, "status": "blessed",

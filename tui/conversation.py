@@ -715,9 +715,17 @@ class Card(Block):
             if ev.get("goal") != ev.get("reason"):              # hoplon sends the goal as the reason too
                 out.append((clean(str(ev.get("goal", ""))), A))
             items = ev.get("items") if isinstance(ev.get("items"), list) else []
-            out += [(f"{n:>2}. {one_row(it)}", "") for n, it in enumerate(items, 1)]
-        elif k == "finish" and ev.get("notes"):
-            out += [("notes for later items:", Q)] + [("  " + ln, Q) for ln in clean(str(ev["notes"])).split("\n")]
+            checks = ev.get("checks") if isinstance(ev.get("checks"), dict) else {}
+            for n, it in enumerate(items, 1):
+                out.append((f"{n:>2}. {one_row(it)}", ""))
+                chk = checks.get(str(n))
+                if isinstance(chk, str) and chk.strip():
+                    out.append((f"    check: {one_row(chk)}", Q))
+        elif k == "finish":
+            if isinstance(ev.get("check"), str) and ev["check"].strip():
+                out.append((f"check: {one_row(ev['check'])}", Q))
+            if ev.get("notes"):
+                out += [("notes for later items:", Q)] + [("  " + ln, Q) for ln in clean(str(ev["notes"])).split("\n")]
         elif k == "retry" and ev.get("hint"):
             out += [("  " + ln, Q) for ln in clean(str(ev["hint"])).split("\n")]
         elif k == "plan":
@@ -896,7 +904,8 @@ class Model:
         elif t == "proposal":
             card = self.add(Card(ev))
             self.cards[card.id] = card
-            if ev.get("auto") and (ev.get("kind") == "sandbox" or (ev.get("kind") == "finish" and ev.get("test"))):
+            if ev.get("auto") and (ev.get("kind") == "sandbox" or
+                                   (ev.get("kind") == "finish" and (ev.get("test") or ev.get("check")))):
                 card.start(self.can_stop())
             elif ev.get("auto") and ev.get("kind") == "trusted":
                 card.state = "running"

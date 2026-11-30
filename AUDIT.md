@@ -113,6 +113,7 @@ touch the system, and each part uses only the parts before it.
 | No file tool writes under `.git` | `gate.py: Gate.no_git` | `test_work.WorkTest.test_git_is_never_written_and_hidden_files_ask` |
 | Writes ask until the plan is approved | `gate.py: Gate.work_edit` | `test_work.WorkTest.test_writes_ask_until_the_plan_is_approved` |
 | The network stays off during a session | `gate.py: Gate.set_network`<br>`gate.py: Gate.perform_finish` | `test_work.WorkTest.test_the_network_stays_off_during_a_session` |
+| A plan item's check is approved with the plan, runs offline in the sandbox, and needs a new plan approval to change | `gate.py: Gate.build_work_plan`<br>`gate.py: Gate.perform_finish` | `test_work.WorkTest.test_item_check_runs_offline_and_cannot_be_weakened` |
 | Coding mode goes back after the session | `turn.py: Engine.put_back_coding` | `test_work.WorkTest.test_coding_mode_goes_back_to_off_after_a_refusal_and_after_the_session` |
 
 ## 6. Improper output handling: the terminal as an attack surface

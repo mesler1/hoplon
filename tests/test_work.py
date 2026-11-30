@@ -1268,6 +1268,63 @@ class WorkTest(FakePodman):
             g.close()
         self.assertNotIn("EARLIER-TEXT", json.dumps(saved["messages"]))
 
+    def test_item_check_runs_offline_and_cannot_be_weakened(self):
+        # 1) Alongside work.test: check blocks commit when failing, cannot be bypassed by extra finish_item args,
+        # commits when passing, logs work_check fingerprint, and retry_item keeps the approved check.
+        turns = [call("propose_work_plan", goal="g", items=["make b", "make c"],
+                      checks={"1": "grep -q expected b.txt"}),
+                 call("write_file", path="b.txt", content="wrong\n", reason="r"),
+                 call("finish_item", n=1, summary="b", check="true"),   # ignored weakening arg
+                 call("read_file", path="b.txt", reason="burn step"),
+                 call("retry_item", n=1, hint="write expected in b.txt"),
+                 call("write_file", path="b.txt", content="expected\n", reason="r"),
+                 call("finish_item", n=1, summary="b expected"),
+                 call("write_file", path="c.txt", content="ok\n", reason="r"),
+                 call("finish_item", n=2, summary="c"),
+                 reply("done")]
+        self.repo()
+        with FakeAPI(turns) as api:
+            g = self.start(api, {"test": "test -f a.txt", "steps_per_item": 3})
+            g.send({"type": "work", "task": "t"})
+            p = self.approve(g)
+            self.assertEqual(p["checks"], {"1": "grep -q expected b.txt"})
+            ended = self.ended(g)
+            g.close()
+        self.assertEqual(ended["why"], "done")
+        replies = self.tool_replies(api)
+        self.assertTrue(any("not finished: the item's check failed" in r for r in replies))
+        audit = self.audit()
+        plan_ev = next(e for e in audit if e["event"] == "work_plan")
+        self.assertIn("1", plan_ev["checks"])
+        self.assertIn("command_sha256", plan_ev["checks"]["1"])
+        check_evs = [e for e in audit if e["event"] == "work_check"]
+        self.assertEqual([(e["item"], e["exit"]) for e in check_evs], [(1, 1), (1, 0)])
+        self.assertIn("command_sha256", check_evs[0]["command"])
+
+    def test_item_check_without_work_test_needs_new_plan_to_change(self):
+        # Without work.test: approved check still runs offline, and changing it needs a new work_plan approval.
+        turns2 = [call("propose_work_plan", goal="g2", items=[{"title": "make b", "check": "grep -q v2 b.txt"}]),
+                  call("write_file", path="b.txt", content="v1\n", reason="r"),
+                  call("finish_item", n=1, summary="b v1"),
+                  call("propose_work_plan", goal="g3", items=["make b"], checks={"1": "grep -q v1 b.txt"}),
+                  call("finish_item", n=1, summary="b v1"),
+                  reply("done")]
+        self.repo()
+        with FakeAPI(turns2) as api:
+            g = self.start(api)
+            g.send({"type": "work", "task": "t2"})
+            self.approve(g)
+            p2 = g.until("proposal")
+            while p2["kind"] != "work_plan":
+                p2 = g.until("proposal")
+            g.send({"type": "decision", "id": p2["id"], "digest": p2["digest"], "decision": "accept"})
+            ended2 = self.ended(g)
+            g.close()
+        self.assertEqual(ended2["why"], "done")
+        self.assertTrue(any("not finished: the item's check failed" in r for r in self.tool_replies(api)))
+        self.assertEqual([(e["item"], e["exit"]) for e in self.audit() if e["event"] == "work_check"],
+                         [(1, 1), (1, 0)])
+
 
 class TestCopy(unittest.TestCase):
     """The copy and the branch, with git alone: no model, no sandbox."""
@@ -1371,6 +1428,25 @@ class TestCopy(unittest.TestCase):
             b, _ = G.Copy.create(root)
         self.addCleanup(b.remove)
         self.assertNotEqual(a.home, b.home)
+
+    def test_item_stat_and_working_evidence(self):
+        root = self.repo()
+        c, _ = G.Copy.create(root)
+        self.addCleanup(c.remove)
+        with open(os.path.join(c.path, "a.txt"), "w") as f:
+            f.write("updated\n")
+        sha = c.commit("1. update a")
+        self.assertIn("a.txt", c.item_stat(sha))
+        self.assertEqual(c.item_stat("deadbeef" * 5), "")
+        with open(os.path.join(c.path, "a.txt"), "w") as f:
+            f.write("again\n")
+        with open(os.path.join(c.path, "new.txt"), "w") as f:
+            f.write("new\n")
+        status, stat, diff = c.working_evidence()
+        self.assertIn("M a.txt", status)
+        self.assertIn("?? new.txt", status)
+        self.assertIn("a.txt", stat)
+        self.assertIn("+again", diff)
 
 
 class TestWorkParts(unittest.TestCase):
@@ -1531,6 +1607,132 @@ class TestWorkParts(unittest.TestCase):
         with mock.patch("builtins.print"):
             r.do_work("a task")
         r.e.start_work.assert_called_once()
+
+    def test_build_work_plan_validates_checks_and_item_dicts(self):
+        w = G.Work(None, "t", 5, 60, None, None)
+        e = mock.Mock(work=w)
+        p = G.Engine.build_work_plan(e, "p1", "c1", {
+            "goal": "g",
+            "items": [{"title": "one", "check": "pytest -q"}, "two"],
+            "checks": {"2": "grep -q ok a.txt"},
+        }, "r", "propose_work_plan")
+        self.assertEqual(p.fields["items"], ["one", "two"])
+        self.assertEqual(p.fields["checks"], {"1": "pytest -q", "2": "grep -q ok a.txt"})
+
+        for bad in (
+            {"goal": "g", "items": ["one"], "checks": {"0": "true"}},
+            {"goal": "g", "items": ["one"], "checks": {"2": "true"}},
+            {"goal": "g", "items": ["one"], "checks": {"²": "true"}},
+            {"goal": "g", "items": ["one"], "checks": "true"},
+            {"goal": "g", "items": ["one"], "checks": {"1": "echo a\necho b"}},
+            {"goal": "g", "items": ["one"], "checks": {"1": "echo\ta"}},
+            {"goal": "g", "items": ["one"], "checks": {"1": "   "}},
+            {"goal": "g", "items": ["one"], "checks": {"1": "x" * (G.WORK_CHECK_MAX + 1)}},
+            {"goal": "g", "items": [{"title": "one", "check": "true"}], "checks": {"1": "false"}},
+            {"goal": "g", "items": [{"title": "one", "extra": 1}]},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                G.Engine.build_work_plan(e, "p1", "c1", bad, "r", "propose_work_plan")
+
+    def test_json_ui_flags_invisible_chars_in_work_plan_checks(self):
+        import io
+        import queue
+        out = io.StringIO()
+        ui = G.JsonUI(inp=None, out=out)
+        ui.engine = mock.Mock(halt=None)
+        ui.lines = queue.Queue()
+        ui.lines.put(None)
+        p = G.Proposal("p1", "work_plan", "c1", goal="g", items=["one"],
+                       checks={"1": "echo \u200bhi"}, reason="g")
+        ui.decide([p])
+        ev = json.loads(out.getvalue().splitlines()[0])
+        self.assertIn("items", ev.get("flagged", []))
+
+    def test_perform_finish_runs_check_alongside_and_without_work_test(self):
+        for work_test in ("make test", None):
+            with self.subTest(work_test=work_test):
+                w = G.Work(mock.Mock(branch="hoplon/work-1", base="0" * 40, path="/tmp/tree"), "t", 5, 60, work_test, None)
+                w.tree.commit.return_value = "abc1234"
+                w.tree.item_stat.return_value = " a.py | 2 +-\n 1 file changed"
+                w.items = [{"n": 1, "title": "one", "check": "pytest -k one", "status": "todo", "commit": None}]
+                w.current = 1
+                e = mock.Mock(work=w, box=mock.Mock(network=False, let_through=[]))
+                e.secrets.return_value = []
+                p = G.Engine.build_finish(e, "p1", "c1", {"n": 1, "summary": "done", "check": "true"},
+                                          "r", "finish_item")
+                self.assertEqual(p.fields["check"], "pytest -k one")
+
+                # Failing check blocks commit and records last_check
+                e.box.run.side_effect = ([(True, 0, "ok", ""), (True, 2, "fail out", "")]
+                                         if work_test else [(True, 2, "fail out", "")])
+                res = G.Engine.perform_finish(e, p)
+                self.assertIn("not finished: the item's check failed (exit 2)", res)
+                w.tree.commit.assert_not_called()
+                self.assertEqual(w.last_check["kind"], "check")
+                self.assertEqual(w.last_check["exit"], 2)
+                self.assertEqual(w.last_check["output"], "fail out")
+
+                # Network on refuses finish_item
+                e.box.network = True
+                self.assertIn("sandbox's network is on", G.Engine.perform_finish(e, p))
+                e.box.network = False
+
+                # Passing test + check commits and records stat & passed checks
+                e.box.run.side_effect = ([(True, 0, "ok", ""), (True, 0, "ok", "")]
+                                         if work_test else [(True, 0, "ok", "")])
+                res = G.Engine.perform_finish(e, p)
+                self.assertIn("Item 1 committed as abc1234", res)
+                self.assertIsNone(w.last_check)
+                expected_kinds = ([{"kind": "test", "exit": 0}, {"kind": "check", "exit": 0}]
+                                  if work_test else [{"kind": "check", "exit": 0}])
+                self.assertEqual(w.reports[-1]["checks"], expected_kinds)
+                self.assertEqual(w.reports[-1]["stat"], " a.py | 2 +-\n 1 file changed")
+                check_audit = [c for c in e.audit.log.call_args_list if c.args[0] == "work_check"]
+                self.assertEqual(len(check_audit), 2)
+                self.assertIn("command", check_audit[0].kwargs)
+
+    def test_review_item_shows_evidence_before_worker_claims_and_redacts_secrets(self):
+        secret = "sk-verysecret1234567890"
+        tree = mock.Mock()
+        tree.working_evidence.return_value = (" M b.py", " b.py | 2 +-", f"+key = '{secret}'")
+        w = G.Work(tree, "task", 3, 60, "pytest", None)
+        w.items = [{"n": 1, "title": "first", "check": None, "status": "done", "commit": "aaa1111"},
+                   {"n": 2, "title": "second", "check": "grep -q ok b.py", "status": "todo", "commit": None}]
+        w.current = 2
+        w.reports = [{"n": 1, "summary": "claimed item 1", "notes": "use helper", "commit": "aaa1111",
+                      "stat": " a.py | 1 +", "checks": [{"kind": "test", "exit": 0}]}]
+        w.last_check = {"item": 2, "kind": "check", "command": "grep -q ok b.py",
+                        "exit": 1, "ran": True, "output": "missing ok"}
+        e = mock.Mock(work=w)
+        e.secrets.return_value = [secret]
+        e.session = mock.Mock(messages=[{"role": "assistant", "content": "I finished everything cleanly!"}])
+        G.Engine.review_item(e)
+        report = e.swap_context.call_args.args[1]
+        self.assertNotIn(secret, report)
+        self.assertIn("[REDACTED", report)
+        self.assertIn("M b.py", report)
+        self.assertIn("b.py | 2 +-", report)
+        self.assertIn("Approved check for this item:\n  grep -q ok b.py", report)
+        self.assertIn("Last finish_item check result (grep -q ok b.py, exit 1):\nmissing ok", report)
+        self.assertIn("git stat:\n     a.py | 1 +", report)
+        self.assertIn("worker's claims, not proof", report)
+        self.assertLess(report.index("Evidence from the working copy and checks"),
+                        report.index("The worker's own last words"))
+
+    def test_item_brief_shows_git_stat_and_checks_before_worker_claims(self):
+        w = G.Work(None, "build thing", 5, 60, None, None)
+        w.items = [{"n": 1, "title": "first", "check": None, "status": "done", "commit": "aaa1111"},
+                   {"n": 2, "title": "second", "check": "pytest -k second", "status": "todo", "commit": None}]
+        w.current = 2
+        w.reports = [{"n": 1, "summary": "added foo", "notes": "call foo()", "commit": "aaa1111",
+                      "stat": " foo.py | 5 +++++", "checks": [{"kind": "test", "exit": 0}]}]
+        brief = G.item_brief(w)
+        self.assertIn("Approved check for this item", brief)
+        self.assertIn("pytest -k second", brief)
+        self.assertIn("Item 1 (aaa1111) · test passed", brief)
+        self.assertIn("worker's claim: added foo", brief)
+        self.assertIn("worker's notes (unverified claims):\n    call foo()", brief)
+        self.assertLess(brief.index("git stat:"), brief.index("worker's claim: added foo"))
 
 
 class TestWorkProfile(unittest.TestCase):

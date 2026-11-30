@@ -265,7 +265,9 @@ class TtyUI(PlainUI):
                 p.decision, p.approve = pick_steps(p, f["steps"])
                 continue
             elif p.kind == "work_plan":
-                items = "\n".join(f"{n:>2}. {t}" for n, t in enumerate(f["items"], 1))
+                checks = f.get("checks") or {}
+                items = "\n".join(f"{n:>2}. {t}" + (f"\n    check: {checks[str(n)]}" if str(n) in checks else "")
+                                  for n, t in enumerate(f["items"], 1))
                 self.out.write(f"\n\033[1m[{p.id}] work plan\033[0m — {one_line(f['goal'])[0]}\n{margin(items)}\n"
                                "Once approved, the model works through the items on its branch without asking, "
                                "committing each one.\n")
@@ -463,7 +465,8 @@ class JsonUI:
                         ev.setdefault("flagged", []).append(key)
             if p.kind == "plan" and any(exact(st.get("command") or st.get("path") or "")[1] for st in ev["steps"]):
                 ev.setdefault("flagged", []).append("steps")
-            if p.kind == "work_plan" and any(exact(t)[1] for t in ev["items"] + [ev["goal"]]):
+            if p.kind == "work_plan" and any(exact(t)[1] for t in
+                                             ev["items"] + [ev["goal"]] + list((ev.get("checks") or {}).values())):
                 ev.setdefault("flagged", []).append("items")
             ev["digest"] = p.digest = digest(ev)
             self.emit(ev)

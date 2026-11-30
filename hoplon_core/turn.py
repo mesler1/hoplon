@@ -80,15 +80,21 @@ SKILLS_TOOL = _tool("suggest_skills", "Ask the user to switch on skills from the
 
 # Offered only in a work session, in place of propose_plan and propose_command.
 WORK_PLAN_TOOL = _tool("propose_work_plan", "Propose the plan for this work session: the items, in order, each a "
-                       "piece of the task you can finish and commit on its own. The user approves it before you start. "
-                       "A new plan replaces the old one and needs approval again.",
+                       "piece of the task you can finish and commit on its own, and optionally a sandbox check "
+                       "command in checks. The user approves it before you start. A new plan replaces the old one "
+                       "and needs approval again.",
                        {"goal": {"type": "string", "description": "One line: what the session achieves."},
                         "items": {"type": "array", "items": {"type": "string"},
-                                  "description": "One line each: what the item changes, and how you will know it works."}},
+                                  "description": "One line each: what the item changes, and how you will know it works."},
+                        "checks": {"type": "object", "additionalProperties": {"type": "string"},
+                                   "description": "Optional: extra sandbox check commands that must pass before finishing an item, "
+                                                  "keyed by item number ('1', '2', ...), such as a specific test or a grep that "
+                                                  "must still match. Each runs offline in the sandbox on finish_item alongside "
+                                                  "the profile's test command, and needs a new plan approval to change."}},
                        ["goal", "items"])
 FINISH_TOOL = _tool("finish_item", "Finish the current plan item: hoplon runs the test command, if there is one, and "
-                    "commits everything you changed since the last item. If the test fails or nothing changed, the "
-                    "item is not finished and you are told why.",
+                    "any approved check for the item, then commits everything you changed since the last item. If a "
+                    "check fails or nothing changed, the item is not finished and you are told why.",
                     {"n": {"type": "integer", "description": "The current item's number."},
                      "summary": {"type": "string", "description": "One short line, under 60 characters: what you "
                                  "changed. It becomes the commit title."},
@@ -174,11 +180,11 @@ WORK_RULES = """
 
 # This is a work session
 - You are working on your own, on a copy of the user's project (a git branch of its own), until the task is done. Nothing you do reaches the user's own files: at the end they review everything you changed as one diff and decide what to keep.
-- First call propose_work_plan: the items, in order, each small enough to finish, test and commit on its own. Wait for the user's approval. Then work through the items in order, without asking.
+- First call propose_work_plan: the items, in order, each small enough to finish, test and commit on its own. Plan items may also carry an approved check command in checks (run offline in the sandbox on finish_item; only a new approved plan can change it). Wait for the user's approval. Then work through the items in order, without asking.
 - read_file, list_dir and search_files run without asking. write_file and edit_file apply without asking too, except to hidden or secret-looking files, which ask. Look before you change: read the files involved first. Prefer edit_file, with a few unchanged lines of context, to rewriting a file.
 - run_in_sandbox runs a command in /work, a throwaway overlay of the copy: it sees your edits, but its own changes are discarded, so change files only with edit_file and write_file. The sandbox is {net}. Build and test there after each change, read the output, and fix what fails.
 - When the current item is done and tested, call finish_item with its number, a short summary and notes. hoplon {test}, and commits your changes.
-- Each item runs in a fresh context: it sees the task, the plan, and the notes earlier items left, not their conversations. So make the notes count: what you built and where, the names and conventions to follow, how to run things, what you had to find out.
+- Each item runs in a fresh context: it sees the task, the plan, and the notes earlier items left, not their conversations. So make the notes count: what you built and where, the names and conventions to follow, how to run things, what you had to find out. Notes from earlier items are the worker's claims, not proof — verify them against the actual files.
 - Old file contents and command output may be dropped from the conversation to save room; read them again if you need them.
 - Each item has a budget of {steps} model steps. Don't polish: when the item does what it says and its tests pass, finish it. An item that uses up its budget goes back to whoever planned the session, who decides what happens next. Don't stop to ask unless you are truly stuck: then say what you need in a plain reply, and the session waits for the user.
 - If the plan turns out wrong, propose a new one with propose_work_plan; it needs the user's approval again."""
@@ -741,26 +747,43 @@ class Engine(Gate):
         self.ui.work({"state": "context", "role": role, "item": w.current, "why": why})
 
     def review_item(self):
-        """The current item used its steps: give it to the planner, with what it changed and its last words."""
+        """The current item used its steps: give it to the planner, with git/check evidence before the worker's words."""
         w = self.work
         n = w.current
         w.reviewed.add(n)
         w.used = 0
         try:
-            changed = w.tree.git(["status", "--short", "--untracked-files=all"])[1].strip()
+            status, stat, diff = w.tree.working_evidence()
         except HoplonError as e:
-            changed = f"(could not tell: {e})"
+            status, stat, diff = f"(could not tell: {e})", "", ""
+        secrets = self.secrets()
+        status, stat, diff = redact(status, secrets)[0], redact(stat, secrets)[0], clip(redact(diff, secrets)[0], 6000)
         last = next((m.get("content") for m in reversed(self.session.messages)
                      if m.get("role") == "assistant" and (m.get("content") or "").strip()), "")
-        report = (f"Item {n} ({w.items[n - 1]['title']}) used its budget of {w.steps} model steps without being "
-                  f"finished. You planned this session: decide what happens next.\n\n"
-                  f"Files changed since the last finished item:\n{changed or '(none)'}\n\n"
-                  f"The last thing the attempt said:\n{clip(last.strip()) if last.strip() else '(nothing)'}\n\n"
-                  "Choose one. If the item does what it says, call finish_item: the test runs and it is committed. "
-                  "If not, call retry_item with a hint, and a fresh attempt starts (the changes so far stay). If the "
-                  "plan is wrong, propose a new one with propose_work_plan. If you need the user, reply in plain text "
-                  "and the session waits for them.")
-        self.swap_context("review", report, "the item used its steps")
+        ev = ["Evidence from the working copy and checks (read this first; verify against the item and any approved check):",
+              f"Files changed since the last finished item:\n{status or '(none)'}"]
+        if stat:
+            ev.append(f"Diff summary:\n{stat}")
+        if diff:
+            ev.append(f"Diff excerpt:\n{diff}")
+        if w.items[n - 1].get("check"):
+            ev.append(f"Approved check for this item:\n  {w.items[n - 1]['check']}")
+        lc = w.last_check
+        if lc and lc.get("item") == n:
+            outcome = f"exit {lc['exit']}" if lc.get("ran") and lc.get("exit") is not None else "could not run"
+            ev.append(f"Last finish_item {lc['kind']} result ({lc['command']}, {outcome}):\n{lc.get('output') or '(none)'}")
+        if w.reports:
+            ev.append("Finished items so far (git and check evidence first; summaries and notes are worker claims):\n"
+                      + format_reports(w.reports))
+        parts = [f"Item {n} ({w.items[n - 1]['title']}) used its budget of {w.steps} model steps without being "
+                 "finished. You planned this session: decide what happens next.", "\n\n".join(ev),
+                 "The worker's own last words (these are the worker's claims, not proof — verify them against the "
+                 f"evidence above):\n{clip(last.strip()) if last.strip() else '(nothing)'}",
+                 "Choose one. If the item does what it says, call finish_item: the test runs and it is committed. "
+                 "If not, call retry_item with a hint, and a fresh attempt starts (the changes so far stay). If the "
+                 "plan is wrong, propose a new one with propose_work_plan. If you need the user, reply in plain text "
+                 "and the session waits for them."]
+        self.swap_context("review", "\n\n".join(parts), "the item used its steps")
 
     def work_context(self):
         """Keep a work session's context small, before each step: drop old file contents and output once it is
