@@ -386,8 +386,9 @@ class Panels(Feature):
         c = self.core
         if action[0] == "panel_attach":
             _, name, label, text = action
+            body = c.editor_text(text)
             kept = app.edit(f"# From your {name} panel. EVERYTHING below is sent to the model as saved.\n"
-                            f"# Remove anything you don't want it to see.\n{label}:\n```\n{text}\n```\n",
+                            f"# Remove anything you don't want it to see.\n{label}:\n```\n{body}\n```\n",
                             f"{name}: {label}", "sent to the model exactly as saved; nothing is added", "send nothing",
                             top_only=True)
             if kept is None or not kept.strip():

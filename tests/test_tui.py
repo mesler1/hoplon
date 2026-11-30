@@ -215,6 +215,24 @@ class TestText(unittest.TestCase):
         self.assertEqual(C.clean("a\x1b[2Jb\tc‮d​e\n"), "a\\x1b[2Jb    c\\u202ed\\u200be\n")
         self.assertEqual(C.clean("\x9b"), "\\x9b")
 
+    def test_hidden_character_coverage_and_editor_text(self):
+        hidden = "\u3164\u034f\ufe00\U000e0100\u180e"
+        self.assertEqual(C.clean(f"a\t{hidden}\u26a0\ufe0f\n"),
+                         "a    \\u3164\\u034f\\ufe00\\U000e0100\\u180e\u26a0\ufe0f\n")
+        self.assertEqual(C.editor_text(f"a\t{hidden}\u26a0\ufe0f\n"),
+                         "a\t\\u3164\\u034f\\ufe00\\U000e0100\\u180e\u26a0\ufe0f\n")
+        self.assertEqual(C.command_text(f"a\t{hidden}\u26a0\ufe0f\n"),
+                         "a⇥\\u3164\\u034f\\ufe00\\U000e0100\\u180e\u26a0\ufe0f\n")
+        self.assertEqual(C.unsafe_chars(f"a\t\n{hidden}\u26a0\ufe0f"), list(hidden))
+        self.assertEqual(C.unsafe_chars("a\r\x1bb"), ["\r", "\x1b"])
+
+    def test_note_lines_escapes_hidden_characters(self):
+        shown = text_of(C.Note("bad\r\x1b[31m\u202e"), 80)
+        self.assertIn("\\x0d\\x1b[31m\\u202e", shown)
+        self.assertNotIn("\r", shown)
+        self.assertNotIn("\x1b", shown)
+        self.assertNotIn("\u202e", shown)
+
     def test_wrap_counts_wide_characters_and_breaks_long_words(self):
         self.assertEqual(C.wrap("你好你好", 4), ["你好", "你好"])
         self.assertEqual(C.wrap("abcdefghij", 4), ["abcd", "efgh", "ij"])
@@ -245,6 +263,43 @@ class TestApprovalDisplay(unittest.TestCase):
         card = C.Card({"kind": "edit", "diff": "--- a/x\n+++ b/x\n@@ -1 +1 @@\n---remove\n+++add"})
         self.assertIn("---remove\n+++add", card.full_text())
         self.assertNotIn("--- a/x", card.full_text())
+
+    def test_non_ascii_warnings_on_cards_and_bottom_prompt(self):
+        warn = "non-ASCII characters: U+0430 CYRILLIC SMALL LETTER A"
+        for ev in ({"kind": "command", "command": "ls \u0430"},
+                   {"kind": "command", "command": "ls x", "non_ascii": ["U+0430 CYRILLIC SMALL LETTER A"]},
+                   {"kind": "sandbox", "command": "cat \u0430"},
+                   {"kind": "trusted", "set": "s", "command": "c", "argv": "run \u0430"},
+                   {"kind": "plan", "steps": [{"n": 1, "kind": "command", "command": "echo \u0430", "why": "w"},
+                                              {"n": 2, "kind": "command", "command": "ls \u0430", "why": "w"}]}):
+            self.assertIn(warn, C.Card(ev).full_text())
+            self.assertEqual(C.Card(ev).full_text().count("U+0430 CYRILLIC SMALL LETTER A"), 1)
+        for ev in ({"kind": "command", "command": "ls -la"},
+                   {"kind": "sandbox", "command": "pytest"},
+                   {"kind": "trusted", "set": "s", "command": "c", "argv": "squeue"},
+                   {"kind": "plan", "steps": [{"n": 1, "kind": "command", "command": "make test", "why": "w"}]}):
+            self.assertNotIn("non-ASCII characters:", C.Card(ev).full_text())
+
+        app = C.App.__new__(C.App)
+        app.m, app.shell, app.prompt, app.plan_review = C.Model(), None, None, None
+        app.scr = types.SimpleNamespace(getmaxyx=lambda: (24, 120))
+        app.m.ask = {"kind": "run", "card": C.Card({"id": "p1", "kind": "command", "command": "ls \u0430"}),
+                     "command": "ls \u0430", "edited": False}
+        lines, _, _ = app.bottom(120)
+        self.assertTrue(any(warn in "".join(t for t, _ in ln) for ln in lines))
+        app.m.ask["command"] = "ls -la"
+        lines, _, _ = app.bottom(120)
+        self.assertFalse(any("non-ASCII characters:" in "".join(t for t, _ in ln) for ln in lines))
+        app.m.ask = None
+        for ev in ({"id": "p2", "kind": "sandbox", "command": "cat \u0430"},
+                   {"id": "p3", "kind": "trusted", "set": "s", "command": "c", "argv": "run \u0430"},
+                   {"id": "p4", "kind": "plan", "steps": [{"n": 1, "kind": "command", "command": "ls \u0430"}]}):
+            app.m.pending = [C.Card(ev)]
+            lines, _, _ = app.bottom(120)
+            self.assertTrue(any(warn in "".join(t for t, _ in ln) for ln in lines), ev["kind"])
+        app.m.pending = [C.Card({"id": "p5", "kind": "sandbox", "command": "pytest"})]
+        lines, _, _ = app.bottom(120)
+        self.assertFalse(any("non-ASCII characters:" in "".join(t for t, _ in ln) for ln in lines))
 
 
 class TestShellDispatch(unittest.TestCase):
@@ -726,6 +781,11 @@ class TestModel(unittest.TestCase):
         self.assertEqual(C.strip_comments("# a\nkeep\n#b\n"), "keep")
         self.assertEqual(C.strip_comments("# header\n# more\nline\n## A heading\n# kept\n", top_only=True),
                          "line\n## A heading\n# kept")
+
+    def test_review_buffer_escapes_hidden_characters(self):
+        buf = C.review_buffer("echo\t\u202e1", 0, "here", "out\t\x1b[31m\u200b\U000e0100\nnext")
+        self.assertIn("```\necho\t\\u202e1\n```", buf)
+        self.assertIn("Output:\n```\nout\t\\x1b[31m\\u200b\\U000e0100\nnext\n```", buf)
 
     def test_session_destination_confirmation_is_forwarded(self):
         args = C.parse_args(["-S", "saved", "--allow-session-endpoint-change"])
@@ -1586,6 +1646,16 @@ class TestCommandsFeature(unittest.TestCase):
         f.request(m, "commands:slurm", {"type": "attach", "text": "x" * 70000})
         self.assertEqual(len(m.actions), 1)
 
+    def test_set_and_panel_attach_escape_hidden_characters(self):
+        app = mock.Mock()
+        app.m = self.model()
+        app.edit.return_value = None
+        payload = "a\t\u202e\u200b\x1b[31m\U000e0100\nb"
+        app.m.feature("commands").action(app, ("set_attach", "slurm", "job 7", payload))
+        self.assertIn("a\t\\u202e\\u200b\\x1b[31m\\U000e0100\nb", app.edit.call_args[0][0])
+        app.m.feature("panels").action(app, ("panel_attach", "notes", "note 1", payload))
+        self.assertIn("a\t\\u202e\\u200b\\x1b[31m\\U000e0100\nb", app.edit.call_args[0][0])
+
     def test_help_and_panel_list_the_tools(self):
         m = self.model()
         m.submit("/help")
@@ -1650,11 +1720,29 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(C.parse_plan_edit(text, steps), ({1, 2, 3, 4}, {}, None))
         keep, edits, bad = C.parse_plan_edit("1 read a.txt\n3 run make test -j2\n", steps)
         self.assertEqual((keep, edits, bad), ({1, 3}, {3: "make test -j2"}, None))
-        for wrong in ("2 edit b.txt", "9 read a.txt", "1 run cat a.txt", "3 edit a.txt", "junk"):
+        for wrong in ("2 edit b.txt", "9 read a.txt", "1 run cat a.txt", "3 edit a.txt", "junk",
+                      "1 read a.txt\n1 read a.txt", "3 run make test\n3 run echo hi"):
             self.assertIsNotNone(C.parse_plan_edit(wrong, steps)[2], wrong)
+        self.assertEqual(C.parse_plan_edit("1 read a.txt\n1 read a.txt", steps)[2], "step 1 appears more than once")
+        self.assertEqual(C.parse_plan_edit("3 run make test\n3 run echo hi", steps)[2],
+                         "step 3 appears more than once")
         multi = {5: {"n": 5, "kind": "command", "command": "a\nb", "why": ""}}
         self.assertEqual(C.parse_plan_edit(C.plan_line(multi[5]), multi), ({5}, {}, None))
         self.assertIsNotNone(C.parse_plan_edit("5 run a; b", multi)[2])
+
+    def test_edit_plan_flattens_why_and_goal_newlines(self):
+        app = C.App.__new__(C.App)
+        app.m = C.Model()
+        app.m.pending = [C.Card({
+            "id": "p1", "kind": "plan", "goal": "goal\n1 run evil",
+            "steps": [{"n": 1, "kind": "read", "path": "a.txt", "why": "check\n3 run rm -rf /"}],
+        })]
+        seen = {}
+        app.edit = lambda text, title, *a: seen.update(text=text, title=title) or None
+        app.edit_plan()
+        self.assertEqual(seen["title"], "Plan p1: goal⏎1 run evil")
+        self.assertIn("# 1. check⏎3 run rm -rf /\n1 read a.txt", seen["text"])
+        self.assertNotIn("\n3 run rm -rf /", seen["text"])
 
 
 class TestRawView(unittest.TestCase):
@@ -2083,6 +2171,37 @@ class TestShareClient(unittest.TestCase):
         self.assertEqual(r.returncode, 127)
         self.assertEqual(msgs, [])
 
+    def test_tail_strips_dcs_pm_apc_osc_csi(self):
+        share = load("share", os.path.join(REPO, "tui", "share.py"))
+        t = share.Tail()
+        t.add(b"\x1b[31ma\x1b[0m\x1b]0;title\x07b\x1bP1;2|dcs\x1b\\c\x1b^pm\x1b\\d\x1b_apc\x1b\\e\x1bPbel\x07f")
+        self.assertEqual(t.text(), "abcdef")
+
+    def test_review_escapes_text_and_uses_editor_argv(self):
+        share = load("share", os.path.join(REPO, "tui", "share.py"))
+        written = {}
+
+        def fake_run(argv, stdin=None, stdout=None, stderr=None):
+            written["argv"] = argv
+            with open(argv[-1], encoding="utf-8") as f:
+                written["file"] = f.read()
+
+        real_open = open
+
+        def fake_open(path, mode="r", *a, **kw):
+            if path == "/dev/tty":
+                return io.BytesIO()
+            return real_open(path, mode, *a, **kw)
+
+        with mock.patch.dict(os.environ, {"VISUAL": "vim -u NONE"}), \
+                mock.patch.object(share.subprocess, "run", side_effect=fake_run), \
+                mock.patch("builtins.open", side_effect=fake_open):
+            kept = share.review("ok\t\u202e\u200b\x1b[31m\U000e0100\n")
+        self.assertEqual(written["file"], "ok\t\\u202e\\u200b\\x1b[31m\\U000e0100\n")
+        self.assertEqual(kept, written["file"])
+        self.assertEqual(written["argv"][:4], ["vim", "-u", "NONE", "-n"])
+        self.assertIn("set nobackup nowritebackup noundofile", written["argv"])
+
 
 class TestAlerts(unittest.TestCase):
     def setUp(self):
@@ -2370,6 +2489,15 @@ class TestFilesFeature(unittest.TestCase):
         app.edit.return_value = " \n"
         feature.attach(app, {"path": "b", "text": "x"})
         self.assertEqual(len(app.m.next_attachments), 1)                         # an empty save sends nothing
+
+    def test_attach_escapes_hidden_chars_and_flattens_path(self):
+        app, feature = mock.Mock(), self.model().feature("files")
+        app.m = C.Model()
+        app.edit.return_value = "File x:\n```\nkept\n```"
+        feature.attach(app, {"path": "a\nb\x1b[31m", "text": "col1\tcol2\n\u202e\u200b\x1b[31m\U000e0100"})
+        buffer = app.edit.call_args[0][0]
+        self.assertIn("File a⏎b\\x1b[31m:\n```\ncol1\tcol2\n\\u202e\\u200b\\x1b[31m\\U000e0100\n```", buffer)
+        self.assertEqual(app.m.next_attachments[0]["label"], "file a⏎b\\x1b[31m")
 
     def test_insert_goes_to_the_prompt_pane_and_bad_paths_are_ignored(self):
         m = self.model()

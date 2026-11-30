@@ -508,7 +508,7 @@ def remote_session(sess, bad):
     if sess is None:
         return None
     if not isinstance(sess, dict) or set(sess) - {"name", "data"} or not isinstance(sess.get("name"), str) \
-            or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", sess["name"]):
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", sess["name"]):
         raise bad("'session' must be {name, data}, with a session name")
     data = sess.get("data")
     if data is None:
@@ -629,8 +629,8 @@ def bless(cfg, path, ask, view=None):
         return bless_hook(cfg, ask)
     if os.path.isdir(path):
         files = snapshot_skill(path)
-        cset = CommandSet(os.path.basename(path), path) if "commands.json" in files else None
-        panel = Panel(os.path.basename(path), path) if "panel.json" in files and not cset else None
+        cset = CommandSet(os.path.basename(path), path, files=files) if "commands.json" in files else None
+        panel = Panel(os.path.basename(path), path, files=files) if "panel.json" in files and not cset else None
         if cset and cset.error:
             raise HoplonError(f"{path}: {cset.error}")
         if panel and panel.error:

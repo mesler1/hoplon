@@ -136,11 +136,12 @@ class Files(Feature):
 
     def attach(self, app, ev):
         """The file in your editor first, like shell context: what you save goes with your next message."""
-        path = str(ev.get("path"))
+        path = self.core.one_row(str(ev.get("path")))
         warn = ("# hoplon thinks this file holds secrets (masked: " + self.masked(ev) + "). Check it before saving.\n"
                 if ev.get("secret") else "")
+        body = self.core.editor_text(ev.get("text", ""))
         text = (warn + "# EVERYTHING below is sent to the model as saved. Remove anything you don't want it to see.\n"
-                f"File {path}:\n```\n{ev.get('text', '')}\n```\n")
+                f"File {path}:\n```\n{body}\n```\n")
         kept = app.edit(text, f"file {path}", "sent to the model exactly as saved; nothing is added", "send nothing",
                         top_only=True)
         if kept is None or not kept.strip():

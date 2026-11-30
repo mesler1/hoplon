@@ -18,10 +18,17 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ipc  # noqa: E402
+from conversation import editor_argv, editor_text  # noqa: E402
 
 KEEP = 4 << 20              # bytes kept from each end of very long output; the conversation trims it further
 SEND = 512 * 1024           # characters sent at most (a socket line is capped at 1 MiB)
-ESCAPES = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|\r(?!\n)")
+ESCAPES = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b[P^_][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b[@-Z\\-_]"
+    r"|\r(?!\n)"
+)
 
 
 class Tail:
@@ -59,13 +66,12 @@ def copy(src, keep):
 
 def review(text):
     """The text in your editor, at the terminal (stdin may be the pipe); None if you emptied it."""
-    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
     fd, path = tempfile.mkstemp(prefix="hoplon-share-", suffix=".txt")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
+            f.write(editor_text(text))
         with open("/dev/tty", "rb") as tin, open("/dev/tty", "wb") as tout:
-            subprocess.run(["sh", "-c", f'{editor} "$1"', "editor", path], stdin=tin, stdout=tout, stderr=tout)
+            subprocess.run(editor_argv(path), stdin=tin, stdout=tout, stderr=tout)
         with open(path, encoding="utf-8", errors="replace") as f:
             kept = f.read()
         return kept if kept.strip() else None

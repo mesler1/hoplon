@@ -360,6 +360,12 @@ class TrustedCommand:
 
     def resolve(self):
         self.binary, self.identity = trusted_binary(self.argv[0], self.search)
+        real_base, orig_base = os.path.basename(self.binary), os.path.basename(self.argv[0])
+        if real_base in ESCALATE_NO:
+            raise HoplonError(f"{self.argv[0]} resolves to {self.binary}, which is not allowed in command sets")
+        if real_base in ESCALATE and real_base != orig_base:
+            raise HoplonError(f"{self.argv[0]} resolves to {self.binary}: name {real_base} directly so hoplon can "
+                              "check its arguments")
         if self.target:                 # what sudo runs: your sudoers rule allows it, and hoplon checks it too
             real, self.target_identity = trusted_binary(self.target, [])
             if real != self.target:
@@ -649,10 +655,10 @@ class Panel:
     program as you, outside the sandbox, in a tmux pane of its own; it draws itself (tui/panelkit.py helps) and talks
     to hoplon-tui over its private socket. The directory is blessed as a whole, so any change to it asks again."""
 
-    def __init__(self, name, path):
+    def __init__(self, name, path, files=None):
         self.name, self.path, self.description, self.program, self.hash, self.error = name, path, "", None, None, None
         try:
-            files = snapshot_skill(path)
+            files = snapshot_skill(path) if files is None else files
             self.hash = hash_snapshot(files)
             if not PANEL_NAME.fullmatch(name) or name == "install":
                 raise HoplonError("a panel's name (its directory's) must be a lowercase letter, then up to 30 "

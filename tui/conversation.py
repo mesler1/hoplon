@@ -73,8 +73,23 @@ TO_HOPLON = ("/coding", "/skills", "/skill", "/compact", "/network", "/clear")
 # --------------------------------------------------------------------------
 # Text: what is safe to draw, and how wide it is
 
-_INVISIBLE = ({0x00AD, 0xFEFF} | set(range(0x200B, 0x2010)) | set(range(0x202A, 0x202F))
-              | set(range(0x2060, 0x2065)) | set(range(0x2066, 0x206A)))
+_BIDI = set(range(0x202A, 0x202F)) | set(range(0x2066, 0x206A)) | {0x200E, 0x200F, 0x061C}
+_INVISIBLE = {0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x00AD}
+_HIDDEN_CATS = {"Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp"}
+_HIDDEN_EXTRA = (_BIDI | _INVISIBLE | set(range(0xE0000, 0xE0080)) | set(range(0xFE00, 0xFE0F)) |
+                 set(range(0xE0100, 0xE01F0)) | {0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x180E})
+
+
+def _hidden(ch):
+    """True if this character is control, bidi, or invisible (other than \\n and \\t)."""
+    o = ord(ch)
+    return (unicodedata.category(ch) in _HIDDEN_CATS or o in _HIDDEN_EXTRA or 0xFDD0 <= o <= 0xFDEF
+            or o & 0xFFFE == 0xFFFE) and ch not in "\n\t"
+
+
+def _escape(ch):
+    o = ord(ch)
+    return f"\\x{o:02x}" if o < 0x100 else f"\\u{o:04x}" if o < 0x10000 else f"\\U{o:08x}"
 
 
 def clean(text):
@@ -82,30 +97,60 @@ def clean(text):
     invisible characters become visible escapes, so nothing can move the cursor or hide."""
     out = []
     for ch in str(text):
-        o = ord(ch)
-        if ch == "\n":
-            out.append(ch)
-        elif ch == "\t":
+        if ch == "\t":
             out.append("    ")
-        elif o < 0x20 or 0x7F <= o < 0xA0:
-            out.append(f"\\x{o:02x}")
-        elif o in _INVISIBLE or unicodedata.category(ch) in ("Cf", "Cs", "Co", "Cn", "Zl", "Zp"):
-            out.append(f"\\u{o:04x}")
+        elif _hidden(ch):
+            out.append(_escape(ch))
         else:
             out.append(ch)
     return "".join(out)
 
+
+def editor_text(text):
+    """Text for an $EDITOR buffer: preserves \\n and \\t while escaping control, bidi and invisible characters."""
+    return "".join(_escape(ch) if _hidden(ch) else ch for ch in str(text))
 
 
 def one_row(text):
     """clean(text) for a place that is one row on screen: a line break shows as ⏎ instead of starting a new row."""
     return clean(text).replace("\n", "⏎")
 
+
 def command_text(command):
     """A command as it is shown for review: exactly as it runs, backslashes and all, with tabs as ⇥. Characters
     that would show as escapes are never sent to the shell (see unsafe_chars), so an escape on screen can't stand
     for something else."""
     return clean(command.replace("\t", "⇥"))
+
+
+def non_ascii_chars(text, limit=6):
+    """Distinct non-ASCII non-hidden characters in text as 'U+XXXX NAME', up to limit."""
+    out, seen = [], set()
+    for ch in str(text):
+        if ord(ch) > 127 and not _hidden(ch) and ch not in seen:
+            seen.add(ch)
+            out.append(f"U+{ord(ch):04X} {unicodedata.name(ch, 'UNKNOWN')}")
+            if len(out) >= limit:
+                break
+    return out
+
+
+def card_non_ascii(ev):
+    """Non-ASCII look-alike character warnings for command, sandbox, trusted, and plan proposals."""
+    k = ev.get("kind")
+    if k == "command":
+        if isinstance(ev.get("non_ascii"), list) and ev["non_ascii"]:
+            return [clean(str(x)) for x in ev["non_ascii"][:6]]
+        return non_ascii_chars(ev.get("command", ""))
+    if k == "sandbox":
+        return non_ascii_chars(ev.get("command", ""))
+    if k == "trusted":
+        return non_ascii_chars(ev.get("argv", ""))
+    if k == "plan":
+        cmds = [str(st.get("command", "")) for st in (ev.get("steps") or [])
+                if isinstance(st, dict) and st.get("kind") == "command"]
+        return non_ascii_chars("".join(cmds))
+    return []
 
 
 # Programs that start a container, and the subcommands that do it (podman ps doesn't).
@@ -188,8 +233,7 @@ def run_mark(command, shell_where=None):
 def unsafe_chars(command):
     """Control, bidi and invisible characters: clean() shows them as escapes, so the command shown would not be
     the command typed. Such a command is never sent to the shell pane."""
-    return [ch for ch in command if ch not in "\n\t" and (ord(ch) < 0x20 or 0x7F <= ord(ch) < 0xA0 or ord(ch) in _INVISIBLE
-            or unicodedata.category(ch) in ("Cf", "Cs", "Co", "Cn", "Zl", "Zp"))]
+    return [ch for ch in command if _hidden(ch)]
 
 
 def cells(ch):
@@ -387,7 +431,7 @@ class Note(Block):
         self.text, self.role, self.prefix = text, role, prefix
 
     def lines(self, w):
-        return para(self.text, self.role, w, self.prefix, " " * width(self.prefix))
+        return para(clean(self.text), self.role, w, self.prefix, " " * width(self.prefix))
 
 
 class UserMsg(Block):
@@ -512,13 +556,16 @@ def plan_line(st):
 
 def parse_plan_edit(text, steps):
     """What the user kept of a plan in their editor: (step numbers kept, {number: changed command}, problem)."""
-    keep, edits = set(), {}
+    keep, edits, seen = set(), {}, set()
     for ln in text.split("\n"):
         if not ln.strip():
             continue
         m = re.fullmatch(r"([0-9]{1,3}) (read|edit|write|run) (.+)", ln)
         st = steps.get(int(m.group(1))) if m else None
+        if st and st["n"] in seen:
+            return set(), {}, f"step {st['n']} appears more than once"
         if st and ln == plan_line(st):
+            seen.add(st["n"])
             keep.add(st["n"])
             continue
         if not st or (m.group(2) == "run") != (st.get("kind") == "command") or \
@@ -530,6 +577,7 @@ def parse_plan_edit(text, steps):
             edits[st["n"]] = m.group(3)
         elif m.group(3) != st.get("path"):
             return set(), {}, f"step {st['n']}'s path was changed; leave the step out instead"
+        seen.add(st["n"])
         keep.add(st["n"])
     return keep, edits, None
 
@@ -676,6 +724,8 @@ class Card(Block):
             for st in ev.get("steps") or []:
                 out.append((f"{st.get('n', '?'):>2}. {step_text(st)}", ""))
                 out.append((f"    {clean(st.get('why', ''))}", Q))
+        if k in ("command", "sandbox", "trusted", "plan") and (found := card_non_ascii(ev)):
+            out.append((f"non-ASCII characters: {', '.join(found)}", W))
         return out
 
     def full_text(self):
@@ -1621,7 +1671,8 @@ def review_buffer(command, rc, where, output):
     """What /run and /share open for review: the same layout as hoplon's own :run."""
     return ("# EVERYTHING below is sent to the model as saved, the command included.\n"
             "# Remove anything you don't want it to see, such as a secret in the command.\n"
-            f"I ran this command {where} (exit {rc}):\n```\n{command}\n```\nOutput:\n```\n{output}\n```\n")
+            f"I ran this command {where} (exit {rc}):\n```\n{editor_text(command)}\n```\n"
+            f"Output:\n```\n{editor_text(output)}\n```\n")
 
 
 class Core:
@@ -2055,6 +2106,8 @@ class App:
                 shown = command_text(ask["command"]).split("\n")
                 lines += [[("    $ " if i == 0 else "      ", Q), (fit(ln, w - 6), "")]
                           for i, ln in enumerate(shown[:CMD_LINES])]
+                if found := non_ascii_chars(ask.get("command", "")):
+                    lines.append([(f"  non-ASCII characters: {', '.join(found)}", W)])
                 if ask.get("context") or self.fits(ask["command"]):
                     lines.append([("  y", A), (f" {verb.lower()}   ", ""), ("v", A), (" view in full   ", ""),
                                   ("e", A), (" edit   ", ""), ("n", A), (" cancel", "")])
@@ -2096,6 +2149,8 @@ class App:
                 lines[1][0:2] = [("  It doesn't all fit: ", W), ("y", A), (" views it in full first   ", "")]
             if cmds and "OUTSIDE" in self.where():
                 lines.append([(f"  Commands run {self.where()}, in your shell, as you.", R)])
+            if found := card_non_ascii(c.ev):
+                lines.append([(f"  non-ASCII characters: {', '.join(found)}", W)])
             return lines, None, "y approve · a review automatic runs · e edit · n or Esc no · v view"
         if self.m.pending:
             c = self.m.pending[0]
@@ -2109,6 +2164,8 @@ class App:
             if c.ev.get("kind") == "work_plan":
                 lines.append([("  Once approved, each item is coded, tested and committed on the session's branch "
                                "without asking.", Q)])
+            if c.ev.get("kind") in ("sandbox", "trusted") and (found := card_non_ascii(c.ev)):
+                lines.append([(f"  non-ASCII characters: {', '.join(found)}", W)])
             if c.cut and not c.seen:
                 lines.append([("  It doesn't all fit here: ", W), ("y", A), (" or ", ""), ("v", A),
                               (" views it in full first   ", ""), ("n", A), (" no", "")])
@@ -2865,8 +2922,8 @@ class App:
         instead. Paths can't be changed here (the model chose them; leave the step out instead)."""
         card = self.m.pending[0]
         steps = {st.get("n"): st for st in card.ev.get("steps") or []}
-        text = "\n".join(f"# {st.get('n')}. {clean(st.get('why', ''))}\n{plan_line(st)}" for st in steps.values())
-        edited = self.edit(text, f"Plan {card.id}: {clean(card.ev.get('goal', ''))}",
+        text = "\n".join(f"# {st.get('n')}. {one_row(st.get('why', ''))}\n{plan_line(st)}" for st in steps.values())
+        edited = self.edit(text, f"Plan {card.id}: {one_row(card.ev.get('goal', ''))}",
                            "the steps you approve. Delete a line to leave that step out; change a command after "
                            "'run' to approve your version instead. Paths can't be changed", "decline the plan")
         if edited is None:

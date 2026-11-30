@@ -93,6 +93,26 @@ class TestFound(Core):
             gate.unregister("panel_todo_list")
 
 
+class TestPanelSnapshot(Tmp):
+    def test_panel_uses_given_snapshot_and_bless_reads_once(self):
+        d = self.path("todo")
+        os.makedirs(d)
+        with open(os.path.join(d, "panel.json"), "w") as f:
+            json.dump({"description": "a test", "program": "p.py"}, f)
+        with open(os.path.join(d, "p.py"), "w") as f:
+            f.write("print('hi')\n")
+        files = G.snapshot_skill(d)
+        with unittest.mock.patch.object(G, "snapshot_skill", side_effect=AssertionError("re-read")):
+            p = G.Panel("todo", d, files=files)
+        self.assertIsNone(p.error)
+        self.assertEqual(p.program, "p.py")
+        cfg = unittest.mock.Mock(home=self.path("h"))
+        with unittest.mock.patch.object(G, "snapshot_skill", wraps=G.snapshot_skill) as snap, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(G.bless(cfg, d, lambda q: True))
+        self.assertEqual(snap.call_count, 1)
+
+
 class TestFeature(unittest.TestCase):
     ROWS = [{"name": "todo", "description": "a list", "dir": "/opt/p/todo", "program": "todo.py", "status": "blessed",
              "blessed": True, "error": None},

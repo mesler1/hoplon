@@ -168,8 +168,9 @@ class CommandSets(Feature):
     def action(self, app, action):
         if action[0] == "set_attach":
             _, name, label, text = action
+            body = self.core.editor_text(text)
             kept = app.edit(f"# From the {name} command set's pane. EVERYTHING below is sent to the model as saved.\n"
-                            f"# Remove anything you don't want it to see.\n{label}:\n```\n{text}\n```\n",
+                            f"# Remove anything you don't want it to see.\n{label}:\n```\n{body}\n```\n",
                             f"{name}: {label}", "sent to the model exactly as saved; nothing is added", "send nothing",
                             top_only=True)
             if kept is None or not kept.strip():
