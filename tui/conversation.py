@@ -1238,7 +1238,7 @@ class Model:
         elif cmd == "/help":
             for c, d in self.commands().items():
                 self.note(f"{c:9} {d}")
-            self.note("Enter sends · Alt+Enter or \\ then Enter adds a line · ↑↓ earlier messages · "
+            self.note("Enter sends · Alt+Enter or \\ then Enter adds a line · ↑↓ move by row, then through earlier messages · "
                       "PgUp/PgDn scroll · // starts a message with /")
             self.note("In the shell pane, hoplon-ssh [ssh options] HOST connects so commands on that host can be "
                       "followed and /run can send them there (plain ssh can't be)")
@@ -1533,6 +1533,7 @@ class Editor:
     def __init__(self):
         self.text, self.pos = "", 0
         self.history, self.hist_i, self.draft = [], None, ""
+        self.w = None             # the width it was last drawn at, for ↑↓ by row; None before the first draw
 
     def insert(self, s):
         self.text = self.text[:self.pos] + s + self.text[self.pos:]
@@ -1577,11 +1578,10 @@ class Editor:
         self.text, self.pos = self.text[:start] + self.text[self.pos:], start
 
     def up(self):
-        """Up a line, or to the previous message when already on the first line."""
-        start, _ = self.line_bounds()
-        if start:
-            prev = self.text.rfind("\n", 0, start - 1) + 1
-            self.pos = min(prev + (self.pos - start), start - 1)
+        """Up a row as drawn (a wrapped line has several), or to the previous message when already on the first."""
+        rows, i = self.rows()
+        if i:
+            self.pos = self.at_col(rows[i - 1], self.col(rows[i]))
         elif self.history and self.hist_i != 0:
             if self.hist_i is None:
                 self.draft, self.hist_i = self.text, len(self.history)
@@ -1590,11 +1590,9 @@ class Editor:
             self.pos = len(self.text)
 
     def down(self):
-        start, end = self.line_bounds()
-        if end < len(self.text):
-            nxt_end = self.text.find("\n", end + 1)
-            nxt_end = len(self.text) if nxt_end < 0 else nxt_end
-            self.pos = min(end + 1 + (self.pos - start), nxt_end)
+        rows, i = self.rows()
+        if i < len(rows) - 1:
+            self.pos = self.at_col(rows[i + 1], self.col(rows[i]))
         elif self.hist_i is not None:
             self.hist_i += 1
             if self.hist_i >= len(self.history):
@@ -1602,6 +1600,52 @@ class Editor:
             else:
                 self.text = self.history[self.hist_i]
             self.pos = len(self.text)
+
+    def rows(self):
+        """The drawn rows, and which one has the cursor. Before the first draw the width is unknown, and then a
+        line is one row."""
+        rows = self.layout(self.w or 1 << 30)
+        for i, (s, e, last, _) in enumerate(rows):
+            if s <= self.pos < e or (self.pos == e and last):
+                return rows, i
+        return rows, len(rows) - 1
+
+    def col(self, row):
+        """The cursor's column within a row, in cells."""
+        return width(clean(self.text[row[0]:self.pos]))
+
+    def at_col(self, row, col):
+        """The position in row whose column is the one nearest col without passing it."""
+        s, e, last, _ = row
+        pos = s
+        for i in range(s + 1, e + (1 if last else 0)):
+            if width(clean(self.text[s:i])) > col:
+                break
+            pos = i
+        return pos
+
+    def layout(self, w):
+        """How the text is drawn in w cells: for each row (start, end, last row of its line, shown text), where
+        start..end index the text and the cursor may be at end only on the last row of a line. view() and the
+        arrow keys both use this, so they cannot disagree about where a row breaks."""
+        out, offset = [], 0
+        for line in self.text.split("\n"):
+            chunks, rest, lo = [], clean(line), 0
+            if not rest:
+                chunks = [(0, "")]
+            while rest:
+                part = cut(rest, max(w - 3, 1))
+                chunks.append((lo, part))
+                lo += len(part)
+                rest = rest[len(part):]
+            cum = [len(clean(line[:i])) for i in range(len(line) + 1)]   # shown offset of each character
+            for j, (a, part) in enumerate(chunks):
+                last = j == len(chunks) - 1
+                s = next(i for i, c in enumerate(cum) if c >= a)
+                e = len(line) if last else next(i for i, c in enumerate(cum) if c >= a + len(part))
+                out.append((offset + s, offset + e, last, part))
+            offset += len(line) + 1
+        return out
 
     def take(self):
         text = self.text
@@ -1611,26 +1655,12 @@ class Editor:
         return text
 
     def view(self, w):
-        """Wrapped input lines and the cursor's (row, column), with the › prompt."""
-        rows, cur, offset = [], (0, 2), 0
-        for i, line in enumerate(self.text.split("\n")):
-            prefix = "› " if i == 0 else "  "
-            shown = clean(line)
-            chunks = [""] if not shown else []
-            rest = shown
-            while rest:
-                part = cut(rest, max(w - 3, 1))
-                chunks.append(part)
-                rest = rest[len(part):]
-            if offset <= self.pos <= offset + len(line):
-                col = width(clean(line[:self.pos - offset]))
-                row_in = min(col // max(w - 3, 1), len(chunks) - 1)
-                col -= sum(width(c) for c in chunks[:row_in])
-                cur = (len(rows) + row_in, 2 + col)
-            for j, c in enumerate(chunks):
-                rows.append((prefix if j == 0 else "  ") + c)
-            offset += len(line) + 1
-        return rows, cur
+        """Wrapped input lines and the cursor's (row, column), with the › prompt. Remembers w for the arrow keys."""
+        self.w = w
+        rows = self.layout(w)
+        i = self.rows()[1]
+        shown = [("› " if k == 0 else "  ") + part for k, (_, _, _, part) in enumerate(rows)]
+        return shown, (i, 2 + self.col(rows[i]))
 
 
 # --------------------------------------------------------------------------
