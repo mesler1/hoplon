@@ -141,6 +141,8 @@ class TestFeature(unittest.TestCase):
     def test_the_model_reaches_nothing_while_it_is_locked(self):
         m, f = self.opened()
         self.assertEqual(m.outbox, [])
+        self.assertEqual(m.panes, [("panel:todo", {"type": "lock", "unlocked": False})])
+        m.panes.clear()
         f.poll(types_app(m))
         self.assertFalse([x for x in m.outbox if x["type"] == "register_tools"])
         m.handle({"type": "proposal", "id": "p1", "kind": "external", "tool": "panel_todo_list", "args": {},
@@ -383,6 +385,169 @@ class TestBlessCommand(unittest.TestCase):
         self.assertEqual(m.outbox[-1], {"type": "panels"})
         m.handle({"type": "panels", "panels": [], "home": "/h/panels"})
         self.assertEqual(m.actions[-1], ("panel_install", os.path.abspath("todo")))
+
+
+class TestLockVisibility(unittest.TestCase):
+    ROWS = [{"name": "todo", "description": "a list", "dir": "/opt/p/todo", "program": "todo.py", "status": "blessed",
+             "blessed": True, "error": None},
+            {"name": "jobs", "description": "jobs", "dir": "/opt/p/jobs", "program": "jobs.py", "status": "blessed",
+             "blessed": True, "error": None},
+            {"name": "new", "description": "x", "dir": "/opt/p/new", "program": "n.py", "status": "unblessed",
+             "blessed": False, "error": None}]
+
+    def test_dock_marks_labels_strip_safety_and_remove(self):
+        t = test_tui.FakeTmux(**{"%conv": "@0", "%info": "@0", "%todo": "@5", "%jobs": "@6"})
+        d = test_tui.Dock.Dock(t, "%conv", environ={"NO_COLOR": "1"})
+        d.add("info", "%info", 42, select=False)
+        d.mark("todo", "🔒")
+        d.add("todo", "%todo", 60)
+        self.assertEqual(d.label("todo"), "🔒 todo")
+        self.assertEqual(d.label("info"), "info")
+        self.assertIn("#[reverse] 🔒 todo #[default]", t.opts["%todo"])
+        d.mark("todo", "🔓")
+        self.assertIn("#[reverse] 🔓 todo #[default]", t.opts["%todo"])
+        # Tmux format directives, brackets, control chars are stripped and length is capped at 4
+        d.mark("todo", "#[fg=red]\x1b\n123456")
+        self.assertEqual(d.marks["todo"], "fg=r")
+        self.assertNotIn("#[fg=red]", t.opts["%todo"])
+        # Clearing and removing clears marks
+        d.mark("todo", "")
+        self.assertEqual(d.label("todo"), "todo")
+        d.mark("todo", "🔒")
+        d.remove("todo")
+        self.assertNotIn("todo", d.marks)
+        self.assertEqual(d.label("todo"), "todo")
+
+    def test_lock_unlock_and_functions_sync_lock_state_to_panel(self):
+        m = C.Model()
+        m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m", "base_url": "u"},
+                  "sandbox": None, "features": ["panels", "unregister_tools"]})
+        m.handle({"type": "panels", "panels": self.ROWS})
+        f = m.feature("panels")
+        f.open["todo"] = F_OPEN("todo", "%9")
+        m.panes.clear()
+        f.request(m, "panel:todo", {"type": "functions", "functions": []})
+        self.assertEqual(m.panes[-1], ("panel:todo", {"type": "lock", "unlocked": False}))
+        m.submit("/panel todo unlock")
+        self.assertEqual(m.panes[-1], ("panel:todo", {"type": "lock", "unlocked": True}))
+        m.submit("/panel todo lock")
+        self.assertEqual(m.panes[-1], ("panel:todo", {"type": "lock", "unlocked": False}))
+        # Re-declaring while unlocked pushes unlocked=True
+        m.submit("/panel todo unlock")
+        m.panes.clear()
+        f.request(m, "panel:todo", {"type": "functions", "functions": []})
+        self.assertEqual(m.panes[-1], ("panel:todo", {"type": "lock", "unlocked": True}))
+
+    def test_title_and_tab_menu_show_lock_state(self):
+        t = test_tui.FakeTmux(**{"%conv": "@0", "%info": "@0", "%todo": "@5"})
+        d = test_tui.Dock.Dock(t, "%conv", environ={"NO_COLOR": "1"})
+        d.add("info", "%info", 42, select=False)
+        d.add("todo", "%todo", 60)
+        f = C.Model().feature("panels")
+        o = F_OPEN("todo", "%todo")
+        shell = type("S", (), {"tmux": t, "menu_calls": [],
+                               "popup_menu": lambda self, *a: self.menu_calls.append(a)})()
+        app = type("App", (), {"dock": d, "shell": shell})()
+        f.title(app, o)
+        locked_title = [c[-1] for c in t.calls if c[:2] == ("set", "-p") and c[4] == "@hoplon_title"][-1]
+        self.assertEqual(test_tui.pane_name(locked_title), "todo")
+        self.assertIn("▲ 🔒 locked: the model sees nothing", locked_title)
+        self.assertEqual(d.label("todo"), "🔒 todo")
+        o.unlocked = True
+        f.title(app, o)
+        unlocked_title = [c[-1] for c in t.calls if c[:2] == ("set", "-p") and c[4] == "@hoplon_title"][-1]
+        self.assertEqual(test_tui.pane_name(unlocked_title), "todo")
+        self.assertIn("▲ UNLOCKED: the model can reach it", unlocked_title)
+        self.assertEqual(d.label("todo"), "🔓 todo")
+        fake_app = C.App.__new__(C.App)
+        fake_app.dock, fake_app.shell = d, shell
+        fake_app.tab_menu()
+        self.assertIn("• 🔓 todo", shell.menu_calls[-1])
+
+    def test_panelkit_lock_handle_and_bottom_bar_status(self):
+        p = PK.Panel("todo")
+        seen = []
+        p.update = seen.append
+        self.assertFalse(p.unlocked)
+        p.handle({"type": "lock", "unlocked": True})
+        self.assertTrue(p.unlocked)
+        self.assertEqual(seen[-1], {"type": "lock", "unlocked": True})
+        p.handle({"type": "lock", "unlocked": False})
+        self.assertFalse(p.unlocked)
+
+        drawn = []
+
+        class FakeScr:
+            def getmaxyx(self):
+                return 5, 60
+
+            def erase(self):
+                pass
+
+            def addstr(self, y, x, s, attr=0):
+                drawn.append((y, x, s, attr))
+
+            def refresh(self):
+                pass
+
+        scr = PK.Screen.__new__(PK.Screen)
+        scr.scr, scr.p, scr.scroll = FakeScr(), p, PK.Scroll()
+        scr.styles = {"": 0, PK.Q: 11, PK.W: 22}
+        p.lines = lambda w: ["row0"]
+        scr.draw()
+        bottom = [(x, s, attr) for y, x, s, attr in drawn if y == 4]
+        self.assertEqual(bottom[0], (0, "🔒 locked", 11))
+        self.assertIn("q leaves", bottom[1][1])
+        self.assertEqual(bottom[1][2], 11)
+        drawn.clear()
+        p.handle({"type": "lock", "unlocked": True})
+        scr.draw()
+        bottom = [(x, s, attr) for y, x, s, attr in drawn if y == 4]
+        self.assertEqual(bottom[0], (0, "🔓 UNLOCKED", 22))
+        self.assertEqual(bottom[1][2], 11)
+
+    def test_open_at_start_queues_and_opens_only_blessed_locked(self):
+        m = C.Model()
+        m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m", "base_url": "u"},
+                  "sandbox": None, "features": ["panels", "unregister_tools"]})
+        m.outbox.clear()
+        f = m.feature("panels")
+        f.open["already"] = F_OPEN("already", "%8")
+        # Queues multiple valid names when rows is None, filtering duplicates/invalid/install/open
+        f.open_at_start(m, ["todo", "todo", "Bad", "install", 123, "already", "new", "jobs", "nope"])
+        self.assertEqual(m.outbox, [{"type": "panels"}])
+        self.assertEqual(f.want, ["todo", "new", "jobs", "nope"])
+        m.handle({"type": "panels", "panels": self.ROWS})
+        self.assertEqual(f.want, [])
+        opened = [a for a in m.actions if a[0] == "panel_open"]
+        self.assertEqual(opened, [("panel_open", "todo", "/opt/p/todo/todo.py"),
+                                  ("panel_open", "jobs", "/opt/p/jobs/jobs.py")])
+        self.assertFalse(any(o.unlocked for o in f.open.values()))
+        # When rows is already known, opens immediately without re-sending panels
+        m.actions.clear()
+        m.outbox.clear()
+        f.open_at_start(m, ["jobs", "todo"])
+        self.assertEqual(m.outbox, [])
+        self.assertEqual([a[1] for a in m.actions], ["jobs", "todo"])
+
+    def test_card_place_distinguishes_panel_and_other_external_tools(self):
+        c_panel = C.Card({"id": "p1", "kind": "external", "tool": "panel_todo_add", "args": {}})
+        c_other = C.Card({"id": "p2", "kind": "external", "tool": "editor_open", "args": {}})
+        self.assertEqual(c_panel.place(), "▲ panel")
+        self.assertEqual(c_other.place(), "▲ runs live")
+
+    def test_info_panel_view_shows_panels_section(self):
+        PANEL = test_tui.load("panel", os.path.join(REPO, "tui", "panel.py"))
+        st = {"session": {}, "panels": [{"name": "todo", "unlocked": False}, {"name": "jobs", "unlocked": True}]}
+        lines, _ = PANEL.view(st, 48, None)
+        flat = [(t, r) for ln in lines for t, r in ln]
+        text = "\n".join("".join(t for t, _ in ln) for ln in lines)
+        self.assertIn("PANELS", text)
+        self.assertIn(("▲ 🔒 todo · locked", C.Q), flat)
+        self.assertIn(("▲ 🔓 jobs · unlocked", C.W), flat)
+        self.assertIn("/panel NAME lock|unlock", text)
+        lines_empty, _ = PANEL.view({"session": {}, "panels": []}, 48, None)
+        self.assertNotIn("PANELS", "\n".join("".join(t for t, _ in ln) for ln in lines_empty))
 
 
 @unittest.skipUnless(shutil.which("tmux") and shutil.which("script"), "needs tmux and script")

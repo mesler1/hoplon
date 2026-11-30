@@ -48,10 +48,11 @@ class Panel:
         self.name = name or os.environ.get("HOPLON_TUI_PANEL", "")
         self.functions = {}        # name -> (declaration, handler)
         self.msg = ""              # the bottom line, until the next key; the hint when empty
-        self.hint = "q leaves · the model sees nothing until you /panel %s unlock" % self.name
+        self.hint = "q leaves"
         self.link = None
         self.done = False
         self.offered = None        # the last context(), sent again when the panel connects
+        self.unlocked = False
         self.height = 24           # the rows lines() has before it scrolls: a List fits rows(self.height - header)
 
     # -- what you see
@@ -118,6 +119,10 @@ class Panel:
 
     def handle(self, msg):
         """One message from hoplon-tui. A call gets its answer; an error in the handler is the answer."""
+        if msg.get("type") == "lock":
+            self.unlocked = bool(msg.get("unlocked"))
+            self.update(msg)
+            return
         if msg.get("type") != "call":
             self.update(msg)
             return
@@ -287,11 +292,18 @@ class Screen:
                 except curses.error:
                     pass
                 x += width(text)
-        try:
-            hint = self.p.msg or " · ".join(x for x in (self.scroll.hint(), self.p.hint) if x)
-            self.scr.addstr(h - 1, 0, fit(clean(hint), w - 1), self.styles[Q] if Q in self.styles else 0)
-        except curses.error:
-            pass
+        badge, bstyle = ("🔓 UNLOCKED", W) if self.p.unlocked else ("🔒 locked", Q)
+        hint = self.p.msg or " · ".join(x for x in (self.scroll.hint(), self.p.hint) if x)
+        rest = clean(" · " + hint).replace("\n", " ") if hint else ""
+        x = 0
+        for text, style in ((badge, bstyle), (rest, Q)):
+            if not text or x >= w - 1:
+                break
+            try:
+                self.scr.addstr(h - 1, x, fit(text, w - 1 - x), self.styles.get(style, 0))
+            except curses.error:
+                pass
+            x += width(text)
         self.scr.refresh()
 
     def loop(self):

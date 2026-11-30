@@ -164,6 +164,14 @@ def view(st, w, sel):
             add([(fit(clean(pl.get("name", "?")) + (" · /commands %s pane" % clean(pl.get("name", "?"))
                                                     if pl.get("pane") else ""), w), D)])
             add([(fit("  " + ", ".join(clean(c) for c in pl.get("commands") or []), w), Q)])
+    panels = st.get("panels") or []
+    if panels:
+        head("PANELS")
+        for p in panels[:8]:
+            name = clean(str(p.get("name", "?")))
+            un = bool(p.get("unlocked"))
+            add([(fit(f"▲ {'🔓' if un else '🔒'} {name} · {'unlocked' if un else 'locked'}", w), W if un else Q)])
+        add([("/panel NAME lock|unlock", Q)])
     head("COMMANDS")
     cmds = st.get("commands") or []
     if not cmds:

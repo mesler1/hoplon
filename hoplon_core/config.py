@@ -281,11 +281,21 @@ class Profile:
         self.work = parse_work(data["work"], path) if "work" in data else None
         if self.work and not self.sandbox:
             raise HoplonError(f"{path}: 'work' needs a 'sandbox': a work session tests in it", EXIT_PROFILE)
-        self.layout = data.get("layout", {})       # for hoplon-tui: which of its panes start shown
-        if not (isinstance(self.layout, dict) and set(self.layout) <= set(LAYOUT_PANES)
-                and all(v in ("shown", "hidden") for v in self.layout.values())):
-            raise HoplonError(f"{path}: 'layout' must map {', '.join(LAYOUT_PANES)} to \"shown\" or \"hidden\"",
+        self.layout = data.get("layout", {})       # for hoplon-tui: which of its panes start shown, and which panels
+        if not isinstance(self.layout, dict) or not (set(self.layout) <= set(LAYOUT_PANES) | {"panels"}):
+            raise HoplonError(f"{path}: 'layout' keys must be in {', '.join(LAYOUT_PANES)}, or 'panels'",
                               EXIT_PROFILE)
+        for pane in LAYOUT_PANES:
+            if pane in self.layout and self.layout[pane] not in ("shown", "hidden"):
+                raise HoplonError(f"{path}: 'layout.{pane}' must be \"shown\" or \"hidden\"", EXIT_PROFILE)
+        if "panels" in self.layout:
+            panels = self.layout["panels"]
+            if (not isinstance(panels, list) or len(panels) > LAYOUT_PANELS_MAX
+                    or not all(isinstance(x, str) and PANEL_NAME.fullmatch(x) and x != "install" for x in panels)
+                    or len(set(panels)) != len(panels)):
+                raise HoplonError(
+                    f"{path}: 'layout.panels' must be a list of up to {LAYOUT_PANELS_MAX} unique lowercase panel "
+                    f"names (not 'install')", EXIT_PROFILE)
 
     @classmethod
     def load(cls, path):
@@ -320,6 +330,9 @@ class Profile:
         if self.command_sets:
             lines.append(f"  commands: {', '.join(one(k) for k in self.command_sets)} (scoped commands; each command set "
                          "must be blessed on its own)")
+        if self.layout.get("panels"):
+            lines.append(f"  panels:   {', '.join(one(k) for k in self.layout['panels'])} "
+                         "(open locked at start in hoplon-tui; each panel must be blessed on its own)")
         if self.params:
             lines.append(f"  params:   {json.dumps(self.params, sort_keys=True)}")
         if self.coding:

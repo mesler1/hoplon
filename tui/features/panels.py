@@ -112,7 +112,7 @@ class Panels(Feature):
         self.rows = None           # hoplon's panels reply
         self.home = None           # where hoplon looks for panels, from that reply
         self.to_install = None     # a /panel install DIR waiting for the reply
-        self.want = None           # a /panel NAME waiting for the listing
+        self.want = []             # panel names waiting for the listing
         self.open = {}             # name -> Open
         self.tools = set()         # the tool names hoplon has registered for panels
         self.calls = {}            # our call id -> (card, panel name, deadline)
@@ -137,8 +137,10 @@ class Panels(Feature):
                 else:
                     m.note("this hoplon doesn't say where its panels go, so hoplon-tui can't install one", self.core.R)
             if self.want:
-                name, self.want = self.want, None
-                self.command(m, "/panel", name)
+                want, self.want = self.want, []
+                for name in want:
+                    if name not in self.open:
+                        self.start(m, name)
         elif t == "registered" and isinstance(ev.get("tools"), list):
             self.tools |= {n for n in ev["tools"] if isinstance(n, str) and n.startswith("panel_")}
         elif t == "unregistered" and isinstance(ev.get("tools"), list):
@@ -168,7 +170,8 @@ class Panels(Feature):
                 m.actions.append(("panel_open", name, None))
                 return
             if self.rows is None:
-                self.want = name
+                if name not in self.want:
+                    self.want.append(name)
                 m.send({"type": "panels"})
                 return
             self.start(m, name)
@@ -182,6 +185,7 @@ class Panels(Feature):
             self.open[name].unlocked = what == "unlock"
             self.sync(m)
             m.actions.append(("panel_open", name, "title"))
+            m.panes.append((f"panel:{name}", {"type": "lock", "unlocked": self.open[name].unlocked}))
             m.note(f"panel {name} is unlocked: the model can read what it offers and call its functions; the ones "
                    f"that change something ask you · /panel {name} lock" if what == "unlock" else
                    f"panel {name} is locked: the model reaches nothing of it", c.W if what == "unlock" else c.D)
@@ -237,6 +241,24 @@ class Panels(Feature):
             m.note(f"panel {c.clean(name)}: hoplon gave no usable program", c.R)
         else:
             m.actions.append(("panel_open", name, os.path.join(row["dir"], row["program"])))
+
+    def open_at_start(self, m, names):
+        """Open blessed panels listed in a profile's layout.panels (always locked)."""
+        seen, todo = set(), []
+        for n in names:
+            if isinstance(n, str) and PANEL_NAME.fullmatch(n) and n != "install" and n not in seen and n not in self.open:
+                seen.add(n)
+                todo.append(n)
+        if not todo:
+            return
+        if self.rows is None:
+            for n in todo:
+                if n not in self.want:
+                    self.want.append(n)
+            m.send({"type": "panels"})
+        else:
+            for n in todo:
+                self.start(m, n)
 
     def help(self, m):
         for o in self.open.values():
@@ -339,6 +361,7 @@ class Panels(Feature):
                     continue
                 o.functions[d["name"]] = {"description": c.clean(d["description"])[:MAX_DESCRIPTION],
                                           "parameters": params, "changes": d.get("changes") is not False}
+            m.panes.append((role, {"type": "lock", "unlocked": o.unlocked}))
             if o.unlocked:
                 self.sync(m)
         elif kind == "context" and isinstance(msg.get("text"), str):
@@ -379,8 +402,10 @@ class Panels(Feature):
         self.sync(app.m)
 
     def title(self, app, o):
-        lock = "UNLOCKED: the model can reach it" if o.unlocked else "locked: the model sees nothing"
+        lock = "▲ UNLOCKED: the model can reach it" if o.unlocked else "▲ 🔒 locked: the model sees nothing"
         app.shell.tmux("set", "-p", "-t", o.pane, "@hoplon_title", f"{o.name} · {lock} · /panel {o.name} close")
+        if app.dock:
+            app.dock.mark(o.name, "🔓" if o.unlocked else "🔒")
 
     def action(self, app, action):
         c = self.core
@@ -446,6 +471,7 @@ class Panels(Feature):
             app.m.note(f"could not start the {name} panel", c.R)
             return
         o = self.open[name] = Open(name, pid)
+        dock.mark(name, "🔒")
         self.title(app, o)
         dock.add(name, pid, PANE_WIDTH)
         app.m.note(f"panel {name} is open and locked: the model sees nothing of it until /panel {name} unlock", c.D)
