@@ -2110,9 +2110,9 @@ class App:
                 ep = (self.m.hello or {}).get("endpoint") or {}
                 to = c.ev.get("to") if isinstance(c.ev.get("to"), str) else ep.get("base_url", "the endpoint")
                 lines.append([(f"It looks like it holds secrets; allowing sends it to {clean(str(to))}", R)])
-                lines.append([("  y", A), (" yes   ", ""), ("a", A), (" not secrets   ", ""), ("n", A), (" no   ", ""),
-                              ("v", A), (" view it all", "")])
-                return lines, None, "y allow · a not secrets (until it changes) · n no · v view"
+                lines.append([("  y", A), (" send it once   ", ""), ("a", A), (" send it, stop asking   ", ""),
+                              ("n", A), (" don't send it   ", ""), ("v", A), (" view it all", "")])
+                return lines, None, "y send it once · a send it, and stop asking until it changes · n or Esc don't send it · v view"
             elif isinstance(c.ev.get("to"), str):
                 lines.append([(f"  Allowing sends it to the planner, at {one_row(c.ev['to'])}", W)])
             lines.append([("  y", A), (" yes   ", ""), ("n", A), (" no   ", ""), ("v", A), (" view it all", "")])

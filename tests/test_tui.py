@@ -608,6 +608,17 @@ class TestModel(unittest.TestCase):
                                          "not_secret": True},
                                         {"type": "decision", "id": "p2", "decision": "accept", "digest": "d2"}])
 
+    def test_a_secret_looking_read_names_what_each_answer_does(self):
+        m = C.Model()
+        m.submit("go")
+        m.handle({"type": "proposal", "id": "p1", "kind": "read", "path": ".env", "secret": True})
+        app = C.App.__new__(C.App)
+        app.m = m
+        lines, _, hint = app.bottom(120)
+        shown = "\n".join("".join(t for t, _ in ln) for ln in lines)
+        self.assertIn("y send it once   a send it, stop asking   n don't send it   v view it all", shown)
+        self.assertIn("a send it, and stop asking until it changes", hint)    # what a key does, not about the file
+
     def test_approvals_go_in_order_and_cards_follow_results(self):
         m = C.Model()
         m.submit("go")

@@ -151,7 +151,7 @@ Another user of that host can reach the forwarded port, which is why the token m
 ## Files that look like secrets
 
 In coding mode, reading a file that looks like it holds secrets asks first. If it doesn't (code
-like `token = token.strip()` can look like a password), answer `a` (not secrets) instead of `y`: hoplon
+like `token = token.strip()` can look like a password), answer `a` (send it, stop asking) instead of `y` (send it once): hoplon
 remembers that exact text in `~/.config/hoplon/not-secret.json` and won't ask about it again, skip
 it in searches or hide it from sandboxed runs, until the file changes. A file holding the endpoint's
 key always asks. Remove an entry from that file, or the file, to be asked again.
