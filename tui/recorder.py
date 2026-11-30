@@ -288,10 +288,10 @@ class Recorder:
         if len(args) < 2 or not re.fullmatch(r"[0-9a-f]{32}", args[0]):
             return False
         try:
-            dest = printable(base64.b64decode(args[1]).decode("utf-8", "replace"))
+            dest = safe_host(base64.b64decode(args[1]).decode("utf-8", "replace"))
         except ValueError:
             return False
-        self.remote = Remote(args[0], dest[:200])
+        self.remote = Remote(args[0], dest)
         return True
 
     def _asked(self, args):
@@ -314,9 +314,10 @@ class Recorder:
         elif kind == "D":
             r.prompt = True
             if len(args) >= 6:
-                for field, value in (("cwd", args[4]), ("host", args[5])):
-                    try:                                # from the other host: shown, so only printable text
-                        setattr(r, field, printable(base64.b64decode(value).decode("utf-8", "replace"))[:300]
+                for field, value, sanitize in (("cwd", args[4], lambda t: printable(t)[:300]),
+                                               ("host", args[5], safe_host)):
+                    try:                                # from the other host: shown, so only safe text
+                        setattr(r, field, sanitize(base64.b64decode(value).decode("utf-8", "replace"))
                                 or getattr(r, field))
                     except ValueError:
                         pass
@@ -377,6 +378,11 @@ class Recorder:
 
 def printable(text):
     return "".join(ch for ch in text if ch.isprintable()).strip()
+
+
+def safe_host(text):
+    """A remote host name from hoplon-ssh: only characters a host or user@host may hold (no tmux '#')."""
+    return re.sub(r"[^A-Za-z0-9._@:-]", "", printable(text))[:200]
 
 
 def fifo_path(state_dir):
