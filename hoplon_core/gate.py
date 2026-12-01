@@ -978,6 +978,9 @@ class Gate:
                 self.audit.log("invalid_call", id=p.id, tool=p.fields.get("tool"), error=p.error)
                 if p.reply:
                     self.ui.notice(f"[{p.id}] {p.error}")
+                else:
+                    tool = one_line(str(p.fields.get("tool") or "tool"))[0]
+                    self.ui.notice(f"[{p.id}] rejected invalid {tool} call ({p.error}); telling the model")
                 continue
             rec = {k: v for k, v in p.event().items()
                    if k not in ("type", "content", "diff", "command", "steps", "checks")}

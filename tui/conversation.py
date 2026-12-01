@@ -882,6 +882,8 @@ class Model:
         self.pending = []          # cards waiting for a decision, oldest first
         self.reply = None          # the reply being streamed
         self.busy = False          # a turn is running
+        self.busy_since = None     # monotonic timestamp when the current turn started
+        self.turn_saw = False      # whether hoplon emitted any reply, proposal or notice during this turn
         self.queued = []           # messages typed while busy
         self.outbox = []           # messages for hoplon
         self.next_attachments = [] # reviewed shell context for the next prompt the user submits
@@ -980,6 +982,8 @@ class Model:
         t = ev.get("type")
         if t not in ("text", "progress", "generated"):    # these come mid-reply and add no block
             self.reply = None
+        if t in ("text", "proposal", "notice", "plan", "work"):
+            self.turn_saw = True
         if t == "hello":
             self.hello, self.coding, self.runner = ev, bool(ev.get("coding")), ev.get("runner")
             self.take_context(ev.get("context"))
@@ -1048,7 +1052,10 @@ class Model:
         elif t == "done":
             if ev.get("exchanges"):
                 self.exchanges[self.turn] = ev["exchanges"]
+            was_busy, saw = self.busy, self.turn_saw
             self.busy = False
+            self.busy_since = None
+            self.turn_saw = False
             self.doing = None
             if self.gen and self.gen[0]:
                 self.note(gen_text(*self.gen))
@@ -1061,6 +1068,8 @@ class Model:
                           "send a message to continue", W)
             elif ev.get("reason") == "work_limit":
                 self.note("the work session paused at a limit: send a message to go on, or /work end", W)
+            elif was_busy and ev.get("reason") == "reply" and not saw:
+                self.note("the model returned no reply (/raw shows what the endpoint sent)", W)
             self.next_queued()
         elif t == "context":
             self.context = (ev.get("used"), ev.get("limit"))
@@ -1073,10 +1082,16 @@ class Model:
             if ev.get("exchanges"):
                 self.exchanges[self.turn] = ev["exchanges"]
             self.note(f"error: {ev.get('message', '')}", R)
-            if self.busy and not self.pending and ev.get("code") not in ("busy", "unknown_id", "bad_message",
-                                                                         "unknown_type", "not_running", "image"):
+            turn_ended = "exchanges" in ev or (
+                not self.pending and ev.get("code") not in ("busy", "unknown_id", "bad_message",
+                                                            "unknown_type", "not_running", "image"))
+            if self.busy and turn_ended:
                 self.busy = False          # a failed turn ends without a done event
+                self.busy_since = None
+                self.turn_saw = False
                 self.doing = self.gen = None
+                if self.pending:
+                    self.retire("the turn ended with an error")
                 self.next_queued()
         elif t == "notice":
             self.note(clean(ev.get("message", "")), W)
@@ -1289,7 +1304,7 @@ class Model:
                 card.changed()
 
     def exit(self, code, err=""):
-        self.exited, self.busy = code, False
+        self.exited, self.busy, self.busy_since, self.turn_saw = code, False, None, False
         for card in self.cards.values():
             if card.ev.get("kind") in RUNS and card.state == "running":
                 card.state, card.detail = "error", "hoplon exited before it finished"
@@ -1338,7 +1353,7 @@ class Model:
             self.send_turn(msg)
 
     def send_turn(self, msg):
-        self.busy = True
+        self.busy, self.busy_since, self.turn_saw = True, time.monotonic(), False
         for attachment in msg.attachments:
             self.send({k: v for k, v in attachment.items() if k != "decline"})
         self.send({"type": "user", "text": msg.text})
@@ -2391,7 +2406,9 @@ class App:
         if self.m.exited is not None:
             hints = "hoplon has exited · /quit or Ctrl-D to leave"
         elif self.m.busy:
-            hints = f"{SPIN[int(time.time() * 10) % len(SPIN)]} working · type ahead, Enter queues it"
+            doing = self.m.doing or (f"waiting for the model · {int(time.monotonic() - self.m.busy_since)}s"
+                                     if self.m.busy_since is not None else "working")
+            hints = f"{SPIN[int(time.time() * 10) % len(SPIN)]} {doing} · type ahead, Enter queues it"
         else:
             hints = "Enter send · Alt+Enter new line · ↑ earlier · /help" + (" · /run · /share" if self.shell else "")
         return lines, cur, hints
@@ -2575,8 +2592,12 @@ class App:
         if mode != "input":
             lines = [[(t, "question" if i == 0 and r in (A, W) else ("key" if t.strip() in ("y", "n", "v", "e", "a") else r))
                       for t, r in segs] for i, segs in enumerate(lines)]
+        doing = None
+        if self.m.busy:
+            doing = self.m.doing or (f"waiting for the model · {int(time.monotonic() - self.m.busy_since)}s"
+                                     if self.m.busy_since is not None else None)
         return {"mode": mode, "lines": lines if mode != "input" else [], "hints": "" if mode == "input" else hints,
-                "busy": self.m.busy, "doing": self.m.doing if self.m.busy else None,
+                "busy": self.m.busy, "doing": doing,
                 "running": self.m.running_card() is not None or self.m.shell_run is not None,
                 "halt": self.m.busy and self.m.can_halt() and self.m.exited is None,
                 "status": " · ".join(status), "exited": self.m.exited is not None,

@@ -19,7 +19,7 @@ import time
 
 import palette
 from conversation import A, D, Q, R, SPIN, W, Editor, complete, edit_key, fit, width
-from ipc import Client
+from ipc import MAX_LINE, Client, encode
 
 STATE = os.environ.get("HOPLON_TUI_STATE", "")
 SHELL = os.environ.get("HOPLON_TUI_SHELL", "")
@@ -39,6 +39,7 @@ class Prompt:
         self.view, self.height, self.title = {}, 0, None
         self.paste, self.ctrl_c = None, 0.0
         self.asked_at = 0.0
+        self.flash, self.flash_until = "", 0.0
         curses.raw()
         self.roles = palette.roles(curses)
         self.roles["bold"] = curses.A_BOLD
@@ -108,6 +109,8 @@ class Prompt:
         elif v.get("mode", "input") == "input" and v.get("busy"):
             doing = v.get("doing") if isinstance(v.get("doing"), str) else "hoplon is replying"
             hints = f"{SPIN[int(time.time() * 10) % len(SPIN)]} {doing} · type ahead, Enter queues it"
+        if self.flash and time.monotonic() < self.flash_until:
+            hints = self.flash
         try:
             self.scr.addstr(h - 1, 0, fit(hints, w - 1), self.roles[Q])
         except curses.error:
@@ -175,9 +178,14 @@ class Prompt:
                 ed.backspace()
                 ed.insert("\n")
             elif ed.text.strip():
-                text = ed.take()
-                if not self.send({"type": "input", "text": text}):
-                    ed.insert(text)                 # the conversation pane isn't listening: keep it
+                msg = {"type": "input", "text": ed.text}
+                if len(encode(msg)) > MAX_LINE:
+                    self.flash = "message is too large to send at once (over 1 MB)"
+                    self.flash_until = time.monotonic() + 5.0
+                else:
+                    text = ed.take()
+                    if not self.send({"type": "input", "text": text}):
+                        ed.insert(text)                 # the conversation pane isn't listening: keep it
             return
         if k == "\x04" and not ed.text:
             self.send({"type": "quit"})

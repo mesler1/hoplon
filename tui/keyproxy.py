@@ -190,11 +190,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (urllib.error.URLError, OSError, ValueError):
             return self.fail(502, "cannot reach the endpoint")
         with r:
-            return self.relay(r.status, r.headers.get("Content-Type"), self.chunks(r))
+            ctype = r.headers.get("Content-Type")
+            return self.relay(r.status, ctype, self.chunks(r, ctype))
 
-    def chunks(self, r):
+    def chunks(self, r, ctype=None):
         """The upstream body as it arrives, cut off at hoplon's reply cap."""
         left = self.server.hoplon.REPLY_CAP
+        sse = isinstance(ctype, str) and "text/event-stream" in ctype.lower()
         try:
             while left > 0:
                 data = r.read1(min(CHUNK, left))
@@ -202,8 +204,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return
                 left -= len(data)
                 yield data
-        except (OSError, ValueError):
-            return                              # upstream broke mid-reply; the short body is what the client sees
+        except (OSError, ValueError) as e:
+            if sse:
+                why = "upstream timed out mid-reply" if isinstance(e, TimeoutError) else "upstream connection broke mid-reply"
+                yield b"\n\ndata: " + json.dumps({"error": why}).encode() + b"\n\n"
+            return
 
     def relay(self, code, ctype, parts):
         self.status = code

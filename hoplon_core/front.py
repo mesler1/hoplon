@@ -1295,6 +1295,8 @@ def trace_text(exchanges, named, kept):
         if ex.get("message") is not None:
             out += ["", "── The reply as hoplon put it together " + "─" * 40,
                     json.dumps(ex["message"], indent=2, ensure_ascii=False)]
+        if ex.get("finish_reason"):
+            out += ["", f"finish_reason: {ex['finish_reason']}"]
         if ex.get("usage"):
             out += ["", f"usage: {json.dumps(ex['usage'])}"]
         out.append("")
