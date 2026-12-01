@@ -51,7 +51,7 @@ class PlainUI:
         on = [one_line(r["name"])[0] for r in rows if r.get("active")]
         self.notice(f"skills on: {', '.join(on) or 'none'}")
 
-    def context(self, used, limit):
+    def context(self, used, limit, source=None):
         pass
 
     def show_samples(self, p):
@@ -418,9 +418,9 @@ class JsonUI:
     def notice(self, msg):
         self.emit({"type": "notice", "message": msg})
 
-    def context(self, used, limit):
+    def context(self, used, limit, source=None):
         """Before each model request, so a front end's gauge keeps up during a long turn or a work session."""
-        self.emit({"type": "context", "used": used, "limit": limit})
+        self.emit({"type": "context", "used": used, "limit": limit, "source": source})
 
     def show_samples(self, p):
         self.emit(p.event())
@@ -742,8 +742,17 @@ def profile_show(e, m, r):
                     f" (:profile save{'' if r['name'] else ' NAME'})" if r["changes"] else ": no unsaved changes")]
 
 
+def limit_words(source):
+    """Where a context limit came from, for a person: a default is a guess, and says how to set it."""
+    return {"setting": "the limit is the endpoint's context_limit",
+            "model list": "the limit is the model's size from the server's model list (set context_limit in the "
+                          "endpoint to use another)",
+            }.get(source, f"the limit is a guess ({DEFAULT_CONTEXT_LIMIT} tokens): the server's model list gave no size; "
+                          "set context_limit in the endpoint")
+
+
 def context_now(e):
-    return {"used": e.used(), "limit": e.active()[0].context_limit}
+    return e.context_info()
 
 
 def coding_act(e, m, front):
@@ -1005,7 +1014,7 @@ def models_show(e, m, r):
 
 def model_act(e, m, front):
     e.set_model(m["model"], front.source)
-    return {"endpoint": e.endpoint.info(), "context": {"used": e.used(), "limit": e.endpoint.context_limit}}
+    return {"endpoint": e.endpoint.info(), "context": e.context_info()}
 
 
 def compact_act(e, m, front):
@@ -1485,7 +1494,8 @@ class Repl:
             elif cmd == "system":
                 self.do_system()
             elif cmd == "context":
-                print(f"context: {self.e.used()}/{self.e.active()[0].context_limit} tokens (estimated)")
+                c = self.e.context_info()
+                print(f"context: {c['used']}/{c['limit']} tokens (estimated); {limit_words(c['source'])}")
             elif cmd == "bless":
                 if bless(self.e.cfg, arg, ask_yes):
                     self.e.reload_skills()
@@ -1616,7 +1626,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                           "unregister_tools", "profile", "merge",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
                           "models", "command_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress"],
-             "endpoint": engine.endpoint.info(),
+             "endpoint": engine.endpoint.info(), "context": engine.context_info(),
              "profile": dict({"name": engine.profile.name, "description": engine.profile.description},
                              **({"layout": engine.profile.layout} if engine.profile.layout else {}))
              if engine.profile else None,
@@ -1643,8 +1653,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
             Sandbox.stop.clear()        # a stop from now on ends this turn's runs, even one about to start
         try:
             reason = start() if start else engine.user_turn(text, att)
-            ui.emit({"type": "done", "reason": reason, "context": {"used": engine.used(),
-                                                                    "limit": engine.active()[0].context_limit},
+            ui.emit({"type": "done", "reason": reason, "context": engine.context_info(),
                      "exchanges": exchanges(first)})
         except HoplonError as err:
             ui.error(str(err), err.kind, exchanges=exchanges(first))

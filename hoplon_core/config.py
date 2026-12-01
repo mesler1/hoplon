@@ -953,10 +953,15 @@ def new_endpoint(cfg, ask=input, out=print, client=None):
         return listed[int(v) - 1][0] if v.isdigit() and listed else v
     data["model"] = chosen(question("Model (a number from the list, or its name)" if listed else "Model name", pick))
     found = dict(listed).get(data["model"])
-    limit = question("The model's context size in tokens",
-                     lambda v: None if v.isdigit() and 1000 <= int(v) <= 10_000_000 else "a whole number of tokens",
-                     str(found or 32000))
-    data["context_limit"] = int(limit)
+    # Left unset by default: hoplon then follows the server's model list, and says when it is only guessing.
+    unset = (f"hoplon uses the server's figure, {found} tokens" if found else
+             f"hoplon assumes {DEFAULT_CONTEXT_LIMIT} tokens, a guess, until the server says")
+    limit = question(f"Context size in tokens (Enter leaves it unset: {unset}; a number sets it, for a server that "
+                     "accepts less than its model can)",
+                     lambda v: None if not v or v.isdigit() and 1000 <= int(v) <= 10_000_000
+                     else "a whole number of tokens, or Enter")
+    if limit:
+        data["context_limit"] = int(limit)
     if yes("Give its models short names (aliases such as low, medium, high), for profiles and :model?"):
         aliases = {}
         for alias in ("low", "medium", "high"):

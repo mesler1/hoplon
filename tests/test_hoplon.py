@@ -1851,7 +1851,7 @@ class TestEndToEnd(Tmp):
             self.assertEqual(g.until("error")["code"], "unknown_model")
             g.send({"type": "model", "model": "coder-model"})
             ev = g.until("model")
-            self.assertEqual((ev["endpoint"]["model"], ev["context"]["limit"]), ("coder-model", 65536))
+            self.assertEqual((ev["endpoint"]["model"], ev["context"]["limit"]), ("coder-model", 100000))  # a setting wins
             g.send({"type": "user", "text": "again"})
             g.until("done")
             g.close()

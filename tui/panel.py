@@ -99,6 +99,10 @@ def view(st, w, sel):
     head("CONTEXT")
     ctx = st.get("context") or [None, None]
     add(bar(ctx[0] or 0, ctx[1], w) if ctx[0] is not None else [("not measured yet", Q)])
+    src = st.get("limit_source")
+    if src in ("setting", "model list", "default"):      # an older hoplon doesn't say; then nothing is shown
+        add([(fit({"setting": "limit: your context_limit", "model list": "limit: the model's size, from its server",
+                   "default": "limit: a guess · set context_limit"}[src], w), W if src == "default" else Q)])
     if st.get("shared"):
         n = st["shared"]
         add([(fit(f"{n} shared, sent with your next message · /shared", w), D)])

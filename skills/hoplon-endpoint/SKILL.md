@@ -31,7 +31,7 @@ Fields:
 | `aliases` | no | Names of the user's own for the server's models, such as `{"low": "flash-model", "high": "pro-model"}`. A profile, a work session's planner and `:model` can then say `high`. Suggest the same names on every endpoint (`low`, `medium`, `high`), so profiles work with any of them. Ask which model should be each name; propose `curl <base_url>/models` for the user to run if they don't know the ids. |
 | `key_env` | one of | Name of an environment variable holding the key. |
 | `key_file` | one of | Path to a file holding the key. The file must be mode 0600 and owned by the user. |
-| `context_limit` | no | The model's context window in tokens (default 32000). hoplon warns at 80% and refuses to send at 100%. |
+| `context_limit` | no | The model's context window in tokens (default: the size in the server's model list, else 64000). hoplon warns at 80% and refuses to send at 100%. |
 | `timeout` | no | Seconds per request (default 120). Raise it for slow local models. |
 | `ca_bundle` | no | PEM file for an internal certificate authority. |
 | `headers` | no | Extra HTTP headers. Never credentials: `Authorization` and `Cookie` are refused. |
@@ -51,7 +51,7 @@ Unknown fields are an error, so don't invent any.
 
 The quickest way is often not you: `hoplon --new-endpoint`, run by the user in a terminal, asks the same questions, lists the server's models (after asking, as that sends the key to the address typed) and writes the file. Suggest it first; help by hand when they'd rather, or when it can't reach the server.
 
-1. Ask for what you don't know, one question at a time: the base URL, the model id, how the user keeps their key (an environment variable or a file), and the context window if they know it.
+1. Ask for what you don't know, one question at a time: the base URL, the model id, how the user keeps their key (an environment variable or a file), and the context window only if the server accepts less than its model can (otherwise leave `context_limit` out).
 2. If they don't know the model id, propose a command that lists models, with the key referenced by variable, never typed out:
    `curl -sS -H "Authorization: Bearer $HPC_LLM_KEY" "$BASE_URL/models"`, with `BASE_URL` set to the address they gave you
 3. Write the endpoint with `write_file` to `NAME.json` in the working directory. Your file tools can't reach `~/.config/hoplon/`, and that is by design.

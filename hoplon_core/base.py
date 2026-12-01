@@ -111,6 +111,10 @@ PLAN_STEPS = 30                # steps one plan may have
 ENDPOINT_KEYS = {"name", "base_url", "model", "key_env", "key_file", "context_limit", "timeout",
                  "ca_bundle", "headers", "params", "allow_http", "proxy", "description", "aliases", "vision"}
 CONTEXT_LIMIT_MAX = 10_000_000    # tokens: an endpoint's context_limit, from 1
+# The limit for a model when the endpoint sets none and the server's model list gives no size. A guess, and
+# deliberately under the 128k most current models take: a server may be set up to accept less than its model can.
+DEFAULT_CONTEXT_LIMIT = 64000
+LIMIT_LOOKUP_TIMEOUT = 5          # seconds: the model list request that learns a model's size is never worth a long wait
 TIMEOUT_RANGE = (1, 3600)         # seconds: an endpoint's timeout for one request
 ALIAS_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")   # a name you give one of an endpoint's models
 REMOTE_URL = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})((?:/[A-Za-z0-9._~-]+)*)")
