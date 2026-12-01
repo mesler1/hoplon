@@ -1,0 +1,111 @@
+{
+  "name": "man",
+  "description": "Local manual pages: keyword search (man -k), summaries (man -f), and page viewing (read-only)",
+  "search": ["/usr/local/bin", "/usr/bin", "/bin"],
+  "env": ["MANPATH"],
+  "tools": {
+    "search": {
+      "describe": "search manual page names and descriptions by keyword (man -k)",
+      "usage": [
+        "Each line is: name (section) - short description.",
+        "Use a short keyword first; narrow with search_section if too many pages match.",
+        "Exit code 16 means nothing matched."
+      ],
+      "argv": ["man", "-k", "--", "{keyword}"],
+      "params": {
+        "keyword": {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:+ -]{0,79}$",
+          "describe": "keyword or short phrase to search for"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "max_output": 32768,
+      "min_interval": 1,
+      "cache": 60
+    },
+    "search_section": {
+      "describe": "search manual pages in one section by keyword (man -k -s SECTION)",
+      "usage": [
+        "Common sections: 1 commands, 2 syscalls, 3 library functions, 5 file formats, 7 conventions, 8 admin commands.",
+        "Exit code 16 means nothing matched."
+      ],
+      "argv": ["man", "-k", "-s", "{section}", "--", "{keyword}"],
+      "params": {
+        "section": {
+          "pattern": "^(?:[1-9][a-z0-9]{0,7}|[nl])$",
+          "describe": "manual section, such as 1, 2, 3, 3ssl, 5, 7, 8"
+        },
+        "keyword": {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:+ -]{0,79}$",
+          "describe": "keyword or short phrase to search for"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "max_output": 32768,
+      "min_interval": 1,
+      "cache": 60
+    },
+    "whatis": {
+      "describe": "one-line summary and sections for a manual page name (man -f)",
+      "usage": [
+        "Lists every section that has a page with this name, e.g. printf (1) and printf (3)."
+      ],
+      "argv": ["man", "-f", "--", "{page}"],
+      "params": {
+        "page": {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:+@-]{0,127}$",
+          "describe": "manual page name"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "max_output": 16384,
+      "min_interval": 1,
+      "cache": 60
+    },
+    "page": {
+      "describe": "view a manual page (man PAGE)",
+      "usage": [
+        "Returns the formatted page as plain text (capped at 128 KiB).",
+        "If the name exists in multiple sections (e.g. 1 vs 3 or 5), prefer section_page."
+      ],
+      "argv": ["man", "-P", "cat", "--", "{page}"],
+      "params": {
+        "page": {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:+@-]{0,127}$",
+          "describe": "manual page name"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "max_output": 131072,
+      "min_interval": 1,
+      "cache": 300
+    },
+    "section_page": {
+      "describe": "view a manual page in a specific section (man SECTION PAGE)",
+      "usage": [
+        "Common sections: 1 commands, 2 syscalls, 3 library functions, 5 file formats, 7 conventions, 8 admin commands.",
+        "Returns the formatted page as plain text (capped at 128 KiB)."
+      ],
+      "argv": ["man", "-P", "cat", "--", "{section}", "{page}"],
+      "params": {
+        "section": {
+          "pattern": "^(?:[1-9][a-z0-9]{0,7}|[nl])$",
+          "describe": "manual section, such as 1, 2, 3, 3ssl, 5, 7, 8"
+        },
+        "page": {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:+@-]{0,127}$",
+          "describe": "manual page name"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "max_output": 131072,
+      "min_interval": 1,
+      "cache": 300
+    }
+  }
+}

@@ -93,6 +93,7 @@ skills/security-review/     a checklist the model applies to its own proposals
 skills/agent-audit/         audit an agent platform against OWASP AISVS, step by step
 skills/hpc/                 a shared cluster: login nodes, modules, file systems (any scheduler)
 skills/slurm/               generic Slurm: srun/sbatch, batch scripts, job arrays, failed jobs
+tools/man/                  read-only manual page tools: man -k, man -f, man [section] page
 tools/slurm/                read-only Slurm tools: sinfo, squeue, scontrol show, sacct
 sandbox/run                podman sandbox for the tests (running hoplon in it is not supported), on this machine's OS
 sandbox/hooks/modules.sh   sandbox hook: makes loaded environment modules work inside the sandbox
