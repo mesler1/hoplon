@@ -664,7 +664,79 @@ class Gate:
         p = Proposal(pid, "retry", call_id, n=n, hint=plain_text(hint).strip()[:WORK_NOTES_MAX], reason=hint)
         return p
 
+    @staticmethod
+    def _check_schema(val, schema, path="args", depth=0):
+        """Validate a JSON value against a registered tool's JSON Schema (types, required, properties,
+        additionalProperties, enum, items, numeric/length/pattern bounds). Raises ValueError on mismatch."""
+        if not isinstance(schema, dict) or depth > 16:
+            return
+        if "enum" in schema and isinstance(schema["enum"], list):
+            if not any(type(val) is type(e) and val == e for e in schema["enum"]):
+                raise ValueError(f"{path}: value must be one of {schema['enum']!r}")
+        want = schema.get("type")
+        if want is not None:
+            wants = want if isinstance(want, list) else [want]
+            ok = False
+            for t in wants:
+                if t == "null" and val is None:
+                    ok = True
+                elif t == "boolean" and type(val) is bool:
+                    ok = True
+                elif t == "integer" and type(val) is int:
+                    ok = True
+                elif t == "number" and type(val) in (int, float):
+                    ok = True
+                elif t == "string" and isinstance(val, str):
+                    ok = True
+                elif t == "array" and isinstance(val, list):
+                    ok = True
+                elif t == "object" and isinstance(val, dict):
+                    ok = True
+            if not ok:
+                raise ValueError(f"{path}: expected type {want!r}")
+        if isinstance(val, str):
+            if type(schema.get("minLength")) is int and len(val) < schema["minLength"]:
+                raise ValueError(f"{path}: shorter than minLength {schema['minLength']}")
+            if type(schema.get("maxLength")) is int and len(val) > schema["maxLength"]:
+                raise ValueError(f"{path}: longer than maxLength {schema['maxLength']}")
+            if isinstance(schema.get("pattern"), str):
+                try:
+                    if not re.search(schema["pattern"], val):
+                        raise ValueError(f"{path}: does not match pattern")
+                except re.error:
+                    pass
+        elif type(val) in (int, float):
+            if type(schema.get("minimum")) in (int, float) and val < schema["minimum"]:
+                raise ValueError(f"{path}: below minimum {schema['minimum']}")
+            if type(schema.get("maximum")) in (int, float) and val > schema["maximum"]:
+                raise ValueError(f"{path}: above maximum {schema['maximum']}")
+        elif isinstance(val, list):
+            if type(schema.get("minItems")) is int and len(val) < schema["minItems"]:
+                raise ValueError(f"{path}: fewer than {schema['minItems']} items")
+            if type(schema.get("maxItems")) is int and len(val) > schema["maxItems"]:
+                raise ValueError(f"{path}: more than {schema['maxItems']} items")
+            if isinstance(schema.get("items"), dict):
+                for i, item in enumerate(val):
+                    Gate._check_schema(item, schema["items"], f"{path}[{i}]", depth + 1)
+        elif isinstance(val, dict):
+            props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+            req = schema.get("required") if isinstance(schema.get("required"), list) else []
+            for k in req:
+                if isinstance(k, str) and k not in val:
+                    raise ValueError(f"{path}: missing required field '{k}'")
+            addl = schema.get("additionalProperties", True)
+            for k, v in val.items():
+                if k in props:
+                    Gate._check_schema(v, props[k], f"{path}.{k}", depth + 1)
+                elif addl is False:
+                    raise ValueError(f"{path}: unexpected field '{k}'")
+                elif isinstance(addl, dict):
+                    Gate._check_schema(v, addl, f"{path}.{k}", depth + 1)
+
     def build_external(self, pid, call_id, args, reason, name):
+        schema = (self.external.get(name) or {}).get("function", {}).get("parameters")
+        if isinstance(schema, dict):
+            Gate._check_schema(args, schema)
         return Proposal(pid, "external", call_id, tool=name, args=args,
                         **self.external_origin.get(name, {"origin": "registered"}))
 
@@ -933,7 +1005,8 @@ class Gate:
         pending = [p for p in live if not PROPOSAL_KINDS[p.kind].shown and not p.auto]
         ep = self.active()[0] if self.work else None
         for p in pending:       # a read for a planner elsewhere: the question says where it goes
-            if ep and ep is not self.endpoint and p.kind in ("read", "list", "search") and "to" not in p.fields:
+            if (ep and ep.destination_id() != self.endpoint.destination_id()
+                    and p.kind in ("read", "list", "search") and "to" not in p.fields):
                 p.fields["to"] = ep.base_url
                 self.ui.notice(f"allowing {p.id} sends what it reads to the planner, at {ep.base_url}")
         if pending:

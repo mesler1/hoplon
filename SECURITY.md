@@ -830,14 +830,27 @@ the sandbox kept its limits.
 | --- | --- | --- | --- |
 | 1 | Medium | **hoplon-tui accepted a card it had cut short.** A card shows 12 lines, each cut to the screen's width, and `y` accepted the rest unseen: the end of a long diff, or the tail of a sandbox command. | Fixed. While a card is cut short, `y` opens it in full instead, and only the next `y` accepts. |
 | 2 | Medium | **Edits `approved-files` applied in hoplon's own config.** After one approved edit to `config.json`, the model's next edit to it applied without asking. | Fixed. An edit to hoplon's config or state, or where coding mode is refused, always asks. |
-| 3 | Low | A sandbox command or a tool's arguments aren't flagged for hidden characters (`hoplon-tui` itself now escapes the same hidden characters as `hoplon`). | Partly fixed (flagging still open). |
+| 3 | Low | A sandbox command or a tool's arguments aren't flagged for hidden characters (`hoplon-tui` itself now escapes the same hidden characters as `hoplon`). | Fixed (2026-12-01). `JsonUI._flag_event` flags hidden/control characters in `sandbox`, `tool`, `external`, `search` and `reason` proposals. |
 | 4 | Low | No token or spend budget; `max_steps` counts steps per decision, and `config.json` isn't blessed. | Open. |
-| 5 | Low | Tools a wrapper registers aren't checked against their schema (`hoplon-tui` registers unlocked panels' tools through `register_tools`). | Open. |
+| 5 | Low | Tools a wrapper registers aren't checked against their schema (`hoplon-tui` registers unlocked panels' tools through `register_tools`). | Fixed (2026-12-01). `Gate.build_external` validates model arguments against the registered JSON schema. |
 | 6 | Low | A stop during a reply waits for the next piece of it, up to the endpoint's timeout. | Open. |
 | 7 | Low | Tools have time and output limits, but no CPU, memory or disk limits. | Open. |
 
 The rest are design choices AISVS asks more of: one model context both reads untrusted text and calls tools,
 there is no per-agent identity, and the audit log isn't tamper-evident (already listed above).
+
+## Findings from the 2026-12-01 audit (v3.0.0)
+
+A full-codebase audit of v3.0.0 confirmed 20 findings (1 High, 11 Medium, 8 Low) and additional hardening items; all were fixed and covered by regression tests, along with tests for all 13 previously untested rows in [AUDIT.md](AUDIT.md):
+
+| # | Severity | Finding | Now |
+| --- | --- | --- | --- |
+| 1 | High | **Sandbox output could spoof a podman cgroup failure** (`echo cgroup; exit 125`), permanently disabling `--memory` and `--pids-limit` and re-running unconfined. | Fixed. `_GUARD` emits a per-run random token before `exec`; cgroup fallback runs only when the container never started and output begins with `Error:`. |
+| 2 | Medium | **Truncated card headers did not set `Card.cut`**, allowing `y` to accept long edit/write paths cut off unseen. | Fixed. `Card.lines` includes header truncation in `Card.cut`. |
+| 3 | Medium | **Stale `Panels.rows` cache opened modified panels without re-hashing**, and mid-turn panel `functions` mutations bypassed `asks` and desynced `hoplon`. | Fixed. `/panel NAME` always re-checks blessing through `hoplon`; mid-turn updates are deferred and full definitions re-synced after the turn. |
+| 4 | Medium | **`Endpoint.key()` followed symlinks and omitted `S_ISREG`/`O_NOFOLLOW`**, `Notifier.fire()` leaked a work planner's `key_env`, and `Endpoint.headers` allowed trailing-space `Authorization ` and hidden obs-fold values. | Fixed. `key_file` uses `O_NOFOLLOW | O_NONBLOCK` + `fstat`; planner `key_env` is scrubbed; headers require RFC 9110 names and forbid obs-fold and `X-Hoplon-Token`. |
+| 5 | Medium | **Queued images leaked to a third-party `work.planner`**, unquoted secrets with `()[]{}` bypassed `_code_not_secret()`, NUL bytes in `run_in_sandbox` crashed `Popen`, `sandbox/run` `ro_check` checked characters before `realpath` and allowed `:`, and `clean_leftovers` omitted `extra_projects`. | Fixed. |
+| 6 | Low | Plaintext `work_plan` checks in `audit.log`, raw `$EDITOR` in `edit_plan`, literal `\n` in single-row curses UI, `remote_config` accepting `headers`/`ca_bundle`, tool-set name collisions, malformed-reply crashes, `external` `_bulk` compaction, `trusted_binary` symlink ancestors, `hoplon-share` byte cap, and `leftover_lines` grouped fixture commands. | Fixed. |
 
 ## What stays your job
 

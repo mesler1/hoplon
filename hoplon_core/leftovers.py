@@ -420,8 +420,9 @@ def leftover_lines(items, clean_hint):
             lines += [f"      {show_exact(g['path'])}" for g in group]
             lines.append(f"      likely stale: {show_exact(it['stale'])}")
             words = shlex.split(it["remove"])
-            cut = len(words) - 1        # the command is the same but for its last word, the path
-            lines.append(f"      remove: {show_exact(sh(*words[:cut], *(shlex.split(g['remove'])[-1] for g in group)))}")
+            cut = words.index("--") + 1 if "--" in words else len(words) - 1
+            tail = [w for g in group for w in shlex.split(g["remove"])[cut:]]
+            lines.append(f"      remove: {show_exact(sh(*words[:cut], *tail))}")
             continue
         for it in group:
             leftover_item_lines(it, lines)

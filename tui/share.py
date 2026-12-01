@@ -116,13 +116,20 @@ def main(argv):
             return rc or 0
     if len(text) > SEND:
         text = text[:SEND // 4] + f"\n[… {len(text) - SEND} characters left out here …]\n" + text[-(SEND * 3 // 4):]
+    msg = {"type": "piped", "note": args.note, "command": " ".join(args.command) if args.command else None,
+           "rc": rc, "text": text, "cwd": os.getcwd()}
+    # ipc.Hub caps encoded JSON lines at ipc.MAX_LINE UTF-8 bytes; shrink text if multi-byte/escaped chars push it over
+    cap_chars = len(text)
+    while len(ipc.encode(msg)) > ipc.MAX_LINE and cap_chars > 64:
+        cap_chars = cap_chars * 3 // 4
+        text = text[:cap_chars // 4] + "\n[… output trimmed to fit IPC limit …]\n" + text[-(cap_chars * 3 // 4):]
+        msg["text"] = text
     try:
         c = ipc.Client(state, "pipe", wait=2)
     except OSError as e:
         print(f"hoplon-share: the conversation isn't answering ({e.strerror or e}); nothing sent", file=sys.stderr)
         return 2 if rc is None else rc
-    ok = c.send({"type": "piped", "note": args.note, "command": " ".join(args.command) if args.command else None,
-                 "rc": rc, "text": text, "cwd": os.getcwd()})
+    ok = c.send(msg)
     c.close()
     lines = text.count("\n") + (not text.endswith("\n") and bool(text))
     print(f"hoplon-share: {lines} line{'s' if lines != 1 else ''} queued for your next message" if ok else
