@@ -810,6 +810,17 @@ class TestModel(unittest.TestCase):
         pt = C.progress_text({"phase": "tool", "tool": "read_file", "bytes": 20, "path": "foo\nbar"})
         self.assertNotIn("\n", pt)
 
+    def test_compacted_event_updates_context_gauge_and_shows_reason(self):
+        m = C.Model()
+        self.hello(m)
+        m.handle({"type": "compacted", "pruned": 0, "before": 5000, "after": 1200, "summary": "brief",
+                  "context": {"used": 1200, "limit": 64000, "source": "setting"}})
+        self.assertEqual(m.context, (1200, 64000))
+        self.assertIn("compacted (summarized): 5000 → 1200 tokens", text_of(m.blocks[-1], 120))
+        m.handle({"type": "compacted", "pruned": 0, "before": 1200, "after": 1200, "summary": None,
+                  "note": "nothing to compact yet", "context": {"used": 1200, "limit": 64000, "source": "setting"}})
+        self.assertIn("compact: nothing to compact yet (1200 tokens)", text_of(m.blocks[-1], 120))
+
     def test_a_tool_run_as_root_says_so_on_its_card(self):
         m = C.Model()
         self.hello(m)

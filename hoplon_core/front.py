@@ -1068,11 +1068,20 @@ def compact_act(e, m, front):
     edit = (lambda s: edit_text(s, "Compaction summary", "what the model keeps of older turns", "drop the summary")) \
         if m.get("edit") and front.repl else None
     r = e.compact(edit_summary=edit)
-    return {"pruned": r["pruned"], "before": r["before"], "after": r["after"], "summary": r["summary"]}
+    return {"pruned": r["pruned"], "before": r["before"], "after": r["after"], "summary": r["summary"],
+            "note": r["note"], "context": context_now(e)}
 
 
 def compact_show(e, m, r):
-    out = [f"pruned {r['pruned']} items: {r['before']} -> {r['after']} tokens (estimated)"]
+    if r["pruned"] == 0 and not r["summary"] and r.get("note"):
+        return [f"{r['note']} ({r['after']} tokens)"]
+    what = []
+    if r["pruned"]:
+        what.append(f"pruned {r['pruned']} items")
+    if r["summary"]:
+        what.append("summarized earlier turns")
+    head = ", ".join(what) or "compacted"
+    out = [f"{head}: {r['before']} -> {r['after']} tokens (estimated)"]
     if r["summary"]:
         out.append(f"\nSummary of older turns (sent instead of them):\n{show_exact(r['summary'])}\n")
     return out

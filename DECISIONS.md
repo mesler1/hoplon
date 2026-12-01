@@ -46,7 +46,7 @@ tests:
 | Commands in the audit log | Recorded as `command_sha256` and `command_len`, never as text, since a command you edited may hold a secret. |
 | `key_env` | Must be a plain variable name (`[A-Za-z_][A-Za-z0-9_]*`), in hoplon and in `sandbox/run`, which uses it in bash indirect expansion. |
 | Context full | The new message is not kept. Compact, then send again. |
-| Compaction | Prunes bulk older than the last 2 user turns, and summarizes only if still above 80%. The summary goes in front of the first kept message. The full history stays in the session file. |
+| Compaction | Prunes old bulk (file reads, command outputs, large write/edit payloads), keeping the last 2 user turns (or the last 4 tool results in a 1–2 turn session). If nothing was pruned or context is still above 80%, summarizes earlier turns (or a multi-step single turn) and replaces them with the summary. The full history stays in the session file. |
 | JSON while proposals are pending | `attach` is queued. Anything else gets an error with code `busy`. |
 | Coding mode over JSON | Only the `--coding` flag. There is no message for it. |
 | `write_file` into a missing directory | Creates the directory, inside the working directory only. |
