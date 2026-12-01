@@ -53,7 +53,7 @@ def full_version(build):
 
 
 VERSION = full_version(globals().get("BUILD"))   # the launcher and the remote bootstrap set BUILD
-PROTOCOL = 1
+PROTOCOL = 2                   # --json: goes up when a message or field is renamed, removed or changes meaning
 STEP_LIMIT = 50                # model steps in a row nobody decides anything in (max_steps)
 READ_CAP = 256 * 1024          # bytes per read_file
 WRITE_CAP = 1024 * 1024        # bytes per write_file / edit result
