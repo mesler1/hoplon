@@ -167,7 +167,11 @@ def view(st, w, sel):
         for pl in sets[:8]:
             add([(fit(clean(pl.get("name", "?")) + (" · /tools %s pane" % clean(pl.get("name", "?"))
                                                     if pl.get("pane") else ""), w), D)])
-            add([(fit("  " + ", ".join(clean(c) for c in pl.get("tools") or []), w), Q)])
+            add([(fit("  from " + clean(str(pl.get("source", "?"))), w), Q)])
+            if pl.get("hidden"):
+                add([(fit("  hides a set of the same name · /tools", w), Q)])
+            add([(fit("  " + ", ".join(clean(str(t.get("name", "?"))) + (" (asks)" if t.get("asks") else "")
+                                       for t in pl.get("tools") or [] if isinstance(t, dict)), w), Q)])
     panels = st.get("panels") or []
     if panels:
         head("PANELS")
@@ -175,6 +179,11 @@ def view(st, w, sel):
             name = clean(str(p.get("name", "?")))
             un = bool(p.get("unlocked"))
             add([(fit(f"▲ {'🔓' if un else '🔒'} {name} · {'unlocked' if un else 'locked'}", w), W if un else Q)])
+            add([(fit("  from " + clean(str(p.get("source", "?"))), w), Q)])
+            fns = [f for f in p.get("functions") or [] if isinstance(f, dict)]
+            if fns:
+                add([(fit("  " + ", ".join(clean(str(f.get("name", "?"))) + (" (asks)" if f.get("asks") else "")
+                                           for f in fns), w), Q)])
         add([("/panel NAME lock|unlock", Q)])
     head("COMMANDS")
     cmds = st.get("commands") or []

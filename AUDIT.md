@@ -59,20 +59,25 @@ touch the system, and each part uses only the parts before it.
 | Claim | Kept by | Shown by |
 | --- | --- | --- |
 | A changed tool set is refused | `tools.py: ToolSet.__init__`<br>`tools.py: tool_set_status` | `test_tools.TestBlessing.test_blessed_is_enabled_and_changes_are_refused` |
-| A value fills one argument; no shell | `tools.py: TrustedTool.build`<br>`tools.py: run_program` | `test_tools.TestRunning.test_a_loose_value_stays_one_argument` |
-| Values that break the rules are refused, not cleaned | `tools.py: TrustedParam.check` | `test_tools.TestRunning.test_awkward_values_are_refused_and_nothing_runs` |
-| A path is resolved, then checked | `tools.py: TrustedParam.check_path` | `test_tools.TestManifest.test_a_path_is_resolved_then_checked` |
-| No value may start with `-` | `tools.py: TrustedParam.check`<br>`tools.py: TrustedParam.__init__` | `test_tools.TestManifest.test_option_like_values_are_refused_whatever_the_pattern` |
+| A value fills one argument; no shell | `tools.py: SetTool.build`<br>`tools.py: run_program` | `test_tools.TestRunning.test_a_loose_value_stays_one_argument` |
+| Values that break the rules are refused, not cleaned | `tools.py: ToolParam.check` | `test_tools.TestRunning.test_awkward_values_are_refused_and_nothing_runs` |
+| A path is resolved, then checked | `tools.py: ToolParam.check_path` | `test_tools.TestManifest.test_a_path_is_resolved_then_checked` |
+| No value may start with `-` | `tools.py: ToolParam.check`<br>`tools.py: ToolParam.__init__` | `test_tools.TestManifest.test_option_like_values_are_refused_whatever_the_pattern` |
 | The program is found in `search`, never `PATH` | `tools.py: trusted_binary` | `test_tools.TestBinary.test_resolved_from_search_never_from_path` |
-| A program replaced after loading is refused | `tools.py: TrustedTool.changed`<br>`gate.py: Gate.run_trusted` | `test_tools.TestRunning.test_a_program_that_changed_is_refused` |
-| The environment is minimal | `tools.py: TrustedTool.env` | `test_tools.TestBinary.test_the_environment_is_minimal` |
-| `PATH` and `LD_*` can't be listed; `access` is required | `tools.py: ToolSet.parse`<br>`tools.py: TrustedTool.__init__` | `test_tools.TestManifest.test_limits_search_env_and_pane` |
+| A program replaced after loading is refused | `tools.py: SetTool.changed`<br>`gate.py: Gate.run_tool` | `test_tools.TestRunning.test_a_program_that_changed_is_refused` |
+| The environment is minimal | `tools.py: SetTool.env` | `test_tools.TestBinary.test_the_environment_is_minimal` |
+| `PATH` and `LD_*` can't be listed; `access` is required | `tools.py: ToolSet.parse`<br>`tools.py: SetTool.__init__` | `test_tools.TestManifest.test_limits_search_env_and_pane` |
 | A run past its time limit is killed | `tools.py: run_program` | `test_tools.TestRunning.test_timeout_kills_the_program` |
 | A write asks every time | `gate.py: Gate.standing` | `test_tools.TestRunning.test_not_read_only_asks_every_time` |
-| A tool that uses the network asks, reads too | `tools.py: TrustedTool.plain` | `test_tools.TestBlessing.test_a_tool_that_uses_the_network_asks_even_to_read` |
-| A tool run as root asks, reads too, and is listed apart | `tools.py: TrustedTool.plain`<br>`tools.py: ToolSet.summary` | `test_tools.TestBlessing.test_a_tool_run_as_root_is_listed_apart_and_asks_even_to_read` |
+| A tool that uses the network asks, reads too | `tools.py: SetTool.plain` | `test_tools.TestBlessing.test_a_tool_that_uses_the_network_asks_even_to_read` |
+| A tool run as root asks, reads too, and is listed apart | `tools.py: SetTool.plain`<br>`tools.py: ToolSet.summary` | `test_tools.TestBlessing.test_a_tool_run_as_root_is_listed_apart_and_asks_even_to_read` |
 | A run you ask for won't run a root tool that asks | `gate.py: Gate.run_user` | none |
-| Output is masked for the endpoint key | `gate.py: Gate.run_trusted` | `test_tools.TestRunning.test_the_endpoint_key_is_masked` |
+| Each run logs where its set was found and who asked | `gate.py: Gate.run_tool` | `test_tools.TestRunning.test_read_only_runs_without_asking_and_arguments_stay_whole` |
+| Every proposal says where its tool comes from | `gate.py: Proposal.event`<br>`gate.py: Kind.__init__` | `test_invariants.TestTable.test_every_kind_says_where_its_tool_comes_from` |
+| A set's source is shown short, and a set of the same name found later is listed as hidden | `tools.py: source_path`<br>`tools.py: find_tool_sets`<br>`front.py: tool_set_lines` | `test_tools.TestBlessing.test_each_set_says_where_it_was_found_and_what_it_hides` |
+| A panel's function names its panel only if its tool name matches, and its answer is logged with it | `gate.py: Gate.registered_origin`<br>`gate.py: Gate.perform_external` | `test_panels.TestFound.test_a_panels_function_says_which_panel_and_where_it_was_found`<br>`test_panels.TestInHoplonTui.test_open_unlock_read_and_lock` |
+| Each card names the tool and its source | `tui/conversation.py: tool_label`<br>`tui/conversation.py: Card.title` | `test_panels.TestLockVisibility.test_card_place_distinguishes_panel_and_other_external_tools` |
+| Output is masked for the endpoint key | `gate.py: Gate.run_tool` | `test_tools.TestRunning.test_the_endpoint_key_is_masked` |
 | A panel opens only once blessed, as a whole directory | `tools.py: panel_rows`<br>`config.py: bless` | `test_panels.TestFound.test_listed_with_its_state_and_blessed_as_a_whole` |
 | A locked panel's tools are refused without reaching it | `tui/features/panels.py: Panels.external` | `test_panels.TestFeature.test_the_model_reaches_nothing_while_it_is_locked` |
 | An unlocked panel's changing function asks each time | `tui/features/panels.py: Panels.external`<br>`tui/conversation.py: Model.decide` | `test_panels.TestFeature.test_a_changing_function_asks_and_a_decline_reaches_neither` |

@@ -449,12 +449,15 @@ def remote_items(raw, kind, bad):
         raise bad(f"'{kind}s' must be a list")
     out = {}
     for item in raw:
-        keys = {"name", "hash", "files"} | ({"auto"} if kind == "tool_set" else set())
+        keys = {"name", "hash", "files"} | ({"auto", "source"} if kind == "tool_set" else set())
         if not isinstance(item, dict) or not {"name", "hash", "files"} <= set(item) <= keys:
             raise bad(f"each {kind} must have exactly 'name', 'hash' and 'files'"
-                      + (" (and optionally 'auto')" if kind == "tool_set" else ""))
+                      + (" (and optionally 'auto' and 'source')" if kind == "tool_set" else ""))
         if not isinstance(item.get("auto", []), list) or not all(isinstance(x, str) for x in item.get("auto", [])):
             raise bad(f"{kind} '{one_line(str(item['name']))[0]}': 'auto' must be a list of tool names")
+        src = item.get("source", "")
+        if not isinstance(src, str) or len(src) > 200 or one_line(src)[0] != src:
+            raise bad(f"{kind} '{one_line(str(item['name']))[0]}': 'source' must be one line of at most 200 characters")
         name, files = item["name"], item["files"]
         if (not isinstance(name, str) or not NAME_RE.fullmatch(name) or name in out
                 or (kind == "skill" and not SKILL_NAME.fullmatch(name))):
@@ -482,7 +485,7 @@ def remote_items(raw, kind, bad):
                 raise bad(f"skill '{name}' has no SKILL.md")
             out[name] = Skill(name, label, data)
         else:
-            out[name] = ToolSet(name, label, data)
+            out[name] = ToolSet(name, label, data, source=f"{src} on your machine" if src else "your machine")
             if out[name].error:
                 raise bad(f"tool set '{name}': {out[name].error}")
             out[name].allow_auto(item.get("auto", []))
@@ -580,6 +583,7 @@ def export_items(cfg, kind, names):
                     "files": {rel: base64.b64encode(b).decode() for rel, b in sorted(item.files.items())}})
         if kind == "tool_set":
             out[-1]["auto"] = cfg.blessed().get(item.path, {}).get("auto", [])
+            out[-1]["source"] = item.source
     return out
 
 
@@ -733,7 +737,7 @@ def bless(cfg, path, ask, view=None):
         return False
     if os.path.isdir(path) and tset and tset.askers():
         print("Tools that write, tools that use the network, and tools that run as another user ask you every "
-              "time. You can let some of them run without asking; every run is still logged as trusted_run.")
+              "time. You can let some of them run without asking; every run is still logged as tool_run.")
         entry["auto"] = [c.name for c in tset.askers()
                          if ask(f"Let the model run {one_line(c.name)[0]} ({one_line(c.shown())[0]})"
                                 + (f" AS {one_line(c.as_user)[0].upper()}" if c.as_user else "")
@@ -817,12 +821,6 @@ def bless_hook(cfg, ask):
     cfg.audit.log("bless", path=path, kind="hook", hash=h)
     print("Blessed.")
     return True
-
-
-def short_path(path):
-    home = os.path.expanduser("~")
-    shown = "~" + path[len(home):] if home != "/" and path.startswith(home + "/") else path
-    return one_line(shown)[0]
 
 
 class Notifier:

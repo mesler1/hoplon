@@ -327,6 +327,13 @@ def one_line(text):
     return "".join(out), flagged
 
 
+def short_path(path):
+    """A path to show, on one line, with your home directory as ~."""
+    home = os.path.expanduser("~")
+    shown = "~" + path[len(home):] if home != "/" and path.startswith(home + "/") else path
+    return one_line(shown)[0]
+
+
 def plain_text(text):
     """text git and a terminal can take: control characters other than newline and tab dropped, and unpaired
     surrogates (which no encoding takes) replaced."""

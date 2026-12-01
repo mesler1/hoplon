@@ -183,8 +183,14 @@ whole of what the model and the user's panes can run.
   it runs must follow as an absolute path. `pkexec`, `su` and `sudoedit` are refused. hoplon checks the escalating
   program and the program it runs like any other, by its real path; your sudoers (or doas.conf) rule should
   allow exactly those commands. Placeholders still can't start with `-`, so the model can't add options to sudo.
-- **Audit.** Each run (or refusal) is logged as `trusted_run`: tool set, tool, the validated values, who asked
-  (`model` or `user`), exit code, time, bytes, whether it was cached or rate limited, and the program's path.
+- **Audit.** Each run (or refusal) is logged as `tool_run`: tool set, tool, where the set was found (`source`,
+  as listings show it, and `dir`, its full path), the validated values, who asked (`by`: `model` or `user`), exit
+  code, time, bytes, whether it was cached or rate limited, and the program's path.
+- **Shown with where it comes from.** Every call on screen names the tool and its source: `slurm › queue (tool
+  set)`, `todo › add (panel)`, `read_file (built-in)`, `command (open)`; a tool set's or panel's card also says
+  where it was found (`from ~/.config/hoplon/tools/slurm`). hoplon uses the first set of a name it finds, and when
+  a later directory holds one of the same name, listings say it is hidden, so a copy you didn't mean to use doesn't
+  pass for the one you blessed unnoticed. A panel's function names its panel only if its tool name matches.
   Output is masked for the endpoint key and secret patterns, cut, and escaped wherever it is shown.
 - **No options.** No parameter value may start with `-`, whatever its pattern says, so the model can't pass the program an option
   (another cluster, an output file, a format). A pattern, enum value or number range that would allow one is
@@ -216,7 +222,7 @@ without reaching the panel. Unlocked (`/panel NAME unlock`), its functions are t
 gate's `external` proposals: one the panel marks read-only is answered without asking, and any other (a panel that
 doesn't say counts as changing) asks you on its card each time. Locking or closing it takes the tools back
 (`unregister_tools`). hoplon masks secrets in each answer and caps it before the model gets it, and logs each one
-(`external_result`); it can't check that a "read-only" function changes nothing: that is the panel's word, which you
+(`external_result`, with the panel, the function and where the panel is); it can't check that a "read-only" function changes nothing: that is the panel's word, which you
 blessed. A panel draws itself, so escaping what it shows is its own job (`tui/panelkit.py` cleans what it draws).
 
 hoplon-tui's `/bless PATH` (and `/panel install DIR`, after copying the panel into place) blesses nothing itself: it

@@ -105,6 +105,7 @@ class TestRemoteConfigExport(Tmp):
         self.assertEqual(sa["hash"], G.hash_skill(a)[0])
         self.assertEqual(out["tool_sets"][0]["hash"], G.hash_skill(pl)[0])
         self.assertEqual(out["tool_sets"][0]["auto"], [])
+        self.assertEqual(out["tool_sets"][0]["source"], G.source_path(pl))     # where it was found, shown there
         with open(os.path.join(home, "audit.log")) as f:
             rec = [json.loads(x) for x in f if "remote_config_export" in x][-1]
         self.assertEqual(rec["skills"], {"a": sa["hash"], "b": out["skills"][1]["hash"]})
@@ -141,9 +142,12 @@ class TestRemoteConfigLine(Tmp):
         wplug = {"tools.json": json.dumps({"name": "w", "tools": {
             "x": {"describe": "d", "argv": ["true"], "access": "write", "network": "none"},
             "y": {"describe": "d", "argv": ["true"], "access": "write", "network": "none"}}})}
-        _, _, got = self.parse(tool_sets=[dict(self.entry("w", wplug), auto=["x"])])
+        _, _, got = self.parse(tool_sets=[dict(self.entry("w", wplug), auto=["x"], source="~/.config/hoplon/tools/w")])
         self.assertEqual((got["tool_sets"]["w"].tools["x"].auto, got["tool_sets"]["w"].tools["y"].auto),
                          (True, False))
+        self.assertEqual(got["tool_sets"]["w"].source, "~/.config/hoplon/tools/w on your machine")
+        self.assertEqual(got["tool_sets"]["w"].tools["x"].source, "~/.config/hoplon/tools/w on your machine")
+        self.assertEqual(offered["tool_sets"]["pl"].source, "your machine")       # a sender that doesn't say where
         self.assertEqual(self.parse()[2], {"skills": {}, "tool_sets": {}, "session": None})
         with open(self.path("audit.log")) as f:
             rec = json.loads(f.readline())
@@ -161,6 +165,8 @@ class TestRemoteConfigLine(Tmp):
                            ({"skills": [dict(good, extra=1)]}, "exactly"),
                            ({"skills": {"s": good}}, "must be a list"),
                            ({"tool_sets": [dict(badname, auto="x")]}, "'auto' must be a list"),
+                           ({"tool_sets": [dict(badname, source="a\x1b[2Jb")]}, "'source' must be one line"),
+                           ({"skills": [dict(good, source="x")]}, "exactly"),
                            ({"skills": [dict(good, auto=[])]}, "exactly"),
                            ({"tool_sets": [badname]}, "tool set 'pl'")):
             with self.assertRaises(G.HoplonError) as e:

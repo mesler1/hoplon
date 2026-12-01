@@ -18,9 +18,24 @@ controls which program runs with which arguments, not what that program does. Bl
 its read tools really only look (`squeue` does; a script you haven't read might not). `"access": "write"` (it changes something) asks every time, like a
 write, unless you let it run without asking: after you accept a set, blessing asks you about each write
 tool (and each one that uses the network or runs as another user), and the answer is kept with the blessing (`auto`), so a changed set asks again. Every run is logged as
-`trusted_run` either way. You (a hoplon-tui pane, through the `run` message)
+`tool_run` either way, with `set`, `tool`, `source` (where the set was found, as listings show it), `dir` (its full
+path) and `by` (`model` or `user`). You (a hoplon-tui pane, through the `run` message)
 can run the same tools with the same checks and limits. You decided once, at blessing time, exactly these
 programs with exactly these inputs.
+
+## Where a set comes from
+
+hoplon looks for tool sets in `~/.config/hoplon/tools/`, then in each directory of config.json's `tool_dirs`, in
+order. The first set of a name it finds is the one used; a set of the same name further along is hidden by it.
+Listings say where each set was found, short, with your home as `~`: `from ~/.config/hoplon/tools/slurm`, or
+`from hoplon/tools/slurm` for the copy shipped with hoplon. A hidden copy is named on that line too: `; ~/more/slurm
+has a set of this name too, hidden`. To use the other copy, rename one of them. In remote mode the sets come from
+your machine, and the source says so (`~/.config/hoplon/tools/slurm on your machine`).
+
+Every call on screen names the tool and where it comes from: `slurm › queue (tool set)` for a tool set's tool,
+`todo › add (panel)` for a panel's function, `read_file (built-in)` for hoplon's own, and `command (open)` for a
+command the model only proposes. In hoplon-tui that is the card's title and the `↳` line of one that ran without
+asking; a tool set's or panel's card has a `from SOURCE` line below it. The REPL shows the same.
 
 Every tool also says where it connects over the network: `"network": "none"`, a list of destinations
 (`["the Slurm controller, slurmctld"]`, `["db.example.org:5432"]`), or `"any"`. There is no default. A read
@@ -130,8 +145,10 @@ sandbox output, and escaped wherever it is shown. `tools/slurm/` has `sinfo`, `s
 
 ## Tool sets in hoplon-tui
 
-`/tools` lists the tool sets hoplon found; `/tools NAME on|off` switches one, and `/help` and the info
-panel list the enabled ones' tools. A set's `pane` is a program in its directory (blessed with the rest of it)
+`/tools` lists the tool sets hoplon found, each with where it was found, any copy it hides, and each of its tools:
+`read-only` or `changes something`, as whom, whether it uses the network, and whether it asks. `/tools NAME on|off`
+switches one, and `/help` and the info panel list the enabled ones' tools, with their source (the info panel marks
+the tools that ask with `(asks)`). `hoplon --list-tools` and the REPL's `:tool_sets` show the same. A set's `pane` is a program in its directory (blessed with the rest of it)
 that hoplon-tui starts with `/tools NAME pane`, in a tmux pane of its own, as a tab in the right column beside
 the info panel (see "The right column" in [hoplon-tui.md](hoplon-tui.md)); the same command takes it out of the
 column and brings it back. A `.py` pane runs with hoplon-tui's Python, with `tui/` on `PYTHONPATH` so it can use

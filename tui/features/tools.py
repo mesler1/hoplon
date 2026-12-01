@@ -96,6 +96,18 @@ class ToolSets(Feature):
             pane = " · pane: /tools %s pane" % c.clean(str(r.get("name"))) if r.get("pane") else ""
             m.note(f"[{state}] {c.clean(str(r.get('name', '?')))}{status}: {c.clean(str(r.get('description', '')))}"
                    f"{pane}", c.D if r.get("enabled") else "")
+            for line in self.where(r):
+                m.note(f"      {line}", c.Q)
+            for t in r.get("tools") or []:
+                if isinstance(t, dict):
+                    m.note(f"      {c.one_row(str(t.get('name', '?'))):20} {c.tool_flag(t)}", c.Q)
+
+    def where(self, r):
+        """Where a tool set was found, and any copy of the same name it hides (the first found is the one used)."""
+        c = self.core
+        hidden = [c.one_row(h) for h in r.get("hidden") or [] if isinstance(h, str)]
+        return ([f"from {c.one_row(str(r.get('source', '?')))}"]
+                + [f"{h} has a set of this name too, hidden by this one" for h in hidden])
 
     def pane(self, m, row):
         c, name = self.core, row.get("name")
@@ -112,22 +124,23 @@ class ToolSets(Feature):
             m.actions.append(("set_pane", name, os.path.join(d, pane)))
 
     def help(self, m):
+        c = self.core
         on = [r for r in self.rows or [] if isinstance(r, dict) and r.get("enabled")]
         for r in on:
+            m.note(f"  tool set {c.one_row(str(r.get('name')))}, {'; '.join(self.where(r))}")
             for cmd in r.get("tools") or []:
                 if isinstance(cmd, dict):
-                    net = cmd.get("network")
-                    how = ("read" if cmd.get("access") == "read" else "write") \
-                        + (f", as {self.core.clean(str(cmd['as']))}" if cmd.get("as") else "") \
-                        + ("" if net in (None, "none") else ", uses the network") \
-                        + (", runs without asking" if cmd.get("auto") else ", asks")
-                    m.note(f"  {self.core.clean(str(r.get('name')))}: {self.core.clean(str(cmd.get('name')))} "
-                           f"({how}) {self.core.clean(str(cmd.get('describe', '')))}")
+                    m.note(f"    {c.one_row(str(r.get('name')))} › {c.one_row(str(cmd.get('name')))} "
+                           f"({c.tool_flag(cmd)}) {c.one_row(str(cmd.get('describe', '')))}")
 
     def snapshot(self, m, view):
-        view["tool_sets"] = [{"name": self.core.clean(str(r.get("name", "?"))),
-                              "tools": [self.core.clean(str(c.get("name", "?"))) for c in r.get("tools") or []
-                                        if isinstance(c, dict)],
+        c = self.core
+        view["tool_sets"] = [{"name": c.one_row(str(r.get("name", "?"))),
+                              "source": c.one_row(str(r.get("source", "?"))),
+                              "hidden": [c.one_row(h) for h in r.get("hidden") or [] if isinstance(h, str)],
+                              "tools": [{"name": c.one_row(str(t.get("name", "?"))), "flag": c.tool_flag(t),
+                                         "asks": not t.get("auto")}
+                                        for t in r.get("tools") or [] if isinstance(t, dict)],
                               "pane": bool(r.get("pane"))}
                              for r in self.rows or [] if isinstance(r, dict) and r.get("enabled")]
 

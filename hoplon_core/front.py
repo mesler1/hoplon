@@ -113,7 +113,28 @@ def place(kind, fields):
     if kind in ("edit", "write"):
         return "⊡ the copy" if fields.get("work") or fields.get("in_copy") else "⊡→▲ your files"
     run = {"command": "cmd", "sandbox": run_step(fields.get("network"), fields.get("in_copy"))}.get(kind)
-    return f"{where_path(sandbox_info())}/{run}" if run else {"trusted": "▲ runs live"}.get(kind, "")
+    return f"{where_path(sandbox_info())}/{run}" if run else {"tool": "▲ runs live"}.get(kind, "")
+
+
+def tool_label(ev):
+    """A proposal's tool and where it comes from, short, as hoplon-tui's cards say it: slurm › queue (tool set),
+    gpu › stats (panel), read_file (built-in), command (open)."""
+    one = lambda k: one_line(str(ev.get(k, "?")))[0]      # noqa: E731
+    return {"tool_set": lambda: f"{one('set')} › {one('tool')} (tool set)",
+            "panel": lambda: f"{one('panel')} › {one('function')} (panel)",
+            "open": lambda: "command (open)",
+            "registered": lambda: f"{one('tool')} (registered)",
+            "builtin": lambda: f"{one('tool')} (built-in)"}.get(ev.get("origin"), lambda: one("kind"))()
+
+
+def tool_flag(t):
+    """A tool set's tool in a listing (its info()): read-only or asks, and as whom and whether it uses the network."""
+    net, read = t.get("network"), t.get("access") == "read"
+    plain = read and net in (None, "none") and not t.get("as")
+    return ("read-only" if read else "changes something") \
+        + (f", as {one_line(str(t['as']))[0]}" if t.get("as") else "") \
+        + ("" if net in (None, "none") else ", uses the network") \
+        + (", asks" if not t.get("auto") else "" if plain else ", runs without asking")
 
 
 def tagged(kind, fields):
@@ -198,13 +219,13 @@ class TtyUI(PlainUI):
         self.out.flush()
 
     def show_auto(self, p):
-        if p.kind == "trusted":
+        if p.kind == "tool":
             f = p.fields
             args = ", ".join(f"{k}={v}" for k, v in f["params"].items())
             who = (f" AS {one_line(f['as_user'])[0].upper()}" if f.get("as_user") else "") + \
                 (f", connecting to {one_line(f['network'])[0]}" if f.get("network") else "")
-            eprint(f"  \u21b3 [{p.id}] {tagged(p.kind, f)}{one_line(f['set'])[0]}.{one_line(f['tool'])[0]}({show_exact(args)}){who}: "
-                   f"{show_exact(f['argv'])}")
+            eprint(f"  \u21b3 [{p.id}] {tagged(p.kind, f)}{tool_label(p.event())}{' ' + show_exact(args) if args else ''}{who}: "
+                   f"{show_exact(f['argv'])}\n    from {one_line(f['source'])[0]}")
         elif p.kind == "sandbox":
             eprint(f"  [{p.id}] {tagged(p.kind, p.fields)}sandbox, offline: {one_line(p.fields['reason'])[0]}\n    $ {show_exact(p.fields['command'])}")
         elif p.kind == "search":
@@ -224,7 +245,7 @@ class TtyUI(PlainUI):
                            f"earlier; :edits ask stops that):\n{margin(p.fields.get('diff') or '(no changes)')}\n")
             self.out.flush()
         else:
-            eprint(f"  (coding mode) {p.kind} {one_line(p.fields['path'])[0]}")
+            eprint(f"  (coding mode) {tool_label(p.event())} {one_line(p.fields['path'])[0]}")
 
     def decide(self, pending):
         for p in pending:
@@ -251,8 +272,8 @@ class TtyUI(PlainUI):
             elif p.kind == "sandbox":
                 head = (f"Run in the sandbox, with the network ON:\n    $ {show_exact(f['command'])}\n"
                         "It works on a throwaway copy of the project, but it could send what it reads anywhere.")
-            elif p.kind == "trusted":
-                head = (f"Run {one_line(f['set'])[0]}.{one_line(f['tool'])[0]} (a tool that "
+            elif p.kind == "tool":
+                head = (f"Run {tool_label(p.event())}, from {one_line(f['source'])[0]} (a tool that "
                         + ("its set says only reads" if f.get("access") == "read" else "changes something")
                         + (f", AS {one_line(f['as_user'])[0].upper()}" if f.get("as_user") else "")
                         + (f", CONNECTING TO {one_line(f['network'])[0]}" if f.get("network") else "")
@@ -973,12 +994,18 @@ def turn_skill(e, name, on):
 
 
 def tool_set_lines(rows):
+    """The REPL's :tool_sets and --list-tools: each set, where it was found (and any copy of the same name that is
+    hidden), and each of its tools, read-only or asking."""
     out = []
     for r in rows:
         out.append(f"{'*' if r['active'] else ' '} {one_line(r['name'])[0]:20} {r['status']:10} "
                    f"{one_line(r['description'])[0]}")
-        path = one_line(shlex.quote(r["path"]))[0]
-        out.append("    " + (path if r["blessed"] else f"to bless: hoplon --bless {path}"))
+        out.append(f"    from {one_line(r['source'])[0]}" + "".join(
+            f"; {one_line(h)[0]} has a set of this name too, hidden" for h in r["hidden"]))
+        for t in r["tools"]:
+            out.append(f"    {one_line(t['name'])[0]:20} {tool_flag(t)}")
+        if not r["blessed"]:
+            out.append(f"    to bless: hoplon --bless {one_line(shlex.quote(r['path']))[0]}")
     return out or ["no tool sets found"]
 
 
@@ -986,6 +1013,7 @@ def panel_lines(rows):
     out = []
     for r in rows:
         out.append(f"  {one_line(r['name'])[0]:20} {r['status']:10} {one_line(r['description'])[0]}")
+        out.append(f"    from {one_line(r['source'])[0]}")
         if not r["blessed"] and not r["error"]:
             out.append(f"    to bless: hoplon --bless {one_line(shlex.quote(r['dir']))[0]}")
     return out or ["no panels found (in ~/.config/hoplon/panels/; see docs/panels.md)"]
@@ -1868,7 +1896,7 @@ def main(argv=None):
             if args.json:
                 print(json.dumps({"type": "tool_sets", "tool_sets": rows}))
             else:
-                print("\n".join(skill_lines(rows)))
+                print("\n".join(tool_set_lines(rows)))
             return EXIT_OK
         for kind, wanted in (("endpoint", args.list_endpoints), ("profile", args.list_profiles)):
             if wanted:

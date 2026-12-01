@@ -329,7 +329,7 @@ class TestPlace(unittest.TestCase):
             self.assertEqual(G.place("command", {}), "hoplon/cmd")
             self.assertEqual(G.place("sandbox", {"network": True}), "hoplon/📦🌐run")
             self.assertEqual(G.place("sandbox", {"in_copy": True}), "hoplon/📦work/📦run")
-        self.assertEqual(G.place("trusted", {}), "▲ runs live")
+        self.assertEqual(G.place("tool", {}), "▲ runs live")
         self.assertEqual(G.tagged("read", {}), "")
         for env, sb, want in (("", None, "hoplon"), ("", {"name": "podman"}, "📦🌐hoplon"),
                               ("📦🌐hoplon", {"name": "podman"}, "📦🌐hoplon"),       # sandbox/run said so

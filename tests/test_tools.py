@@ -250,7 +250,7 @@ class TestManifest(ToolSetBase):
         open(os.path.join(out, "secret.txt"), "w").close()
         os.symlink(os.path.join(out, "secret.txt"), os.path.join(top, "link"))
         os.symlink(os.path.join(top, "sub"), os.path.join(top, "sublink"))
-        rule = G.TrustedParam({"path": {"under": [top], "files": [os.path.join(top, "id_rsa")]}}, "p")
+        rule = G.ToolParam({"path": {"under": [top], "files": [os.path.join(top, "id_rsa")]}}, "p")
         real = os.path.realpath
         self.assertEqual(rule.check(os.path.join(top, "a.txt")), real(os.path.join(top, "a.txt")))
         self.assertEqual(rule.check(os.path.join(top, "sublink", "b.txt")), real(os.path.join(top, "sub", "b.txt")))
@@ -266,7 +266,7 @@ class TestManifest(ToolSetBase):
                 with self.assertRaises(ValueError) as cm:
                     rule.check(value)
                 self.assertIn(why, str(cm.exception))
-        new = G.TrustedParam({"path": {"under": [top], "new": True}}, "p")
+        new = G.ToolParam({"path": {"under": [top], "new": True}}, "p")
         self.assertEqual(new.check(os.path.join(top, "fresh.txt")), real(os.path.join(top, "fresh.txt")))
         with self.assertRaises(ValueError) as cm:
             new.check(os.path.join(top, "nodir", "fresh.txt"))
@@ -274,7 +274,7 @@ class TestManifest(ToolSetBase):
         self.assertIn(f"a path under {top}", new.schema()["description"])
 
     def test_a_host_is_one_of_the_list(self):
-        rule = G.TrustedParam({"host": ["login1", "login2.example.org"], "describe": "a login node"}, "p")
+        rule = G.ToolParam({"host": ["login1", "login2.example.org"], "describe": "a login node"}, "p")
         self.assertEqual(rule.check("login2.example.org"), "login2.example.org")
         with self.assertRaises(ValueError):
             rule.check("login3")
@@ -295,7 +295,7 @@ class TestManifest(ToolSetBase):
         self.assertEqual(values, {"file": os.path.realpath(os.path.join(top, "real", "x.log"))})
 
     def test_option_like_values_are_refused_whatever_the_pattern(self):
-        rule = G.TrustedParam({"pattern": "^[a-z]{1,9}$"}, "p")
+        rule = G.ToolParam({"pattern": "^[a-z]{1,9}$"}, "p")
         rule.rx = re.compile(".+")                     # as if a pattern had slipped through the load-time check
         for value in ("-M", "--format=%x", "-"):
             with self.assertRaises(ValueError):
@@ -550,21 +550,21 @@ class TestBlessing(ToolSetBase):
 
     def test_unblessed_is_not_enabled(self):
         eng, notes = self.engine()
-        self.assertEqual(eng.trusted, {})
+        self.assertEqual(eng.set_tools, {})
         self.assertIn("unblessed", notes[0])
         self.assertEqual([t["function"]["name"] for t in eng.tools()], [t["function"]["name"] for t in G.TOOLS])
 
     def test_blessed_is_enabled_and_changes_are_refused(self):
         bless_set(self.home, self.dir)
         eng, notes = self.engine()
-        self.assertEqual((notes, sorted(eng.trusted)[:2]), ([], ["fake__big", "fake__cached"]))
+        self.assertEqual((notes, sorted(eng.set_tools)[:2]), ([], ["fake__big", "fake__cached"]))
         names = [t["function"]["name"] for t in eng.tools()]
         self.assertIn("fake__queue", names)
         self.assertIn("# Tool sets", eng.system()["content"])
         self.manifest["tools"]["queue"]["argv"] = ["fakeq", "-x", "{user}", "--fmt={fmt}"]
         write_json(os.path.join(self.dir, "tools.json"), self.manifest)
         eng2, notes = self.engine()
-        self.assertEqual(eng2.trusted, {})
+        self.assertEqual(eng2.set_tools, {})
         self.assertIn("changed", notes[0])
         self.manifest = json.load(open(os.path.join(self.dir, "tools.json")))
         open(os.path.join(self.dir, "extra.txt"), "w").write("x")          # any file of the directory counts
@@ -573,14 +573,14 @@ class TestBlessing(ToolSetBase):
     def test_nothing_enabled_no_tools_no_prompt(self):
         bless_set(self.home, self.dir)
         eng, _ = self.engine(())
-        self.assertEqual(eng.trusted, {})
+        self.assertEqual(eng.set_tools, {})
         self.assertNotIn("Tools", eng.system()["content"])
 
     def test_a_program_in_a_group_writable_directory_refuses_the_tool_set(self):
         bless_set(self.home, self.dir)
         os.chmod(self.bin, 0o770)
         eng, notes = self.engine()
-        self.assertEqual(eng.trusted, {})
+        self.assertEqual(eng.set_tools, {})
         self.assertIn("writable by group or others", notes[0])
 
     def test_tool_name_collisions(self):
@@ -630,6 +630,25 @@ class TestBlessing(ToolSetBase):
                          ("fake", "blessed", True, True))
         self.assertEqual(rows[0]["tools"][0]["name"], "queue")
 
+    def test_each_set_says_where_it_was_found_and_what_it_hides(self):
+        """The first directory searched wins; a set of the same name further on is listed as hidden by it."""
+        bless_set(self.home, self.dir)
+        more = self.set_dir(self.path("more"))
+        write_json(os.path.join(self.home, "config.json"), {"tool_dirs": [self.path("more"), self.path("more")]})
+        cfg = G.Config(self.home)
+        found = G.find_tool_sets(cfg)["fake"]
+        self.assertEqual((found.path, found.source, found.hidden), (self.dir, G.source_path(self.dir), [more]))
+        row = G.tool_set_rows(cfg, ["fake"])[0]
+        self.assertEqual((row["source"], row["hidden"]), (G.source_path(self.dir), [more]))
+        lines = G.tool_set_lines([row])
+        self.assertIn(f"    from {G.source_path(self.dir)}; {more} has a set of this name too, hidden", lines)
+        self.assertIn(f"    {'queue':20} read-only", lines)
+        self.assertIn(f"    {'kill':20} changes something, asks", lines)
+        self.assertEqual(found.tools["queue"].source, G.source_path(self.dir))
+        with mock.patch.dict(os.environ, {"HOME": self.path("more")}):     # your home is always ~
+            self.assertEqual(G.source_path(more), "~/fake")
+        self.assertEqual(G.source_path(os.path.join(REPO, "tools", "slurm")), "hoplon/tools/slurm")   # shipped
+
     def test_bless_shows_the_tools(self):
         out = io.StringIO()
         with mock.patch.object(sys, "stdout", out):
@@ -658,7 +677,7 @@ class TestBlessing(ToolSetBase):
         self.assertIn("Let the model run kill (fakeq kill {id}) without asking you?", asked[1])
         self.assertEqual(self.cfg.blessed()[self.dir]["auto"], ["kill"])
         eng, _ = self.engine()
-        kill = eng.trusted["fake__kill"]
+        kill = eng.set_tools["fake__kill"]
         self.assertTrue(kill.auto)
         self.assertIn("runs without asking, as the user chose", kill.schema("h")["function"]["description"])
         self.assertEqual(G.tool_set_rows(self.cfg, ["fake"])[0]["tools"][2]["name"], "kill")
@@ -669,9 +688,9 @@ class TestBlessing(ToolSetBase):
             G.bless(self.cfg, self.dir, lambda q: next(answers))
         self.assertEqual(self.cfg.blessed()[self.dir]["auto"], [])
         eng, _ = self.engine()
-        self.assertFalse(eng.trusted["fake__kill"].auto)
-        self.assertTrue(eng.trusted["fake__queue"].auto)
-        self.assertIn("the user is asked first", eng.trusted["fake__kill"].schema("h")["function"]["description"])
+        self.assertFalse(eng.set_tools["fake__kill"].auto)
+        self.assertTrue(eng.set_tools["fake__queue"].auto)
+        self.assertIn("the user is asked first", eng.set_tools["fake__kill"].schema("h")["function"]["description"])
         with mock.patch.object(sys, "stdout", io.StringIO()):     # declined: nothing is recorded, nothing more asked
             self.assertFalse(G.bless(self.cfg, self.dir, lambda q: False))
 
@@ -700,7 +719,7 @@ class TestBlessing(ToolSetBase):
         self.assertIn(f"Let the model run status (sudo -n {self.svc} status {{unit}}) AS ROOT without asking",
                       asked[2])
         eng, _ = self.engine()
-        status = eng.trusted["fake__status"]
+        status = eng.set_tools["fake__status"]
         self.assertEqual((status.as_user, status.auto), ("root", False))
         self.assertIn("read-only; runs as root; the user is asked first",
                       status.schema("h")["function"]["description"])
@@ -718,9 +737,9 @@ class TestBlessing(ToolSetBase):
             G.bless(self.cfg, self.dir, lambda q: True)
         self.assertEqual(sorted(self.cfg.blessed()[self.dir]["auto"]), ["kill", "status"])
         eng, _ = self.engine()
-        self.assertTrue(eng.trusted["fake__status"].auto)
+        self.assertTrue(eng.set_tools["fake__status"].auto)
         self.assertIn("runs as root; runs without asking, as the user chose",
-                      eng.trusted["fake__status"].schema("h")["function"]["description"])
+                      eng.set_tools["fake__status"].schema("h")["function"]["description"])
         r = eng.run_user("fake", "status", {"unit": "cron"})
         self.assertEqual(r["output"], f"as root: -n {self.svc} status cron\n")
         os.utime(self.svc, ns=(1, 1))                                # what sudo runs changed: refused
@@ -751,15 +770,15 @@ class TestBlessing(ToolSetBase):
         self.assertIn("CONNECTING TO ANY host", asked[3])
         self.assertEqual(self.cfg.blessed()[self.dir]["auto"], ["net"])
         eng, _ = self.engine()
-        net, anywhere, queue = (eng.trusted[f"fake__{n}"] for n in ("net", "anywhere", "queue"))
+        net, anywhere, queue = (eng.set_tools[f"fake__{n}"] for n in ("net", "anywhere", "queue"))
         self.assertEqual((net.auto, anywhere.auto, queue.auto), (True, False, True))
         self.assertIn("read-only; connects to ANY host; the user is asked first",
                       anywhere.schema("h")["function"]["description"])
         self.assertIn("connects to ctl.example:6817; runs without asking, as the user chose",
                       net.schema("h")["function"]["description"])
-        p = eng.build_trusted("p1", "c1", {}, "", "fake__anywhere")
+        p = eng.build_tool("p1", "c1", {}, "", "fake__anywhere")
         self.assertEqual((p.auto, p.fields["network"]), (False, "ANY host"))
-        self.assertNotIn("network", eng.build_trusted("p2", "c2", {"user": "alice", "fmt": "long"}, "",
+        self.assertNotIn("network", eng.build_tool("p2", "c2", {"user": "alice", "fmt": "long"}, "",
                                                       "fake__queue").fields)
         row = [c for c in G.tool_set_rows(self.cfg, ["fake"])[0]["tools"] if c["name"] == "net"][0]
         self.assertEqual(row["network"], ["ctl.example:6817"])
@@ -817,11 +836,11 @@ class TestRunning(ToolSetBase):
         ep = G.Endpoint({"name": "t", "base_url": "http://127.0.0.1:1/v1", "model": "m"}, "t.json")
         self.eng = G.Engine(self.cfg, ep, G.Session(self.cfg), self.ui, client=object(), tool_sets=["fake"])
         self.assertEqual(self.ui.results, [])
-        self.assertTrue(self.eng.trusted)
+        self.assertTrue(self.eng.set_tools)
 
     def audit(self):
         with open(os.path.join(self.home, "audit.log")) as f:
-            return [json.loads(x) for x in f if '"trusted_run"' in x]
+            return [json.loads(x) for x in f if '"tool_run"' in x]
 
     def model(self, name, **args):
         p = self.eng.make_proposal({"id": "c1", "function": {"name": name, "arguments": json.dumps(args)}})
@@ -831,7 +850,7 @@ class TestRunning(ToolSetBase):
     def test_read_only_runs_without_asking_and_arguments_stay_whole(self):
         self.ui.answer = "never asked"
         p, told = self.model("fake__queue", user="alice", fmt="long")
-        self.assertEqual((p.kind, p.auto, p.decision), ("trusted", True, "accept"))
+        self.assertEqual((p.kind, p.auto, p.decision), ("tool", True, "accept"))
         self.assertEqual(self.ui.autos, [p])
         self.assertEqual(p.event()["argv"], "fakeq -u alice --fmt=long")
         self.assertEqual({k: v for k, v in p.event().items() if k in ("set", "tool", "params", "access")},
@@ -842,8 +861,11 @@ class TestRunning(ToolSetBase):
         self.assertEqual(self.ui.results[0][1:3][0], "error")          # exit 3
         self.assertEqual(self.ui.results[0][3]["exit"], 3)
         rec = self.audit()[0]
-        self.assertEqual([rec[k] for k in ("set", "tool", "source", "exit", "cached", "rate_limited")],
+        self.assertEqual([rec[k] for k in ("set", "tool", "by", "exit", "cached", "rate_limited")],
                          ["fake", "queue", "model", 3, False, False])
+        where = os.path.join(self.home, "tools", "fake")                  # where the set was found, as shown
+        self.assertEqual((rec["source"], rec["dir"]), (G.source_path(where), where))
+        self.assertEqual((p.event()["origin"], p.event()["source"]), ("tool_set", G.source_path(where)))
         self.assertEqual(rec["params"], {"user": "alice", "fmt": "long"})
         self.assertTrue(rec["binary"].endswith("/fakeq"))
         self.assertGreater(rec["bytes"], 10)
@@ -870,7 +892,7 @@ class TestRunning(ToolSetBase):
 
     def test_not_read_only_asks_every_time(self):
         p, told = self.model("fake__kill", id=5)
-        self.assertEqual((p.kind, p.auto, p.decision, told), ("trusted", False, "decline", "declined by the user"))
+        self.assertEqual((p.kind, p.auto, p.decision, told), ("tool", False, "decline", "declined by the user"))
         self.assertEqual(self.calls(), [])
         self.ui.answer = "accept"
         p, told = self.model("fake__kill", id="5")
@@ -887,7 +909,7 @@ class TestRunning(ToolSetBase):
         bless_set(self.home, os.path.join(self.home, "tools", "fake"))
         self.eng.set_tool_set("fake", True)
         p, told = self.model("fake__status", unit="nginx")
-        self.assertEqual((p.kind, p.auto, p.decision, told), ("trusted", False, "decline", "declined by the user"))
+        self.assertEqual((p.kind, p.auto, p.decision, told), ("tool", False, "decline", "declined by the user"))
         self.assertEqual(p.event()["as_user"], "root")
         self.assertNotIn("as_user", self.model("fake__queue", user="a", fmt="short")[0].event())
         self.ui.answer = "accept"
@@ -896,7 +918,7 @@ class TestRunning(ToolSetBase):
 
     def test_plain_ui_offers_nothing(self):
         self.eng.ui = G.PlainUI()
-        self.assertEqual(self.eng.trusted_tools(), {})
+        self.assertEqual(self.eng.offered_set_tools(), {})
         self.assertNotIn("fake__queue", [t["function"]["name"] for t in self.eng.tools()])
         p = self.eng.make_proposal({"id": "c", "function": {"name": "fake__queue", "arguments": "{}"}})
         self.assertEqual(p.kind, "invalid")
@@ -938,11 +960,11 @@ class TestRunning(ToolSetBase):
         self.assertIsNone(self.eng.run_user("fake", "paced", {})["error"])
 
     def test_global_cap_per_minute(self):
-        for i in range(G.TRUSTED_PER_MINUTE):
+        for i in range(G.TOOL_RUNS_PER_MINUTE):
             self.assertIsNone(self.eng.run_user("fake", "job", {"id": i + 1})["error"], i)
         r = self.eng.run_user("fake", "job", {"id": 99})
         self.assertRegex(r["error"], r"^rate limited: try again in \d+ s$")
-        self.assertEqual(len(self.calls()), G.TRUSTED_PER_MINUTE)
+        self.assertEqual(len(self.calls()), G.TOOL_RUNS_PER_MINUTE)
         self.eng.runs = G.collections.deque(t - 61 for t in self.eng.runs)       # a minute later
         self.assertIsNone(self.eng.run_user("fake", "job", {"id": 99})["error"])
 
@@ -953,7 +975,7 @@ class TestRunning(ToolSetBase):
         self.assertEqual((r["exit"], r["note"]), (None, "timed out after 1 s"))
         p, told = self.model("fake__slow")
         self.assertTrue(told.startswith("timed out after 1 s"), told)
-        self.assertEqual([(a["source"], a["exit"], a["note"]) for a in self.audit()],
+        self.assertEqual([(a["by"], a["exit"], a["note"]) for a in self.audit()],
                          [("user", None, "timed out after 1 s"), ("model", None, "timed out after 1 s")])
 
     def test_a_tool_ignoring_term_is_killed(self):
@@ -1016,7 +1038,7 @@ class TestRunning(ToolSetBase):
     def test_the_user_runs_with_the_same_checks(self):
         r = self.eng.run_user("fake", "kill", {"id": 7})          # not read-only: the user decided by clicking
         self.assertEqual((r["exit"], self.calls()[0]["args"]), (3, ["kill", "7"]))
-        self.assertEqual(self.audit()[0]["source"], "user")
+        self.assertEqual(self.audit()[0]["by"], "user")
         with self.assertRaises(G.HoplonError) as cm:
             self.eng.run_user("fake", "job", {"id": "1;ls"})
         self.assertEqual(cm.exception.kind, "bad_params")
@@ -1036,7 +1058,9 @@ class TestRunning(ToolSetBase):
             ui.show_auto(p)
             ui.result(p, "ok", "exit 0 in 5 ms", output="line\x1b[2J\n", exit=0)
         text = err.getvalue()
-        self.assertIn("↳ [p1] ▲ runs live · fake.queue(user=alice, fmt=long): fakeq -u alice --fmt=long", text)
+        self.assertIn("↳ [p1] ▲ runs live · fake › queue (tool set) user=alice, fmt=long: fakeq -u alice --fmt=long",
+                      text)
+        self.assertIn(f"    from {G.source_path(os.path.join(self.home, 'tools', 'fake'))}\n", text)
         self.assertIn("\\x1b[2J", text)
         self.assertNotIn("\x1b", text)
 
@@ -1093,7 +1117,7 @@ class TestJson(ToolSetBase):
             g = self.start(api)
             g.send({"type": "user", "text": "who is queued?"})
             p = g.until("proposal")
-            self.assertEqual((p["kind"], p["auto"], p["argv"]), ("trusted", True, "fakeq -u alice --fmt=short"))
+            self.assertEqual((p["kind"], p["auto"], p["argv"]), ("tool", True, "fakeq -u alice --fmt=short"))
             r = g.until("result")
             self.assertEqual((r["status"], r["exit"]), ("error", 3))
             self.assertIn("result -u alice --fmt=short", r["output"])
@@ -1129,7 +1153,7 @@ class TestJson(ToolSetBase):
             g = self.start(api)
             g.send({"type": "user", "text": "stop it"})
             p = g.until("proposal")
-            self.assertEqual((p["kind"], p.get("auto"), p["access"]), ("trusted", None, "write"))
+            self.assertEqual((p["kind"], p.get("auto"), p["access"]), ("tool", None, "write"))
             self.assertEqual(self.calls(), [])
             g.send({"type": "decision", "id": p["id"], "digest": p["digest"], "decision": "accept"})
             self.assertEqual(g.until("result")["exit"], 3)
@@ -1166,8 +1190,8 @@ class TestJson(ToolSetBase):
             g.send({"type": "run", "set": "fake", "tool": "job", "params": {"id": "1"}})
             self.assertEqual(g.until("error")["code"], "bad_message")
             g.close()
-        runs = [e for e in self.audit() if e["event"] == "trusted_run"]
-        self.assertEqual([r["source"] for r in runs], ["user"])
+        runs = [e for e in self.audit() if e["event"] == "tool_run"]
+        self.assertEqual([r["by"] for r in runs], ["user"])
         self.assertEqual(len(self.calls()), 1)
 
     def test_run_needs_an_enabled_tool_set_and_can_be_switched(self):

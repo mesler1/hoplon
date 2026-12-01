@@ -83,14 +83,37 @@ class TestFound(Core):
         self.assertIsNone(row["error"])
         self.assertEqual(row["program"], "todo.py")
 
-    def test_registered_tools_can_be_taken_back(self):
+    def gate(self):
         gate = G.Gate.__new__(G.Gate)
-        gate.external, gate.trusted, gate.audit = {}, {}, G.Audit(self.path("a.log"))
+        gate.external, gate.external_origin, gate.set_tools = {}, {}, {}
+        gate.cfg, gate.audit = self.cfg, G.Audit(self.path("a.log"))
+        return gate
+
+    def test_registered_tools_can_be_taken_back(self):
+        gate = self.gate()
         gate.register([{"name": "panel_todo_list", "description": "d"}])
         self.assertEqual(gate.unregister(["panel_todo_list", "nope"]), ["panel_todo_list"])
-        self.assertEqual(gate.external, {})
+        self.assertEqual((gate.external, gate.external_origin), ({}, {}))
         with self.assertRaises(G.HoplonError):
             gate.unregister("panel_todo_list")
+
+    def test_a_panels_function_says_which_panel_and_where_it_was_found(self):
+        gate = self.gate()
+        gate.register([{"name": "panel_todo_add", "panel": "todo", "description": "d"},
+                       {"name": "editor_open", "description": "d"}])
+        where = G.source_path(os.path.join(self.panels, "todo"))
+        self.assertEqual(gate.external_origin["panel_todo_add"],
+                         {"origin": "panel", "panel": "todo", "function": "add", "source": where})
+        self.assertEqual(gate.external_origin["editor_open"], {"origin": "registered"})
+        ev = gate.build_external("p1", "c1", {"text": "x"}, "", "panel_todo_add").event()
+        self.assertEqual({k: ev[k] for k in ("origin", "panel", "function", "source", "tool")},
+                         {"origin": "panel", "panel": "todo", "function": "add", "source": where,
+                          "tool": "panel_todo_add"})
+        self.assertEqual(gate.build_external("p2", "c2", {}, "", "editor_open").event()["origin"], "registered")
+        for bad in ({"name": "panel_todo_add", "panel": "other"}, {"name": "panel_todo_", "panel": "todo"},
+                    {"name": "panel_Todo_add", "panel": "Todo"}, {"name": "panel_todo_add", "panel": 3}):
+            with self.subTest(bad=bad), self.assertRaises(G.HoplonError):
+                gate.register([dict(bad, description="d")])
 
 
 class TestPanelSnapshot(Tmp):
@@ -155,8 +178,8 @@ class TestFeature(unittest.TestCase):
         m.submit("/panel todo lock")
         self.assertIn("isn't open", self.notes(m, 1))
         m.submit("/panels")
-        self.assertIn("[closed] todo: a list", self.notes(m))
-        self.assertIn("[closed] new (unblessed): x", self.notes(m))
+        self.assertIn("[closed] todo: a list", self.notes(m, 6))
+        self.assertIn("[closed] new (unblessed): x", self.notes(m, 6))
 
     def test_the_model_reaches_nothing_while_it_is_locked(self):
         m, f = self.opened()
@@ -176,6 +199,7 @@ class TestFeature(unittest.TestCase):
         m, f = self.opened(unlocked=True)
         reg = [x for x in m.outbox if x["type"] == "register_tools"][-1]["tools"]
         self.assertEqual(sorted(t["name"] for t in reg), ["panel_todo_add", "panel_todo_context", "panel_todo_list"])
+        self.assertEqual({t["panel"] for t in reg}, {"todo"})          # hoplon shows and logs which panel
         self.assertIn("the user is asked first", next(t for t in reg if t["name"] == "panel_todo_add")["description"])
         m.handle({"type": "proposal", "id": "p1", "kind": "external", "tool": "panel_todo_context", "args": {},
                   "digest": "d1"})
@@ -242,6 +266,22 @@ def types_app(m):
         def tab(self, name):
             return None
     return type("App", (), {"m": m, "dock": Dock(), "shell": None})()
+
+    def test_panels_lists_where_each_was_found_and_what_an_open_one_offers(self):
+        rows = [dict(r, source=f"~/.config/hoplon/panels/{r['name']}") for r in self.ROWS]
+        m, f = self.opened()
+        m.handle({"type": "panels", "panels": rows})
+        m.submit("/panels")
+        text = self.notes(m, 8)
+        self.assertIn("[locked] todo: a list\n    from ~/.config/hoplon/panels/todo", text)
+        self.assertIn(f"    todo › {'list':20} read-only", text)
+        self.assertIn(f"    todo › {'add':20} changes something, asks", text)
+        self.assertIn("[closed] new (unblessed): x\n    from ~/.config/hoplon/panels/new", text)
+        view = {}
+        f.snapshot(m, view)
+        self.assertEqual(view["panels"], [{"name": "todo", "unlocked": False, "source": "~/.config/hoplon/panels/todo",
+                                           "functions": [{"name": "list", "asks": False},
+                                                         {"name": "add", "asks": True}]}])
 
 
 class TestPanelkit(unittest.TestCase):
@@ -557,20 +597,30 @@ class TestLockVisibility(unittest.TestCase):
         self.assertEqual([a[1] for a in m.actions], ["jobs", "todo"])
 
     def test_card_place_distinguishes_panel_and_other_external_tools(self):
-        c_panel = C.Card({"id": "p1", "kind": "external", "tool": "panel_todo_add", "args": {}})
-        c_other = C.Card({"id": "p2", "kind": "external", "tool": "editor_open", "args": {}})
+        c_panel = C.Card({"id": "p1", "kind": "external", "tool": "panel_todo_add", "args": {}, "origin": "panel",
+                          "panel": "todo", "function": "add", "source": "~/.config/hoplon/panels/todo"})
+        c_other = C.Card({"id": "p2", "kind": "external", "tool": "editor_open", "args": {}, "origin": "registered"})
         self.assertEqual(c_panel.place(), "▲ panel")
         self.assertEqual(c_other.place(), "▲ runs live")
+        self.assertEqual(c_panel.title(), "todo › add (panel)")
+        self.assertEqual(c_other.title(), "editor_open (registered)")
+        self.assertEqual(c_panel.body()[0], ("from ~/.config/hoplon/panels/todo", C.Q))
+        self.assertNotIn("from", c_other.full_text())
 
     def test_info_panel_view_shows_panels_section(self):
         PANEL = test_tui.load("panel", os.path.join(REPO, "tui", "panel.py"))
-        st = {"session": {}, "panels": [{"name": "todo", "unlocked": False}, {"name": "jobs", "unlocked": True}]}
+        st = {"session": {}, "panels": [{"name": "todo", "unlocked": False, "source": "~/p/todo"},
+                                        {"name": "jobs", "unlocked": True, "source": "~/p/jobs",
+                                         "functions": [{"name": "queue", "asks": False},
+                                                       {"name": "cancel", "asks": True}]}]}
         lines, _ = PANEL.view(st, 48, None)
         flat = [(t, r) for ln in lines for t, r in ln]
         text = "\n".join("".join(t for t, _ in ln) for ln in lines)
         self.assertIn("PANELS", text)
         self.assertIn(("▲ 🔒 todo · locked", C.Q), flat)
         self.assertIn(("▲ 🔓 jobs · unlocked", C.W), flat)
+        self.assertIn(("  from ~/p/todo", C.Q), flat)
+        self.assertIn(("  queue, cancel (asks)", C.Q), flat)
         self.assertIn("/panel NAME lock|unlock", text)
         lines_empty, _ = PANEL.view({"session": {}, "panels": []}, 48, None)
         self.assertNotIn("PANELS", "\n".join("".join(t for t, _ in ln) for ln in lines_empty))
@@ -649,7 +699,9 @@ class TestInHoplonTui(TmuxCase):
             sent = [m for m in api.requests[1]["body"]["messages"] if m["role"] == "tool"]
             self.assertIn("milk", sent[-1]["content"])
             self.type("add eggs")
-            self.wait_for("tool panel_todo_add")
+            self.wait_for("Allow p2: todo › add (panel)?")
+            self.wait_for("p2 · ▲ panel · todo › add")
+            self.wait_for("│ from ~/cfg/hoplon/panels/todo")                 # HOME is the test directory
             self.assertNotIn("eggs", self.screen("todo"))           # it asks before the panel hears of it
             self.key("y")
             self.wait_for("Added.")
@@ -661,6 +713,10 @@ class TestInHoplonTui(TmuxCase):
             self.type("and now?")
             self.wait_for("Locked now.")
         self.assertNotIn("panel_todo_list", [t["function"]["name"] for t in api.requests[-1]["body"].get("tools", [])])
+        with open(os.path.join(home, "audit.log")) as f:                # each answer, logged with its panel
+            recs = [json.loads(x) for x in f if '"external_result"' in x]
+        self.assertEqual({(r["origin"], r["panel"], r["function"], r["source"]) for r in recs},
+                         {("panel", "todo", f, "~/cfg/hoplon/panels/todo") for f in ("list", "add")})
 
     def test_install_and_bless_in_the_popup(self):
         with FakeAPI([reply("hi")]) as api:

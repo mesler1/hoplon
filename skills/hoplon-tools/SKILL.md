@@ -71,3 +71,7 @@ Write a short `GUIDE.md` beside `tools.json` (under 60 lines): when to use which
    - Optionally move it to `~/.config/hoplon/tools/NAME` first, and bless it there.
    - Turn it on: `hoplon --tools NAME`, or `/tools NAME on` in hoplon-tui, or add it to a profile's `tools`.
 5. If the files change later, hoplon refuses the set until it is blessed again. That is expected.
+
+## How the user sees a set
+
+Listings (`hoplon --list-tools`, `/tools` in hoplon-tui) say where each set was found, with the home directory as `~`: `from ~/.config/hoplon/tools/NAME`, or `from hoplon/tools/NAME` for a copy shipped with hoplon. hoplon uses the first set of a name it finds, so pick a name no other set has; a set of the same name found later is listed as hidden. Each call on screen names the tool and its source, such as `NAME › queue (tool set)`, and the audit log records where the set was found with every run.

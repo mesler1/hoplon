@@ -1,6 +1,6 @@
 # hoplon_core/tools.py: tool sets and their tools (a handler: the tool request).
 #
-# ToolSet, TrustedTool and TrustedParam: a blessed manifest of programs and the parameters each accepts,
+# ToolSet, SetTool and ToolParam: a blessed manifest of programs and the parameters each accepts,
 # checked value by value; and run_program, which runs one with the environment it is given, a time limit and an
 # output cap.
 #
@@ -74,8 +74,8 @@ def escalation(argv, where):
 TEMPLATE = re.compile(r"\{\{|\}\}|\{([A-Za-z0-9_]+)\}|[{}]")
 DEFAULT_SEARCH = ("/usr/local/bin", "/usr/bin", "/bin")
 PARAM_CAP = 256                # characters of one parameter value
-TRUSTED_PER_MINUTE = 30        # real runs across all tool sets; more are refused until the minute is up
-TRUSTED_CACHE = 256            # results kept for repeated calls
+TOOL_RUNS_PER_MINUTE = 30        # real runs across all tool sets; more are refused until the minute is up
+TOOL_RESULTS_KEPT = 256            # results kept for repeated calls
 
 
 def show_argv(argv):
@@ -143,7 +143,7 @@ def split_template(text, where):
     return parts
 
 
-class TrustedParam:
+class ToolParam:
     """What one placeholder accepts: a path inside the directories or among the files the set names, a host from
     its list, a whole number in a range, a list of values, or, as the last resort, a regular expression the whole
     value must match. A value that doesn't fit is refused, never cleaned. No value may start with '-': one that
@@ -291,7 +291,7 @@ def trusted_binary(argv0, search):
     return real, (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-class TrustedTool:
+class SetTool:
     """One tool of a tool set: a fixed argument list with named placeholders, and what each accepts."""
 
     def __init__(self, tset, name, data, search, env):
@@ -322,7 +322,7 @@ class TrustedTool:
         params = data.get("params", {})
         if not isinstance(params, dict) or not all(TOOL_NAME.fullmatch(k) for k in params):
             raise ValueError(f"{w}params must be an object named by parameter names (a-z, 0-9, _)")
-        self.params = {k: TrustedParam(v, f"{w}params.{k}") for k, v in params.items()}
+        self.params = {k: ToolParam(v, f"{w}params.{k}") for k, v in params.items()}
         for k, p in self.params.items():
             if p.kind != "host":
                 continue
@@ -349,6 +349,7 @@ class TrustedTool:
             raise ValueError(f"{w}params not used in argv: {', '.join(sorted(set(self.params) - used))}")
         self.function = f"{tset.replace('-', '_')}__{name}"        # at most 31 + 2 + 31 characters
         self.binary = self.identity = self.target_identity = None
+        self.source = self.dir = ""     # where its set was found: as shown (source_path), and the directory itself
 
     def plain(self):
         """Does it run without asking unless you choose otherwise: a read, as you, that uses no network?"""
@@ -463,10 +464,12 @@ class ToolSet:
     """A tool set, read once like a skill: its hash and manifest come from one snapshot of the directory, so editing
     the files afterwards changes nothing until the next load. error is set when the manifest is refused."""
 
-    def __init__(self, name, path, files=None):
+    def __init__(self, name, path, files=None, source=None):
         """files: the tool set's bytes as sent by hoplon-tui from your own machine (remote mode); path is then only a
-        label, and nothing is read here."""
+        label, and nothing is read here. source: where it was found, as shown, when that isn't path (remote mode)."""
         self.name, self.path = name, path
+        self.source = source or source_path(path)      # where it was found, as shown
+        self.hidden = []           # where a set of the same name was found too, as shown: not used (find_tool_sets)
         self.error = self.hash = self.pane = None
         self.description, self.tools, self.files, self.guide = "", {}, {}, ""
         try:
@@ -507,7 +510,9 @@ class ToolSet:
         cmds = data.get("tools")
         if not isinstance(cmds, dict) or not cmds or not all(TOOL_NAME.fullmatch(k) for k in cmds):
             raise ValueError("tools must be an object of tools named a-z, 0-9, _")
-        self.tools = {k: TrustedTool(self.name, k, v, search, env) for k, v in cmds.items()}
+        self.tools = {k: SetTool(self.name, k, v, search, env) for k, v in cmds.items()}
+        for c in self.tools.values():
+            c.source, c.dir = self.source, self.path
 
     def functions(self):
         """Its tools by the name the model calls them: SET__TOOL."""
@@ -615,7 +620,29 @@ class ToolSet:
         return lines
 
 
+def hoplon_dir():
+    """The directory hoplon runs from, whose tools/ and panels/ are the copies shipped with it; None when that isn't
+    known (the bundle read from stdin, as in remote mode)."""
+    f = globals().get("__file__")
+    if not isinstance(f, str):
+        return None
+    d = os.path.dirname(os.path.realpath(f))
+    return d if os.path.isdir(os.path.join(d, "hoplon_core")) else None
+
+
+def source_path(path):
+    """Where a tool set or panel was found, as it is shown: hoplon/tools/NAME for the copy shipped with hoplon,
+    ~/... under your home (never its full path), else the path. One line."""
+    top, real = hoplon_dir(), os.path.realpath(path)
+    if top and real.startswith(top.rstrip("/") + "/"):
+        return one_line("hoplon/" + os.path.relpath(real, top))[0]
+    return short_path(os.path.abspath(path))
+
+
 def find_tool_sets(cfg):
+    """Every tool set in cfg.tool_dirs, by name. The first directory that has a name wins: ~/.config/hoplon/tools,
+    then config.json's tool_dirs in their order. A set of the same name found later is not used; the one in use
+    lists where it is (hidden)."""
     seen = {}
     for d in cfg.tool_dirs:
         try:
@@ -624,8 +651,12 @@ def find_tool_sets(cfg):
             continue
         for n in names:
             p = os.path.join(d, n)
-            if n not in seen and os.path.isfile(os.path.join(p, "tools.json")):
+            if not os.path.isfile(os.path.join(p, "tools.json")):
+                continue
+            if n not in seen:
                 seen[n] = ToolSet(n, os.path.abspath(p))
+            elif os.path.realpath(p) != os.path.realpath(seen[n].path) and source_path(p) not in seen[n].hidden:
+                seen[n].hidden.append(source_path(p))
     return seen
 
 
@@ -639,7 +670,8 @@ def tool_set_rows(cfg, active=(), found=None):
     rows = []
     for n, pl in sorted((find_tool_sets(cfg) if found is None else found).items()):
         st = tool_set_status(cfg, pl) if found is None else ("invalid" if pl.error else "blessed")
-        rows.append({"name": n, "path": pl.path, "dir": pl.path, "description": pl.description or pl.error or "",
+        rows.append({"name": n, "path": pl.path, "dir": pl.path, "source": pl.source, "hidden": pl.hidden,
+                     "description": pl.description or pl.error or "",
                      "status": st, "blessed": st == "blessed", "enabled": n in active, "active": n in active,
                      "error": pl.error, "pane": pl.pane, "guide": bool(pl.guide), "tools": [c.info() for c in pl.tools.values()]})
     return rows
@@ -699,7 +731,8 @@ def panel_rows(cfg):
     rows = []
     for n, p in find_panels(cfg).items():
         st = "invalid" if p.error or p.hash is None else bless_status(cfg, "panel", p.path, p.hash)
-        rows.append({"name": n, "dir": p.path, "program": p.program, "description": p.description or p.error or "",
+        rows.append({"name": n, "dir": p.path, "source": source_path(p.path), "program": p.program,
+                     "description": p.description or p.error or "",
                      "status": st, "blessed": st == "blessed", "error": p.error})
     return rows
 
