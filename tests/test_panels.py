@@ -481,8 +481,14 @@ class TestLockVisibility(unittest.TestCase):
         self.assertEqual(d.label("todo"), "🔓 todo")
         fake_app = C.App.__new__(C.App)
         fake_app.dock, fake_app.shell = d, shell
-        fake_app.tab_menu()
-        self.assertIn("• 🔓 todo", shell.menu_calls[-1])
+        d.changed = fake_app.tab_menu                  # as the conversation pane sets it: each change binds afresh
+        d.mark("todo", "🔒")
+        bind = [c for c in t.calls if c[:3] == ("bind", "-n", "MouseUp1Border")][-1]
+        self.assertEqual(bind[3:6], ("if", "-F", "#{@hoplon_tabs}"))
+        self.assertTrue(bind[6].startswith("display-menu "))    # opened by the binding, so it takes the mouse (#111)
+        self.assertIn('"• 🔒 todo" "2" "run-shell -b ', bind[6])
+        self.assertIn("request.py tab todo", bind[6])             # by name: the binding may outlive a tab
+        self.assertEqual(shell.menu_calls, [])
 
     def test_panelkit_lock_handle_and_bottom_bar_status(self):
         p = PK.Panel("todo")
@@ -577,6 +583,45 @@ class TestInHoplonTui(TmuxCase):
     start, panes, screen, type, key = (test_tui.TestHoplonTui.start, test_tui.TestHoplonTui.panes,
                                        test_tui.TestHoplonTui.screen, test_tui.TestHoplonTui.type,
                                        test_tui.TestHoplonTui.key)
+    at_terminal, header, beside, wait_beside = (test_tui.TestHoplonTui.at_terminal, test_tui.TestHoplonTui.header,
+                                                test_tui.TestHoplonTui.beside, test_tui.TestHoplonTui.wait_beside)
+
+    def press(self, x, y):
+        """A click at the terminal (1-based), as a mouse sends it: the press, then the release."""
+        self.at_terminal(f"\x1b[<0;{x};{y}M")
+        time.sleep(0.2)
+        self.at_terminal(f"\x1b[<0;{x};{y}m")
+
+    def test_a_click_on_the_tab_menu_switches_tabs(self):
+        """#111: a click on the right column's border opens the tab menu, and a click on a tab in it shows that
+        tab, both ways, with two panels open. The menu sits at the terminal's right edge under the header."""
+        with FakeAPI([reply("hi")]) as api:
+            home = self.home = self.config(api)
+            for name in ("todo", "slurm"):                          # slurm, as in the report: no Slurm here
+                dest = os.path.join(home, "panels", name)
+                shutil.copytree(os.path.join(REPO, "panels", name), dest)
+                G.Config(home).set_blessed(dest, {"kind": "panel", "name": name, "hash": G.hash_skill(dest)[0]})
+            self.start(api, keep_home=True)
+            self.wait_beside("info")
+            for name in ("todo", "slurm"):
+                self.type(f"/panel {name}")
+                self.wait_beside(name)
+            item = lambda n: 2 + n + self.header()                  # the menu's rows: its top border, then the tabs
+            for shown, want, n in (("slurm", "info", 0), ("info", "todo", 1), ("todo", "slurm", 2),
+                                   ("slurm", "todo", 1)):
+                left, top = self.tmux("display", "-p", "-t", self.panes()[shown], "#{pane_left} #{pane_top}").split()
+                self.press(int(left) + 5, int(top) + 1)             # 1-based: its top border, under the header
+                time.sleep(0.8)
+                self.press(110 - 4, item(n))
+                self.wait_beside(want)
+                self.wait_beside(shown, shown=False)
+            self.type("/panel todo close")                          # closed, the menu no longer offers it
+            self.wait_beside("info")
+            left, top = self.tmux("display", "-p", "-t", self.panes()["info"], "#{pane_left} #{pane_top}").split()
+            self.press(int(left) + 5, int(top) + 1)
+            time.sleep(0.8)
+            self.press(110 - 4, item(1))
+            self.wait_beside("slurm")
 
     def test_open_unlock_read_and_lock(self):
         turns = [call("panel_todo_list"), reply("It holds milk."), call("panel_todo_add", text="eggs"),

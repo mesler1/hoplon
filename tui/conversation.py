@@ -30,7 +30,7 @@ import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import palette  # noqa: E402
-from dock import Dock  # noqa: E402
+from dock import NAME, Dock  # noqa: E402
 from features import disabled_names, load as load_features, shown_model, tui_setting  # noqa: E402
 from ipc import Hub  # noqa: E402
 from recorder import Recorder, ago, fifo_path, label, trim  # noqa: E402
@@ -1401,10 +1401,12 @@ class Model:
             self.actions.append(("share_cmd", msg["n"]))
         elif t == "mark" and isinstance(msg.get("on"), bool) and self.shell:
             self.actions.append(("mark_line",) if msg["on"] else ("unmark",))
-        elif t == "tabs" and self.shell:
-            self.actions.append(("panel",) if msg.get("hide") else ("tab_menu",))
+        elif t == "tabs" and msg.get("hide") and self.shell:
+            self.actions.append(("panel",))
         elif t == "tab" and type(msg.get("n")) is int and self.shell:
             self.actions.append(("tab", msg["n"]))
+        elif t == "tab" and isinstance(msg.get("name"), str) and NAME.fullmatch(msg["name"]) and self.shell:
+            self.actions.append(("tab", msg["name"]))
         else:
             for f in self.features:
                 if t in f.requests and (role is None or role in f.requests[t]):
@@ -2088,6 +2090,8 @@ class App:
         self.files = os.environ.get("HOPLON_TUI_FILES") if shell else None
         self.prompt = os.environ.get("HOPLON_TUI_PROMPT") if shell else None   # input happens in that pane
         self.dock = Dock(shell.tmux, os.environ.get("TMUX_PANE", "")) if shell else None   # the right column's tabs
+        if self.dock:
+            self.dock.changed = self.tab_menu
         if self.dock and self.panel:
             self.dock.add("info", self.panel, self.PANEL_WIDTH, select=False)
         # the other panes connect here; a feature that is off has no requests, so the Hub refuses them
@@ -2519,16 +2523,21 @@ class App:
             self.m.note(f"no tab {clean(which)[:40]}: the tabs are {', '.join(names)}", R)
 
     def tab_menu(self):
-        """tmux's menu of the tabs, under the right column's border (a click on it opens this)."""
-        if not self.dock:
+        """Bind a click on the right column's border to tmux's menu of the tabs, as they are now (the dock calls
+        this whenever they change). The binding opens the menu itself: tmux gives the mouse only to a menu opened
+        from a mouse binding (display-menu -M, which says otherwise, came in 3.5), so one this pane opened
+        (popup_menu) took keys but ignored clicks, and clicking a tab in it did nothing (#111). Opened on the
+        button's release, as a press would be followed by its release, which closes a menu off its items."""
+        if not self.dock or not self.shell:
             return
-        self.dock.prune()
+        q = lambda s: '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'   # a tmux word
         items = []
-        for i, name in enumerate(self.dock.names()):          # names are checked: [a-z][a-z0-9-]*
+        for i, name in enumerate(self.dock.names()):          # names are checked: [a-z][a-z0-9-]*; marks have no '#'
             items += [("• " if name == self.dock.active else "  ") + self.dock.label(name),
-                      str(i + 1) if i < 9 else "", menu_item("tab", str(i))]
+                      str(i + 1) if i < 9 else "", menu_item("tab", name)]   # by name: the menu is bound ahead
         items += ["", "Hide the column", "h", menu_item("tabs", "hide"), "", "Cancel", "q", ""]
-        self.shell.popup_menu("-x", "R", "-y", "S", "-T", " tabs · ↑↓ Enter ", *items)
+        menu = " ".join(["display-menu", "-x", "R", "-y", "S", "-T", q(" tabs · ↑↓ Enter "), *map(q, items)])
+        self.shell.tmux("bind", "-n", "MouseUp1Border", "if", "-F", "#{@hoplon_tabs}", menu)
 
     def toggle_pane(self, pane, name, join, what, want=None):
         """Show a side pane beside this one, or break it out to a window of its own again; want: True to show
@@ -3139,8 +3148,6 @@ class App:
                 self.toggle_panel()
             elif action[0] == "tab":
                 self.switch_tab(action[1])
-            elif action[0] == "tab_menu":
-                self.tab_menu()
             elif action[0] == "interrupt":
                 if not self.child.interrupt():
                     self.m.note("hoplon couldn't be sent Ctrl-C", R)
