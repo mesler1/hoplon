@@ -8,6 +8,7 @@ arrives as it is, so the wrapper must escape it before it displays it.
 hoplon's first line is `hello`. It has `protocol` (1), `version`, `bundle` (the sha256 of the hoplon that is running,
 as `hoplon --bundle` prints it; in remote mode, of the bytes the host received), `features`, `endpoint` (`name`, `base_url`, `model`, and `alias`: the endpoint's name for that model, or `null`),
 `profile` (its `name` and `description`, and its `layout` when it sets one), `session`, `resumed`, `coding`, `coding_from`, `coding_override`, `cwd`, `sandbox`,
+`unsupported` (a sentence, or `null`: when hoplon itself is in a container, as `sandbox` says, it says that this is not a supported way to run hoplon and that the model's sandboxed runs and work sessions won't work there; show it once, with the banner; `runner`'s `problem` is the same sentence),
 `where` (hoplon's run-location path, such as `hoplon` or `📦🌐hoplon`: see Run-location paths in sandbox.md), `runner` (the profile's sandbox for `run_in_sandbox`: `engine`, `image` (`null` for this host's OS),
 `uses` (the image, or a description of the host OS), `network`, `timeout`, `memory`, `pids` and `problem`, or `null`), the active `skills` and `command_sets`, and the model's `tools`. Check `features` before you use a message added
 later. With the feature `interrupt`, a SIGINT to hoplon `--json` stops a sandboxed run as Ctrl-C does in

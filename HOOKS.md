@@ -81,13 +81,16 @@ do not allow it, and the hook's process is separate from the launcher's.
 ### The modules hook
 
 `sandbox/hooks/modules.sh` makes software from environment modules (Lmod, Environment Modules,
-EasyBuild) work inside the sandbox. Load your modules in your own shell, then start the sandbox.
+EasyBuild) work inside the sandbox. Load your modules in your own shell, then start the sandbox. `sandbox/run`'s
+container is for the tests and for a shell in the same sandbox; running hoplon itself in it is not a supported way to
+run hoplon, because the model's sandboxed runs can't start there (see docs/sandbox.md). Making the modules work in the
+model's own runs is a separate change.
 
 ```bash
 mkdir -p ~/.local/share/hoplon-sandbox/hooks
 ln -s /path/to/hoplon/sandbox/hooks/modules.sh ~/.local/share/hoplon-sandbox/hooks/
 module load gcc/13 openmpi
-sandbox/run hoplon -e NAME
+sandbox/run shell
 ```
 
 - It looks at `PATH`, `LD_LIBRARY_PATH`, `LIBRARY_PATH`, `CPATH`, `C_INCLUDE_PATH`,

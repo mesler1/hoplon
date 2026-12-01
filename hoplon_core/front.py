@@ -1266,6 +1266,7 @@ class Repl:
             line = (f"IN THE {name.upper()} SANDBOX: /work" + (f" = {host}" if host else "") +
                     ", no host home (:sandbox for details)")
             print(f"\033[1m{line}\033[0m" if sys.stdout.isatty() else line)
+            print(f"  [!] {container_notice(self.e.sandbox)}")
         if os.geteuid() == 0:
             print(f"  [!] running as root on {one_line(socket.gethostname())[0]}: "
                   "every command it proposes would run as root")
@@ -1281,7 +1282,7 @@ class Repl:
             if self.e.coding_override:
                 print(f"  [!] this is {self.e.coding_override}; --coding-anywhere allowed it")
         print(f"sandbox: commands you :run or :sh execute {where_runs(self.e.sandbox)}")
-        if self.e.box:
+        if self.e.box and not self.e.sandbox:      # in a container, the notice above already says it can't run
             print("  " + box_line(self.e))
         if self.e.notifier:
             print("  " + HOOK_BANNER.format(short_path(self.e.notifier.path)))
@@ -1296,6 +1297,7 @@ class Repl:
                   + (f" (/work is {host} on the host, writable)" if host else ""))
             print("  the repo is at /opt/hoplon, read-only; the host's /usr and /etc are read-only; "
                   "nothing else from your home")
+            print(f"  [!] {container_notice(sb)}")
             print(f"  config: {one_line(short_path(self.e.cfg.home))[0]} (the sandbox's own, not your real one)")
             print("  changes outside /work and the config directory are discarded when it exits")
             try:
@@ -1306,7 +1308,8 @@ class Repl:
                 print("  network: the endpoint's host does not resolve here, so the network looks off")
             print("  sandbox/run shell opens a shell in it (from the host)")
         else:
-            print("  sandbox/run hoplon runs hoplon in a podman sandbox instead (see docs/sandbox.md)")
+            print("  sandbox/run hoplon runs hoplon in a podman sandbox instead, but that is not a supported way to run it "
+                  "(see docs/sandbox.md)")
         if self.e.box:
             print("  profile sandbox: " + box_line(self.e))
 
@@ -1624,7 +1627,8 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
              "resumed": engine.session.resumed, "coding": engine.session.coding,
              "coding_from": engine.coding_from if engine.session.coding else None,
              "coding_override": engine.coding_override if engine.session.coding else None, "cwd": os.getcwd(),
-             "sandbox": engine.sandbox, "where": engine.runs_in, "audit": engine.audit.path,
+             "sandbox": engine.sandbox, "unsupported": container_notice(engine.sandbox),
+             "where": engine.runs_in, "audit": engine.audit.path,
              "runner": engine.box.info() if engine.box else None, "edits": engine.edits_info(),
              "skills": [s.name for s in engine.skills],
              "command_sets": [p.name for p in engine.command_sets],

@@ -232,6 +232,20 @@ class WorkTest(FakePodman):
             self.assertIn("needs a git repository", g.until("error")["message"])
             g.close()
 
+    def test_in_a_container_a_work_session_is_refused_up_front_with_the_reason(self):
+        self.repo()
+        self.env["HOPLON_SANDBOX"] = "testbox"
+        with FakeAPI([]) as api:
+            g = self.start(api)
+            hello = g.until("hello")
+            self.assertIn("not a supported way to run it", hello["runner"]["problem"])     # shown as unavailable at start
+            g.send({"type": "work", "task": "t"})
+            err = g.until("error")
+            g.close()
+        self.assertEqual(err["code"], "work_refused")
+        self.assertIn("the sandbox can't run here: hoplon is running inside a testbox container", err["message"])
+        self.assertEqual(api.requests, [])
+
     def test_git_is_never_written_and_hidden_files_ask(self):
         turns = [call("propose_work_plan", goal="g", items=["one"]),
                  call("write_file", path=".git", content="gitdir: /tmp/evil\n", reason="r"),
