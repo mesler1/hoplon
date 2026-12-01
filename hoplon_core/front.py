@@ -1148,7 +1148,8 @@ def repl_command(c, engine, text):
 
 HELP = """Type a message; a line with only '..' sends it (Ctrl-D also sends).
 Commands (on an empty buffer):
-  :run [ID]       review, confirm and run a proposed command (latest by default)
+  :run [ID]       review, confirm and run a proposed command (latest by default); it gets no input, so use :sh
+                  for one that asks for a password or a yes
   :sh             open a subshell; :capture on|off to share its output afterwards
   :attach PATH    attach a file, or a PNG or JPEG image, to your next message
   :coding on|off  let the model read and list files here without asking
@@ -1531,7 +1532,8 @@ class Repl:
             print("Cancelled.")
             return
         where = where_runs(self.e.sandbox)
-        print(f"\nThis will run {where}, in your shell, as you:\n\n    {show_exact(edited)}\n")
+        print(f"\nThis will run {where}, in your shell, as you, with no input (:sh for a command that asks):\n\n"
+              f"    {show_exact(edited)}\n")
         if not ask_yes("Run it?"):
             print("Cancelled.")
             return
