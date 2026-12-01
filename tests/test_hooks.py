@@ -449,7 +449,9 @@ class TestCli(HookCase):
         out += out2
         recs = {r[0]["event"]: r for r in self.wait_records(3)}
         self.assertEqual(set(recs), {"approval", "command", "reply"})
-        sb = G.sandbox_info()
+        with mock.patch.dict(os.environ):
+            os.environ.pop("HOPLON_SANDBOX", None)       # as in the child's environment (line 109)
+            sb = G.sandbox_info()
         base = {"session": None, "cwd": self.wd, "endpoint": "test", "sandbox": sb, "version": G.VERSION}
         self.assertEqual(recs["approval"][0], {"event": "approval", "count": 2, "kinds": ["edit", "write"], **base})
         self.assertEqual(recs["command"][0], {"event": "command", **base})

@@ -79,7 +79,10 @@ class FakePodman(Tmp):
             f.write(FAKE_PODMAN)
         os.chmod(podman, 0o755)
         self.log = self.path("podman.log")
-        self.env = {"PATH": self.bin + os.pathsep + os.environ["PATH"], "FAKE_PODMAN_LOG": self.log}
+        # HOPLON_SANDBOX=none: a hoplon started here is not "in a container" (as it would be when the suite itself runs
+        # under sandbox/run tests, which sets HOPLON_SANDBOX=podman), so the fake runner is used as these tests expect.
+        self.env = {"PATH": self.bin + os.pathsep + os.environ["PATH"], "FAKE_PODMAN_LOG": self.log,
+                    "HOPLON_SANDBOX": "none"}
 
     def podman_calls(self):
         if not os.path.exists(self.log):
