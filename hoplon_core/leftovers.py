@@ -351,11 +351,11 @@ def remove_leftover(it):
     return None
 
 
-def clean_leftovers(cfg, ids, audit, source):
+def clean_leftovers(cfg, ids, audit, source, extra_projects=()):
     """Remove the listed leftovers that are still stale and safe when looked at again now."""
     want = set(ids)
     removed, failed, skipped = [], [], []
-    for it in leftovers(cfg):
+    for it in leftovers(cfg, extra_projects):
         if it["id"] not in want:
             continue
         want.discard(it["id"])
@@ -463,7 +463,7 @@ def leftovers_command(cfg, args):
     if not ask_yes(f"Remove the {len(safe)} stale one{'s' if len(safe) != 1 else ''} marked ✗ (not those marked !)?"):
         print("Nothing removed.")
         return EXIT_OK
-    done = clean_leftovers(cfg, [i["id"] for i in safe], cfg.audit, "--clean-stale")
+    done = clean_leftovers(cfg, [i["id"] for i in safe], cfg.audit, "--clean-stale", [git_top_here()])
     print(f"Removed {len(done['removed'])}." + "".join(f"\n  couldn't remove {f['id']}: {show_exact(f['error'])}"
                                                     for f in done["failed"]))
     return EXIT_OK if not done["failed"] else EXIT_ERROR

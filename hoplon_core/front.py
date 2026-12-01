@@ -762,7 +762,8 @@ def merge_act(e, m, front):
         raise HoplonError("no work session's branch is waiting: none ended with commits, or it is merged", EXIT_USAGE,
                           "merge")
     if m.get("diff"):
-        text = run_git(["log", "-p", "--stat", "--no-ext-diff", "--reverse", f"HEAD..{r['head']}"], r["top"])[1]
+        text = run_git(["log", "-p", "--stat", "--no-ext-diff", "--no-textconv", "--reverse", f"HEAD..{r['head']}"],
+                       r["top"])[1]
         return {"branch": r["branch"], "diff": text[:2_000_000] or "(your branch already has all of it)\n"}
     into, commit = merge_work(r["top"], r["branch"], r["head"])
     e.merge_ready = None
@@ -973,7 +974,7 @@ def leftovers_ask(e, m):
 
 
 def leftovers_act(e, m, front):
-    done = clean_leftovers(e.cfg, m["ids"], e.audit, front.source) if m.get("action") else {}
+    done = clean_leftovers(e.cfg, m["ids"], e.audit, front.source, [e.wd.root]) if m.get("action") else {}
     return {"items": leftovers(e.cfg, [e.wd.root]), **done}
 
 

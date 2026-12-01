@@ -5,6 +5,9 @@
 #
 # Uses: base
 
+HEADER_NAME = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
+
 def _is_loopback(host):
     if host in ("localhost", "localhost.localdomain") or host.endswith(".localhost"):
         return True
@@ -81,9 +84,16 @@ class Endpoint:
             raise HoplonError(f"{path}: 'vision' must be true or false", EXIT_PROFILE)
         self.proxy = data.get("proxy")
         self.token = None       # remote mode: the session token the key proxy requires (see remote_config)
-        if not isinstance(self.headers, dict) or not all(isinstance(v, str) for v in self.headers.values()):
+        if not isinstance(self.headers, dict) or not all(isinstance(k, str) and isinstance(v, str)
+                                                         for k, v in self.headers.items()):
             raise HoplonError(f"{path}: 'headers' must map names to strings", EXIT_PROFILE)
-        if any(k.lower() in ("authorization", "proxy-authorization", "cookie") for k in self.headers):
+        for k, v in self.headers.items():
+            if not HEADER_NAME.fullmatch(k):
+                raise HoplonError(f"{path}: invalid header name {one_line(k)[0]!r}", EXIT_PROFILE)
+            if any(c in "\r\n\x00" or (c != "\t" and not (32 <= ord(c) <= 255)) for c in v):
+                raise HoplonError(f"{path}: invalid value for header '{k}'", EXIT_PROFILE)
+        if any(k.lower() in ("authorization", "proxy-authorization", "cookie", TOKEN_HEADER.lower())
+               for k in self.headers):
             raise HoplonError(f"{path}: credentials don't belong in an endpoint's headers; use key_env or key_file",
                              EXIT_PROFILE)
         for k in ("model", "messages", "tools"):
@@ -91,15 +101,25 @@ class Endpoint:
                 raise HoplonError(f"{path}: params may not set '{k}'", EXIT_PROFILE)
         if type(self.params.get("stream", True)) is not bool:
             raise HoplonError(f"{path}: params' 'stream' must be true or false", EXIT_PROFILE)
-        u = urllib.parse.urlsplit(self.base_url)
-        if u.scheme not in ("https", "http") or not u.hostname:
+        if any(c in self.base_url for c in "\r\n\t "):
+            raise HoplonError(f"{path}: base_url must not contain whitespace or control characters", EXIT_PROFILE)
+        try:
+            u = urllib.parse.urlsplit(self.base_url)
+            _ = u.port
+        except ValueError:
+            raise HoplonError(f"{path}: base_url must be an http(s) URL", EXIT_PROFILE) from None
+        if u.scheme not in ("https", "http") or not u.hostname or u.query or u.fragment:
             raise HoplonError(f"{path}: base_url must be an http(s) URL", EXIT_PROFILE)
-        if u.username or u.password:
+        if u.username or u.password or "@" in u.netloc:
             raise HoplonError(f"{path}: base_url must not contain credentials", EXIT_PROFILE)
         if u.scheme == "http" and not (_is_loopback(u.hostname) or self.allow_http):
             raise HoplonError(f"{path}: plain HTTP to {u.hostname} needs \"allow_http\": true", EXIT_PROFILE)
         if self.proxy is not None:
-            pu = urllib.parse.urlsplit(str(self.proxy))
+            try:
+                pu = urllib.parse.urlsplit(str(self.proxy))
+                _ = pu.port
+            except ValueError:
+                raise HoplonError(f"{path}: 'proxy' must be an http(s) URL", EXIT_PROFILE) from None
             if pu.scheme not in ("http", "https") or not pu.hostname:
                 raise HoplonError(f"{path}: 'proxy' must be an http(s) URL", EXIT_PROFILE)
 
@@ -154,17 +174,38 @@ class Endpoint:
             return v.strip()
         if self.key_file:
             p = os.path.expanduser(self.key_file)
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
             try:
-                st = os.stat(p)
+                fd = os.open(p, flags)
             except OSError as e:
-                raise HoplonError(f"key file {p}: {e.strerror}", EXIT_PROFILE)
-            if st.st_mode & 0o077:
-                raise HoplonError(f"key file {p} must be mode 0600 (it is {stat.S_IMODE(st.st_mode):04o})",
-                                 EXIT_PROFILE)
-            if st.st_uid != os.getuid():
-                raise HoplonError(f"key file {p} is not owned by you", EXIT_PROFILE)
-            with open(p, encoding="utf-8") as f:
-                return f.read().strip()
+                if e.errno == errno.ELOOP:
+                    raise HoplonError(f"key file {p} must not be a symlink", EXIT_PROFILE) from None
+                raise HoplonError(f"key file {p}: {e.strerror or e}", EXIT_PROFILE) from None
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise HoplonError(f"key file {p} must be a regular file", EXIT_PROFILE)
+                if st.st_mode & 0o077:
+                    raise HoplonError(f"key file {p} must be mode 0600 (it is {stat.S_IMODE(st.st_mode):04o})",
+                                     EXIT_PROFILE)
+                if st.st_uid != os.getuid():
+                    raise HoplonError(f"key file {p} is not owned by you", EXIT_PROFILE)
+                with os.fdopen(fd, "rb") as f:
+                    fd = None
+                    raw = f.read(65537)
+            except HoplonError:
+                raise
+            except OSError as e:
+                raise HoplonError(f"key file {p}: {e.strerror or e}", EXIT_PROFILE) from None
+            finally:
+                if fd is not None:
+                    os.close(fd)
+            if len(raw) > 65536:
+                raise HoplonError(f"key file {p} is too large", EXIT_PROFILE)
+            try:
+                return raw.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                raise HoplonError(f"key file {p} is not valid UTF-8", EXIT_PROFILE) from None
         return None
 
     def summary(self):
@@ -254,7 +295,10 @@ class Client:
         self.p = endpoint
         self.params = {**endpoint.params, **(params or {})}    # a profile's params override the endpoint's
         self._key = endpoint.key()
-        ctx = ssl.create_default_context(cafile=os.path.expanduser(endpoint.ca_bundle) if endpoint.ca_bundle else None)
+        try:
+            ctx = ssl.create_default_context(cafile=os.path.expanduser(endpoint.ca_bundle) if endpoint.ca_bundle else None)
+        except (OSError, ssl.SSLError) as e:
+            raise HoplonError(f"ca_bundle {endpoint.ca_bundle}: {e}", EXIT_PROFILE) from None
         proxies = {"http": endpoint.proxy, "https": endpoint.proxy} if endpoint.proxy else {}
         self.opener = urllib.request.build_opener(
             urllib.request.ProxyHandler(proxies),  # environment proxies are ignored
@@ -298,13 +342,16 @@ class Client:
                 self._ex["http"] = e.code
                 self._got(detail)
             raise HoplonError(f"endpoint returned HTTP {e.code}: {detail[:500]}", EXIT_API, "api")
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError, UnicodeEncodeError) as e:
             reason = getattr(e, "reason", e)
-            raise HoplonError(f"cannot reach {self.p.base_url}: {reason}", EXIT_API, "api")
+            raise HoplonError(f"cannot reach {self.p.base_url}: {reason}", EXIT_API, "api") from None
 
     def models(self, timeout=None):
-        with self._request("/models", timeout=timeout) as r:
-            data = r.read(MODELS_CAP + 1)
+        try:
+            with self._request("/models", timeout=timeout) as r:
+                data = r.read(MODELS_CAP + 1)
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            raise HoplonError(f"cannot reach {self.p.base_url}: {getattr(e, 'reason', e)}", EXIT_API, "api") from None
         if len(data) > MODELS_CAP:
             raise HoplonError("the server's model list is too large", EXIT_API, "api")
         try:
@@ -316,13 +363,21 @@ class Client:
         """The models the server lists (GET /models), as [(name, context length or None)]. Names outside MODEL_ID
         are left out; vLLM's max_model_len (or a context_length) is taken as the context limit."""
         data = self.models(timeout)
-        out = []
-        for m in (data.get("data") if isinstance(data, dict) else None) or []:
+        rows = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            return []
+        out, seen = [], set()
+        for m in rows:
             mid = m.get("id") if isinstance(m, dict) else None
-            if isinstance(mid, str) and MODEL_ID.fullmatch(mid) and mid not in (x for x, _ in out):
-                n = m.get("max_model_len", m.get("context_length"))
-                out.append((mid, n if type(n) is int and n > 0 else None))
-        return out[:MODELS_KEEP]
+            if isinstance(mid, str) and MODEL_ID.fullmatch(mid) and mid not in seen:
+                seen.add(mid)
+                n = m.get("max_model_len")
+                if n is None:
+                    n = m.get("context_length")
+                out.append((mid, n if type(n) is int and 0 < n <= CONTEXT_LIMIT_MAX else None))
+                if len(out) >= MODELS_KEEP:
+                    break
+        return out
 
     def _got(self, text):
         """Keep what the endpoint sent, as it came, up to the reply cap."""
@@ -360,31 +415,46 @@ class Client:
             if self._ex is not None:
                 self._ex["stream"] = stream
             if not stream:
-                raw = r.read(REPLY_CAP + 1)
+                try:
+                    raw = r.read(REPLY_CAP + 1)
+                except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+                    raise HoplonError(f"cannot reach {self.p.base_url}: {getattr(e, 'reason', e)}",
+                                     EXIT_API, "api") from None
                 self._got(raw.decode("utf-8", "replace"))
                 if len(raw) > REPLY_CAP:
                     raise too_big()
-                data = json.loads(raw)
-                if "choices" not in data or not data["choices"]:
+                try:
+                    data = json.loads(raw)
+                except ValueError:
+                    raise HoplonError(f"unexpected reply from endpoint: {raw[:300].decode('utf-8', 'replace')}",
+                                     EXIT_API, "api") from None
+                choices = data.get("choices") if isinstance(data, dict) else None
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
                     raise HoplonError(f"unexpected reply from endpoint: {str(data)[:300]}", EXIT_API, "api")
-                msg = data["choices"][0].get("message", {})
-                if msg.get("content"):
+                msg = choices[0].get("message")
+                if not isinstance(msg, dict):
+                    raise HoplonError(f"unexpected reply from endpoint: {str(data)[:300]}", EXIT_API, "api")
+                if isinstance(msg.get("content"), str) and msg["content"]:
                     on_text(msg["content"])
                 done = completion_tokens(data.get("usage"))
+                raw_calls = msg.get("tool_calls") if isinstance(msg.get("tool_calls"), list) else []
                 if done is None:        # no usage reported: estimated from the reply, so every request is counted
-                    calls = json.dumps(msg.get("tool_calls") or "")
+                    calls = json.dumps(raw_calls or "")
                     done, guessed = max(1, (len(msg.get("content") or "") + len(calls)) // 4), True
                 else:
                     guessed = False
                 self.generated = {"tokens": done, "estimated": guessed, "seconds": time.time() - started}
-                return self._clean(msg.get("content"), msg.get("tool_calls") or []), data.get("usage")
+                return self._clean(msg.get("content"), raw_calls), data.get("usage")
             return self._stream(r, on_text, on_progress)
 
     def _stream(self, r, on_text, on_progress=None):
         content, calls, usage, size = [], {}, None, 0
         pieces, thinking, first, told = 0, 0, None, 0.0   # streamed pieces (about a token each), of them thinking
         while True:
-            raw = r.readline(REPLY_CAP + 1)
+            try:
+                raw = r.readline(REPLY_CAP + 1)
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+                raise HoplonError(f"stream interrupted: {getattr(e, 'reason', e)}", EXIT_API, "api") from None
             size += len(raw)
             if size > REPLY_CAP or len(raw) > REPLY_CAP:
                 raise too_big()
@@ -402,30 +472,40 @@ class Client:
                 chunk = json.loads(payload)
             except ValueError:
                 continue
+            if not isinstance(chunk, dict):
+                continue
             if chunk.get("error"):
-                raise HoplonError(f"endpoint error: {chunk['error']}", EXIT_API, "api")
+                raise HoplonError(f"endpoint error: {str(chunk['error'])[:500]}", EXIT_API, "api")
             if chunk.get("usage"):
                 usage = chunk["usage"]
-            for ch in chunk.get("choices") or []:
-                delta = ch.get("delta") or {}
+            choices = chunk.get("choices")
+            for ch in choices if isinstance(choices, list) else ():
+                if not isinstance(ch, dict):
+                    continue
+                delta = ch.get("delta")
+                if not isinstance(delta, dict):
+                    delta = {}
                 reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                 if delta.get("content") or reasoning or delta.get("tool_calls"):
                     pieces += 1
                     thinking += bool(reasoning)
                     first = first or time.time()
-                if delta.get("content"):
+                if isinstance(delta.get("content"), str) and delta["content"]:
                     content.append(delta["content"])
                     on_text(delta["content"])
                 else:
                     on_text("")             # reasoning or a tool call: no text, but a stop is seen here too
-                for tc in delta.get("tool_calls") or []:
+                tcs = delta.get("tool_calls")
+                for tc in tcs if isinstance(tcs, list) else ():
+                    if not isinstance(tc, dict):
+                        continue
                     slot = calls.setdefault(tc.get("index", 0), {"id": None, "name": "", "args": []})
                     if tc.get("id"):
                         slot["id"] = tc["id"]
-                    fn = tc.get("function") or {}
-                    if fn.get("name"):
+                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                    if isinstance(fn.get("name"), str) and fn["name"]:
                         slot["name"] += fn["name"]
-                    if fn.get("arguments"):
+                    if isinstance(fn.get("arguments"), str) and fn["arguments"]:
                         slot["args"].append(fn["arguments"])
                         slot["size"] = slot.get("size", 0) + len(fn["arguments"].encode("utf-8"))
                 if on_progress and time.time() - told >= PROGRESS_EVERY and pieces:
@@ -443,9 +523,12 @@ class Client:
     @staticmethod
     def _clean(content, tool_calls):
         msg = {"role": "assistant", "content": content}
-        if tool_calls:
+        clean_calls = [tc for tc in tool_calls
+                       if isinstance(tc, dict) and isinstance(tc.get("function"), dict)
+                       and isinstance(tc["function"].get("name"), str)]
+        if clean_calls:
             msg["tool_calls"] = [{"id": tc.get("id") or f"call_{i}", "type": "function",
                                   "function": {"name": tc["function"]["name"],
                                                "arguments": tc["function"].get("arguments") or "{}"}}
-                                 for i, tc in enumerate(tool_calls)]
+                                 for i, tc in enumerate(clean_calls)]
         return msg

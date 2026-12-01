@@ -97,6 +97,7 @@ class Open:
     def __init__(self, name, pane):
         self.name, self.pane, self.unlocked = name, pane, False
         self.functions = {}        # name -> {"description", "parameters", "changes"}
+        self.pending_functions = None   # functions update deferred until the current turn finishes
         self.text = None           # the context it offers, None until it sends some
 
 
@@ -115,6 +116,7 @@ class Panels(Feature):
         self.want = []             # panel names waiting for the listing
         self.open = {}             # name -> Open
         self.tools = set()         # the tool names hoplon has registered for panels
+        self.registered = {}       # tool name -> exact tool definition last registered with hoplon
         self.calls = {}            # our call id -> (card, panel name, deadline)
         self.n = 0
         self.checked = 0.0
@@ -148,6 +150,7 @@ class Panels(Feature):
 
     def exited(self, m):
         self.tools.clear()
+        self.registered.clear()
 
     # -- /panel and /panels
 
@@ -169,12 +172,10 @@ class Panels(Feature):
             if name in self.open:
                 m.actions.append(("panel_open", name, None))
                 return
-            if self.rows is None:
-                if name not in self.want:
-                    self.want.append(name)
-                m.send({"type": "panels"})
-                return
-            self.start(m, name)
+            if name not in self.want:
+                self.want.append(name)
+            m.send({"type": "panels"})              # always re-hash through hoplon before launching a closed panel
+            return
         elif name not in self.open:
             m.note(f"the {c.clean(name)} panel isn't open (/panel {c.clean(name)} opens it)", c.W)
         elif what == "close":
@@ -302,14 +303,20 @@ class Panels(Feature):
         """Register what unlocked panels offer and take back the rest. Only between replies: hoplon takes tools then."""
         if m.busy or not m.hello or "unregister_tools" not in (m.hello.get("features") or []):
             return
+        for o in self.open.values():
+            if o.pending_functions is not None:
+                o.functions, o.pending_functions = o.pending_functions, None
         want = self.wanted()
         gone = sorted(self.tools - set(want))
         if gone:
             m.send({"type": "unregister_tools", "tools": gone})
             self.tools -= set(gone)
-        if want:
+            for n in gone:
+                self.registered.pop(n, None)
+        if want and want != self.registered:
             m.send({"type": "register_tools", "tools": list(want.values())})
             self.tools |= set(want)
+            self.registered = dict(want)
 
     def owner(self, tool):
         """(the open panel, the function or "context") a tool name belongs to, or (None, None)."""
@@ -362,7 +369,7 @@ class Panels(Feature):
             return
         kind = msg.get("type")
         if kind == "functions" and isinstance(msg.get("functions"), list):
-            o.functions = {}
+            parsed = {}
             for d in msg["functions"][:MAX_FUNCTIONS]:
                 if not (isinstance(d, dict) and isinstance(d.get("name"), str) and FUNCTION.fullmatch(d["name"])
                         and isinstance(d.get("description"), str) and isinstance(d.get("parameters", {}), dict)):
@@ -370,8 +377,12 @@ class Panels(Feature):
                 params = d.get("parameters") or {"type": "object", "properties": {}}
                 if len(json.dumps(params)) > MAX_PARAMETERS or d["name"] == "context":
                     continue
-                o.functions[d["name"]] = {"description": c.clean(d["description"])[:MAX_DESCRIPTION],
-                                          "parameters": params, "changes": d.get("changes") is not False}
+                parsed[d["name"]] = {"description": c.clean(d["description"])[:MAX_DESCRIPTION],
+                                     "parameters": params, "changes": d.get("changes") is not False}
+            if m.busy and o.unlocked:
+                o.pending_functions = parsed    # never mutate active turn's asks/definitions mid-reply; sync after
+            else:
+                o.functions, o.pending_functions = parsed, None
             m.panes.append((role, {"type": "lock", "unlocked": o.unlocked}))
             if o.unlocked:
                 self.sync(m)
@@ -403,7 +414,8 @@ class Panels(Feature):
                 if not app.dock.alive(o.pane):
                     self.forget(app, name)
                     app.m.note(f"the {name} panel ended")
-        if not app.m.busy and set(self.wanted()) != self.tools:
+        if not app.m.busy and (any(o.pending_functions is not None for o in self.open.values())
+                               or self.wanted() != self.registered):
             self.sync(app.m)
 
     def forget(self, app, name):
@@ -438,6 +450,7 @@ class Panels(Feature):
             except (ValueError, OSError) as e:
                 app.m.note(f"not installed: {c.clean(str(e))}", c.R)
                 return
+            self.rows = None
             app.m.note(f"copied to {c.clean(dest)}; the popup offers its files in the pager, then asks whether to "
                        "bless it", c.D)
             if app.m.feature("bless"):

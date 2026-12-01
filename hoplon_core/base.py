@@ -17,6 +17,7 @@ import errno
 import fnmatch
 import glob
 import hashlib
+import http.client
 import ipaddress
 import json
 import math
@@ -407,15 +408,28 @@ _REDACTIONS = [
 _KEY_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 
 
+_CODE_EXPR = re.compile(r"^[+\-!*&]*[A-Za-z_][\w.]*(?:\([^)]*\)|\[[^\]]*\])+[;,]?$")
+_CODE_OPEN = re.compile(r"^[+\-!*&]*[A-Za-z_][\w.]*(?:\([^)]*|\[[^\]]*)$")
+_CODE_IDENT = re.compile(r"^[+\-!*&]*[A-Za-z_][\w.]*$")
+
+
 def _code_not_secret(m):
-    """An unquoted value that is plainly code, not a secret: a call or an index (token.strip(), get_token()), or a
-    variable of the same name (token = token, self.api_key = api_key, and in C or JavaScript token = ++state.token;).
-    A quoted value is never excused."""
+    """An unquoted value that is plainly code, not a secret: a call or an index (token.strip(), get_token(),
+    Optional[str], get_secret(a, b)), or a variable of the same name (token = token, self.api_key = api_key, and in C
+    or JavaScript token = ++state.token;). A quoted value is never excused."""
     prefix, value = m.group(1), m.group(3)
     if prefix.endswith(("'", '"')):
         return False
-    if any(c in value for c in "()[]{}") or m.string[m.end():m.end() + 1] in ("(", "["):
+    if _CODE_EXPR.fullmatch(value):
         return True
+    next_ch = m.string[m.end():m.end() + 1]
+    if next_ch in ("(", "[") and _CODE_IDENT.fullmatch(value):
+        return True
+    if next_ch and next_ch.isspace() and _CODE_OPEN.fullmatch(value):
+        line_end = m.string.find("\n", m.end())
+        rest = m.string[m.end():] if line_end == -1 else m.string[m.end():line_end]
+        if (("(" in value and ")" in rest) or ("[" in value and "]" in rest)):
+            return True
     name = re.match(r"[\w.-]*", prefix).group(0).lower()
     value = value.lstrip("+-!*&").rstrip(";,")       # an operator before the name, a statement's end after it
     return value.lower().rsplit(".", 1)[-1] == name.rsplit(".", 1)[-1]

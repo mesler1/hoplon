@@ -512,8 +512,8 @@ def remote_config(line, audit):
         raise bad("'token' must be 32 to 128 hex characters")
     if not isinstance(ep, dict) or (prof is not None and not isinstance(prof, dict)):
         raise bad("'endpoint' and 'profile' must be objects")
-    if "key_env" in ep or "key_file" in ep or ep.get("proxy") is not None:
-        raise bad("the endpoint may not name a key or a proxy here: the key stays on your machine")
+    if any(k in ep and ep[k] is not None for k in REMOTE_STRIP):
+        raise bad("the endpoint may not name a key, proxy, headers or ca_bundle here: the key stays on your machine")
     try:
         endpoint = Endpoint(ep, "config endpoint")
         persona = Profile(prof, "config profile") if prof is not None else None
@@ -854,7 +854,10 @@ class Notifier:
         line = json.dumps({"event": event, **fields, "session": e.session.id, "cwd": os.getcwd(),
                            "endpoint": e.endpoint.name, "sandbox": e.sandbox, "version": VERSION},
                           ensure_ascii=True)
-        env = {k: v for k, v in os.environ.items() if k != e.endpoint.key_env}
+        w = getattr(e, "work", None)
+        planner_key = w.planner_ep[0].key_env if w and getattr(w, "planner_ep", None) else None
+        drop = {k for k in (e.endpoint.key_env, planner_key) if k}
+        env = {k: v for k, v in os.environ.items() if k not in drop}
         try:
             proc = subprocess.Popen([self.path], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, env=env, cwd=e.cfg.home if os.path.isdir(e.cfg.home)

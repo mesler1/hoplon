@@ -214,6 +214,11 @@ class Gate:
             if clash:
                 raise HoplonError(f"tool set '{name}': a registered tool already has the name {clash[0]}", EXIT_USAGE,
                                  "bad_tool_set")
+            other_tools = {t for p in self.tool_sets if p.name != name for t in p.functions()}
+            set_clash = sorted(set(pl.functions()) & other_tools)
+            if set_clash:
+                raise HoplonError(f"tool set '{name}': another tool set already defines {set_clash[0]}", EXIT_USAGE,
+                                 "bad_tool_set")
             if self.offered is None:
                 pl.allow_auto(self.cfg.blessed().get(pl.path, {}).get("auto", []))
             missing = pl.resolve()
@@ -222,11 +227,15 @@ class Gate:
             self.tool_sets = [p for p in self.tool_sets if p.name != name] + [pl]
         else:
             self.tool_sets = [p for p in self.tool_sets if p.name != name]
+        for k in [k for k in self.cached if k[0] == name]:
+            del self.cached[k]
         self.set_tools = {t: c for p in self.tool_sets for t, c in p.functions().items()}
         self.session.usage = None   # the tools changed, so the last measured size no longer holds
         self.audit.log("tool_set", name=name, on=on)
 
     def register(self, tools):
+        if not isinstance(tools, list):
+            raise HoplonError("register_tools needs 'tools': a list of tool objects")
         added = []
         for t in tools:
             if not isinstance(t, dict):
@@ -446,8 +455,8 @@ class Gate:
 
     def build_command(self, pid, call_id, args, reason, name):
         cmd = args.get("command")
-        if not isinstance(cmd, str) or not cmd.strip():
-            raise ValueError("command is required")
+        if not isinstance(cmd, str) or not cmd.strip() or "\x00" in cmd:
+            raise ValueError("command is required and may not contain NUL bytes")
         p = Proposal(pid, "command", call_id, command=cmd, reason=reason)
         found = self.covered_by(cmd)
         if found:               # display only: a tool set's tools run this program too; the user still decides
@@ -492,8 +501,8 @@ class Gate:
         cmd = args.get("command")
         if not self.can_run():
             raise ValueError("run_in_sandbox is not available now")
-        if not isinstance(cmd, str) or not cmd.strip():
-            raise ValueError("command is required")
+        if not isinstance(cmd, str) or not cmd.strip() or "\x00" in cmd:
+            raise ValueError("command is required and may not contain NUL bytes")
         p = Proposal(pid, "sandbox", call_id, command=cmd, reason=reason, network=self.box.network,
                      image=self.box.conf["image"])
         return p
@@ -581,7 +590,7 @@ class Gate:
             if not isinstance(c, str):
                 raise ValueError("each check must be a command string")
             c = plain_text(c).strip()
-            if not c or len(c.splitlines()) != 1 or "\t" in c:
+            if not c or len(c.splitlines()) != 1 or "\t" in c or "\x00" in c:
                 raise ValueError("each check must be one non-empty line")
             if len(c) > WORK_CHECK_MAX:
                 raise ValueError(f"each check must be at most {WORK_CHECK_MAX} characters")
@@ -898,11 +907,14 @@ class Gate:
                 if p.reply:
                     self.ui.notice(f"[{p.id}] {p.error}")
                 continue
-            rec = {k: v for k, v in p.event().items() if k not in ("type", "content", "diff", "command", "steps")}
+            rec = {k: v for k, v in p.event().items()
+                   if k not in ("type", "content", "diff", "command", "steps", "checks")}
             if p.kind in ("command", "sandbox"):
                 rec.update(command_fingerprint(p.fields["command"]))
             if p.kind == "plan":
                 rec["steps"] = [audit_step(st) for st in p.fields["steps"]]
+            if p.kind == "work_plan" and p.fields.get("checks"):
+                rec["checks"] = {k: command_fingerprint(v) for k, v in p.fields["checks"].items()}
             self.audit.log("proposal", **rec)
         live = [p for p in props if not p.error]
         for p in live:
@@ -1395,7 +1407,7 @@ class Gate:
                 + strip_ansi(err.decode("utf-8", "replace"))
         text, counts = redact(text, self.secrets())
         res.update(exit=rc, output=clip(text), note=note, redacted=counts, ms=int((time.monotonic() - now_) * 1000))
-        if cmd.cache:
+        if cmd.cache and rc is not None:
             self.cached.pop(ckey, None)
             self.cached[ckey] = (now_, rc, res["output"], note)
             while len(self.cached) > TOOL_RESULTS_KEPT:

@@ -69,12 +69,16 @@ ro_reason=
 ro_check() {
   local d=$1 own
   ro_dir=$d
-  if ! [[ "$d" == /* && -d "$d" && "$d" != *[[:space:],]* ]]; then
-    ro_reason="is not an absolute path to a directory (or has a space or comma)"
+  if ! [[ "$d" == /* && -d "$d" && "$d" != *[[:space:],:]* ]]; then
+    ro_reason="is not an absolute path to a directory (or has a space, comma or colon)"
     return 1
   fi
   d=$(realpath "$d")
   ro_dir=$d
+  if ! [[ "$d" == /* && -d "$d" && "$d" != *[[:space:],:]* ]]; then
+    ro_reason="resolves to a path with a space, comma or colon"
+    return 1
+  fi
   if inside "$HOME" "$d" || inside "$(realpath -m "$HOME")" "$d"; then
     ro_reason="is or contains your home directory; refusing"
     return 1

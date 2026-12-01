@@ -210,7 +210,8 @@ class ToolSets(Feature):
         tui = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         pid = app.shell.tmux("new-window", "-d", "-n", f"tab {name}",            # parked, until the dock shows it
                              "-e", f"HOPLON_TUI_STATE={app.state_dir}", "-e", f"HOPLON_TUI_SET={name}",
-                             "-e", f"PYTHONPATH={tui}", "-c", os.path.dirname(path), "-P", "-F", "#{pane_id}",
+                             "-e", f"PYTHONPATH={tui}", "-e", "PYTHONDONTWRITEBYTECODE=1",
+                             "-c", os.path.dirname(path), "-P", "-F", "#{pane_id}",
                              cmd).strip()
         if not pid:
             app.m.note(f"could not start the {name} pane", self.core.R)

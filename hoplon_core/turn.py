@@ -609,7 +609,7 @@ class Engine(Gate):
         if problem:
             raise HoplonError(f"the sandbox can't run here: {problem}", EXIT_USAGE, "work_refused")
         before = {"coding": (self.session.coding, self.coding_from, self.coding_override),
-                  "files": set(self.approved_files), "messages": None, "queue": None}
+                  "files": set(self.approved_files), "messages": None, "queue": None, "images": None}
         # a deep copy: pruning old tool output during the session rewrites the messages themselves
         self.session.held = {"coding": self.session.coding, "messages": copy.deepcopy(self.session.messages)}
         try:
@@ -635,6 +635,8 @@ class Engine(Gate):
             self.session.messages, self.session.usage = [], None
             if getattr(self.ui, "queue", None):
                 before["queue"], self.ui.queue = self.ui.queue, []
+            if self.images:
+                before["images"], self.images = self.images, []
         self.clear_plan()
         self.wd = Workdir(tree.wd)
         self.box.root, self.box.where = os.path.realpath(tree.wd), self.runs_in + "/" + BOXED + "work"
@@ -724,6 +726,8 @@ class Engine(Gate):
                 self.session.messages, self.session.usage = w.before["messages"], None
             if w.before["queue"]:
                 self.ui.queue = w.before["queue"] + self.ui.queue
+            if w.before.get("images"):
+                self.images = w.before["images"] + self.images
             self.put_back_coding(w.before)
         self.session.save()
         if not removed:
@@ -1149,7 +1153,7 @@ class Engine(Gate):
                 if getattr(p, "carry", None):
                     tool_msg["_skills"] = p.carry
                 kind = PROPOSAL_KINDS.get(p.kind)
-                if kind and kind.bulk and p.decision == "accept":
+                if kind and kind.bulk and p.decision in ("accept", "ok"):
                     tool_msg["_bulk"] = True
                 self.session.add(tool_msg)
                 if kind and kind.shown and not p.error:
@@ -1201,6 +1205,8 @@ class Engine(Gate):
             self.work.planner, self.work.reports = None, []
             if self.work.before and self.work.before["messages"] is not None:
                 self.work.before["messages"] = []
+                if self.work.before.get("images"):
+                    self.work.before["images"] = []
             if self.session.held:       # what is saved in place of the conversation: a resume mustn't bring it back
                 self.session.held["messages"] = []
         self.audit.log("clear", dropped=dropped)

@@ -791,6 +791,25 @@ class TestModel(unittest.TestCase):
         self.assertFalse(m.cards["p3"].cut)
         self.assertTrue(m.decide(True))
 
+    def test_a_card_whose_header_is_truncated_sets_cut(self):
+        m = C.Model()
+        self.hello(m)
+        m.submit("go")
+        long_path = "a/" + "very_deep_subdir/" * 6 + "secret_target_config.py"
+        m.handle({"type": "proposal", "id": "p1", "kind": "edit", "origin": "builtin", "tool": "edit_file",
+                  "path": long_path, "diff": f"--- a/{long_path}\n+++ b/{long_path}\n@@ -1 +1 @@\n-a\n+b\n"})
+        card = m.cards["p1"]
+        text_of(card, 80)
+        self.assertTrue(card.cut)
+        self.assertFalse(m.decide(True))
+
+    def test_plan_line_and_progress_text_escape_hidden_and_newlines(self):
+        line = C.plan_line({"n": 1, "kind": "command", "command": "echo hi\x1b[31m\u202eevil"})
+        self.assertNotIn("\x1b", line)
+        self.assertNotIn("\u202e", line)
+        pt = C.progress_text({"phase": "tool", "tool": "read_file", "bytes": 20, "path": "foo\nbar"})
+        self.assertNotIn("\n", pt)
+
     def test_a_tool_run_as_root_says_so_on_its_card(self):
         m = C.Model()
         self.hello(m)

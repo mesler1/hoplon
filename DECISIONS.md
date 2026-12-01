@@ -1,8 +1,8 @@
 # Design decisions and known limitations
 
-hoplon's core rule is **the model proposes, the human acts**. The model has five intrinsic tools,
-none of which runs anything: it can propose a command or a file operation, and hoplon performs a
-file operation only after you accept it. hoplon sandboxes only the model's own runs (rootless podman, in coding
+hoplon's core rule is **the model proposes, the human acts**. None of its built-in file, search,
+plan or command tools executes anything on your system: it can propose a command or a file operation,
+and hoplon performs a file operation only after you accept it. hoplon sandboxes only the model's own runs (rootless podman, in coding
 mode with a profile `sandbox`); running hoplon itself in a container is not a supported way to run it.
 [SECURITY.md](SECURITY.md) maps these choices to the security concerns they answer.
 
@@ -107,7 +107,8 @@ not a guarantee.
 
 ## Known limitations
 
-1. **Size.** `hoplon` is about 2,700 lines. The JSON protocol, the REPL with `:run`/`:sh`, compaction
+1. **Size.** `hoplon` and `hoplon_core/` are about 8,900 lines (plus the optional `tui/`, panels,
+   tool sets and sandbox scripts). The JSON protocol, the REPL with `:run`/`:sh`, compaction
    and blessing each take 200 to 300.
 2. **`:sh` capture needs `script`** (util-linux), which is not in the standard library. If it's
    missing, hoplon opens the subshell without capture.
