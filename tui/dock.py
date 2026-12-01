@@ -3,7 +3,8 @@
 Only the active tab's pane is on screen; the others are parked in windows of their own, where they keep
 running and keep their scrollback. Switching swaps the chosen pane into the active one's place. With more
 than one tab, the active pane's top border shows the tab strip (the option @hoplon_tabs, which hoplon-tui's
-pane-border-format prefers to the pane's title); a click on that border opens a menu of the tabs.
+pane-border-format prefers to the pane's title); a click on that border opens a menu of the tabs, which the
+conversation pane binds afresh whenever they change (changed).
 """
 import re
 
@@ -18,6 +19,7 @@ class Dock:
         self.tabs = []        # [name, pane id, width], in the order they were added
         self.active = None    # the name of the tab that is on screen, or would be when the column is shown
         self.marks = {}       # name -> short badge string
+        self.changed = None   # called with no arguments after the tabs, the active one or a mark change
 
     # -- what is where
 
@@ -153,3 +155,5 @@ class Dock:
                 self.tmux("set", "-p", "-t", pane, "@hoplon_tabs", self.strip())
             else:
                 self.tmux("set", "-pu", "-t", pane, "@hoplon_tabs")
+        if self.changed:
+            self.changed()
