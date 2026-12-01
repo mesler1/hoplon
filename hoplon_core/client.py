@@ -308,6 +308,9 @@ class Client:
         self.trace = collections.deque(maxlen=TRACE_KEEP)
         self.exchanges = 0
         self._ex = None
+        self.generated = None
+        self.finish_reason = None
+        self.thinking = 0
 
     def _request(self, path, body=None, trace=False, timeout=None):
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
@@ -391,6 +394,8 @@ class Client:
         reply streams (progress_report), about twice a second; self.generated is then what the reply took."""
         self._ex = None
         self.generated = None
+        self.finish_reason = None
+        self.thinking = 0
         try:
             msg, usage = self._chat(messages, tools, on_text, max_tokens, on_progress)
         except HoplonError as e:
@@ -399,6 +404,8 @@ class Client:
             raise
         if self._ex is not None:
             self._ex.update(status="ok", message=msg, usage=usage, ms=int(1000 * (time.time() - self._ex["started"])))
+            if self.finish_reason:
+                self._ex["finish_reason"] = self.finish_reason
         return msg, usage
 
     def _chat(self, messages, tools, on_text, max_tokens=None, on_progress=None):
@@ -412,9 +419,13 @@ class Client:
             body["max_tokens"] = max_tokens
         started = time.time()
         with self._request("/chat/completions", body, trace=True) as r:
+            headers = getattr(r, "headers", None)
+            ctype = (headers.get("Content-Type") or "").lower() if headers is not None else ""
+            # Some endpoints/proxies ignore stream=true and return a plain JSON body (or an HTTP 200 JSON error).
+            as_json = (not stream) or ("application/json" in ctype and "text/event-stream" not in ctype)
             if self._ex is not None:
-                self._ex["stream"] = stream
-            if not stream:
+                self._ex["stream"] = not as_json
+            if as_json:
                 try:
                     raw = r.read(REPLY_CAP + 1)
                 except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
@@ -428,12 +439,18 @@ class Client:
                 except ValueError:
                     raise HoplonError(f"unexpected reply from endpoint: {raw[:300].decode('utf-8', 'replace')}",
                                      EXIT_API, "api") from None
+                if isinstance(data, dict) and data.get("error"):
+                    raise HoplonError(f"endpoint error: {str(data['error'])[:500]}", EXIT_API, "api")
                 choices = data.get("choices") if isinstance(data, dict) else None
                 if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
                     raise HoplonError(f"unexpected reply from endpoint: {str(data)[:300]}", EXIT_API, "api")
+                fr = choices[0].get("finish_reason")
+                self.finish_reason = fr if isinstance(fr, str) and fr else None
                 msg = choices[0].get("message")
                 if not isinstance(msg, dict):
                     raise HoplonError(f"unexpected reply from endpoint: {str(data)[:300]}", EXIT_API, "api")
+                if msg.get("reasoning_content") or msg.get("reasoning"):
+                    self.thinking = 1
                 if isinstance(msg.get("content"), str) and msg["content"]:
                     on_text(msg["content"])
                 done = completion_tokens(data.get("usage"))
@@ -450,6 +467,8 @@ class Client:
     def _stream(self, r, on_text, on_progress=None):
         content, calls, usage, size = [], {}, None, 0
         pieces, thinking, first, told = 0, 0, None, 0.0   # streamed pieces (about a token each), of them thinking
+        finish_reason, saw_done, saw_data = None, False, False
+        non_sse, non_sse_len = [], 0
         while True:
             try:
                 raw = r.readline(REPLY_CAP + 1)
@@ -464,9 +483,14 @@ class Client:
             if line:
                 self._got(line)
             if not line.startswith("data:"):
+                if line and not line.startswith((":", "event:", "id:", "retry:")) and non_sse_len < 8192:
+                    non_sse.append(line)
+                    non_sse_len += len(line)
                 continue
+            saw_data = True
             payload = line[5:].strip()
             if payload == "[DONE]":
+                saw_done = True
                 break
             try:
                 chunk = json.loads(payload)
@@ -482,6 +506,9 @@ class Client:
             for ch in choices if isinstance(choices, list) else ():
                 if not isinstance(ch, dict):
                     continue
+                fr = ch.get("finish_reason")
+                if isinstance(fr, str) and fr:
+                    finish_reason = fr
                 delta = ch.get("delta")
                 if not isinstance(delta, dict):
                     delta = {}
@@ -511,6 +538,21 @@ class Client:
                 if on_progress and time.time() - told >= PROGRESS_EVERY and pieces:
                     told = time.time()
                     on_progress(progress_report(reasoning, delta, calls, pieces, thinking))
+        if not saw_data:
+            if non_sse:
+                body = "".join(non_sse)
+                try:
+                    obj = json.loads(body)
+                except ValueError:
+                    obj = None
+                if isinstance(obj, dict) and obj.get("error"):
+                    raise HoplonError(f"endpoint error: {str(obj['error'])[:500]}", EXIT_API, "api")
+                raise HoplonError(f"unexpected reply from endpoint: {body[:300]}", EXIT_API, "api")
+            raise HoplonError("endpoint closed the stream without sending a reply", EXIT_API, "api")
+        if not saw_done and finish_reason is None:
+            raise HoplonError("stream ended before the reply finished", EXIT_API, "api")
+        self.finish_reason = finish_reason
+        self.thinking = thinking
         done = completion_tokens(usage)
         if pieces or done is not None:
             self.generated = {"tokens": done if done is not None else pieces, "estimated": done is None,

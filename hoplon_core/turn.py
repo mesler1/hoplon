@@ -1004,9 +1004,37 @@ class Engine(Gate):
         self.ui.text_end()
         if client.generated:
             self.ui.generated(client.generated)
-        if usage and usage.get("total_tokens"):
-            self.session.usage = (int(usage["total_tokens"]), len(self.session.messages) + 1)
+        empty = not msg.get("tool_calls") and not (isinstance(msg.get("content"), str) and msg["content"].strip())
+        if usage:
+            if not empty and usage.get("total_tokens"):
+                self.session.usage = (int(usage["total_tokens"]), len(self.session.messages) + 1)
+            elif empty and usage.get("prompt_tokens"):
+                self.session.usage = (int(usage["prompt_tokens"]), len(self.session.messages))
+        if not empty:
+            fr = getattr(client, "finish_reason", None)
+            if fr == "length":
+                self.ui.notice("reply was cut off at the output token limit (finish_reason: length)")
+            elif fr == "content_filter":
+                self.ui.notice("reply was stopped by the endpoint's content filter (finish_reason: content_filter)")
         return msg
+
+    def empty_reply_notice(self):
+        """Tell the user when the model finished with neither text nor tool calls, and why."""
+        client = self.active()[1]
+        fr = getattr(client, "finish_reason", None)
+        thinking = getattr(client, "thinking", 0)
+        self.audit.log("empty_reply", finish_reason=fr, thinking=thinking)
+        if fr == "length" and thinking:
+            why = "it hit the output token limit while thinking (finish_reason: length); try compacting or raising max_tokens"
+        elif fr == "length":
+            why = "it hit the output token limit (finish_reason: length); try compacting or raising max_tokens"
+        elif fr == "content_filter":
+            why = "stopped by the endpoint's content filter (finish_reason: content_filter)"
+        elif thinking:
+            why = "it finished thinking without sending a reply" + (f" (finish_reason: {fr})" if fr else "")
+        else:
+            why = "no text or tool call came back" + (f" (finish_reason: {fr})" if fr else "")
+        self.ui.notice(f"the model returned an empty reply: {why} (/raw or :raw shows the exchange)")
 
     def attach_image(self, path, source):
         """An image you attach yourself (the model never can), for your next message: only for an endpoint that takes
@@ -1118,9 +1146,12 @@ class Engine(Gate):
                 return self.halted()
             if self.halt:               # it came as the reply ended: nothing in it is shown or done
                 return self.halted()
+            calls = msg.get("tool_calls")
+            if not calls and not (isinstance(msg.get("content"), str) and msg["content"].strip()):
+                self.empty_reply_notice()
+                return "empty"
             self.session.add(msg)
             self.session.save()
-            calls = msg.get("tool_calls")
             if not calls:
                 return "reply"
             props = [self.make_proposal(tc) for tc in calls]
