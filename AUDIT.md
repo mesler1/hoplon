@@ -16,7 +16,7 @@ touch the system, and each part uses only the parts before it.
 | The persona comes after the rules | `turn.py: Engine.system` | `test_hoplon.TestPersonaProfiles.test_profile_picks_endpoint_persona_skills_params` |
 | A tool hoplon did not offer is invalid | `gate.py: Gate.make_proposal` | `test_invariants.TestTable.test_a_tool_not_in_the_table_is_invalid` |
 | Shared text can't close its own fence | `base.py: shared_block` | `test_hoplon.TestSharedBlock.test_the_body_cant_close_its_own_fence` |
-| Each share is logged by size and sha256 | `gate.py: Gate.share` | none |
+| Each share is logged by size and sha256 | `gate.py: Gate.share` | `test_audit_claims.TestAuditClaims.test_each_share_is_logged_by_size_and_sha256` |
 | An image's line says it is data, not instructions | `base.py: image_block` | `test_images.TestAttachEndToEnd.test_an_image_goes_to_a_vision_endpoint_as_it_is_and_once` |
 
 ## 2. Data exfiltration and the "lethal trifecta"
@@ -26,7 +26,7 @@ touch the system, and each part uses only the parts before it.
 | Redirects are refused | `client.py: NoRedirect.redirect_request` | `test_hoplon.TestEndToEnd.test_redirect_not_followed` |
 | Proxy variables in the environment are ignored | `client.py: Client.__init__` | `test_hoplon.TestEndToEnd.test_env_proxy_ignored` |
 | A model switch stays on the same server | `turn.py: Engine.set_model` | `test_hoplon.TestEndToEnd.test_models_listed_and_switched_on_the_same_server` |
-| Odd model names are left out, the list is capped | `client.py: Client.model_list`<br>`client.py: Client.models` | none |
+| Odd model names are left out, the list is capped | `client.py: Client.model_list`<br>`client.py: Client.models` | `test_audit_claims.TestAuditClaims.test_odd_model_names_are_left_out_and_list_is_capped` |
 | A sandboxed run with the network on asks each time | `gate.py: Gate.standing` | `test_sandbox_runner.TestSandboxLoop.test_network_switch_makes_each_run_ask` |
 | In coding mode a hidden file still asks | `gate.py: Gate.read_allowed` | `test_hoplon.TestEndToEnd.test_coding_mode_auto_reads_but_hidden_asks` |
 | A file that looks secret is not read automatically | `gate.py: Gate.read_now` | `test_coding_guard.TestSecrets.test_secret_looking_file_needs_approval` |
@@ -48,7 +48,7 @@ touch the system, and each part uses only the parts before it.
 | `..` and absolute paths are refused | `files.py: split_rel` | `test_hoplon.TestWorkdir.test_rejects_dotdot_and_absolute` |
 | A symlinked directory in a path is refused | `files.py: Workdir._open_dir` | `test_hoplon.TestWorkdir.test_rejects_symlinked_directory_component` |
 | Reads refuse FIFOs and binary files, and are capped | `files.py: Workdir.read` | `test_hoplon.TestWorkdir.test_binary_fifo_and_caps` |
-| New files get no execute bit | `files.py: Workdir._create_new` | none |
+| New files get no execute bit | `files.py: Workdir._create_new` | `test_audit_claims.TestAuditClaims.test_new_files_get_no_execute_bit` |
 | A new file never replaces one made meanwhile | `files.py: Workdir._publish` | `test_hoplon.TestWorkdir.test_new_file_publication_refuses_a_concurrent_creator` |
 | A proposed command ends the turn | `turn.py: Engine.loop` | `test_hoplon.TestEndToEnd.test_command_proposal_ends_turn` |
 | A turn pauses after `max_steps` steps nobody decided | `turn.py: Engine.loop` | `test_steps.TestSteps.test_unattended_steps_pause_at_max_steps` |
@@ -71,7 +71,7 @@ touch the system, and each part uses only the parts before it.
 | A write asks every time | `gate.py: Gate.standing` | `test_tools.TestRunning.test_not_read_only_asks_every_time` |
 | A tool that uses the network asks, reads too | `tools.py: SetTool.plain` | `test_tools.TestBlessing.test_a_tool_that_uses_the_network_asks_even_to_read` |
 | A tool run as root asks, reads too, and is listed apart | `tools.py: SetTool.plain`<br>`tools.py: ToolSet.summary` | `test_tools.TestBlessing.test_a_tool_run_as_root_is_listed_apart_and_asks_even_to_read` |
-| A run you ask for won't run a root tool that asks | `gate.py: Gate.run_user` | none |
+| A run you ask for won't run a root tool that asks | `gate.py: Gate.run_user` | `test_audit_claims.TestAuditClaims.test_run_user_refuses_root_tool_that_asks` |
 | Each run logs where its set was found and who asked | `gate.py: Gate.run_tool` | `test_tools.TestRunning.test_read_only_runs_without_asking_and_arguments_stay_whole` |
 | Every proposal says where its tool comes from | `gate.py: Proposal.event`<br>`gate.py: Kind.__init__` | `test_invariants.TestTable.test_every_kind_says_where_its_tool_comes_from` |
 | A set's source is shown short, and a set of the same name found later is listed as hidden | `tools.py: source_path`<br>`tools.py: find_tool_sets`<br>`front.py: tool_set_lines` | `test_tools.TestBlessing.test_each_set_says_where_it_was_found_and_what_it_hides` |
@@ -97,7 +97,7 @@ touch the system, and each part uses only the parts before it.
 | `key_env` must be a plain identifier | `client.py: Endpoint.__init__` | `test_snapshots.TestKeyEnvName.test_hoplon_rejects_non_identifier_key_env` |
 | `key_file` must be 0600 and yours | `client.py: Endpoint.key` | `test_hoplon.TestEndpoints.test_key_file_mode` |
 | `Authorization` is refused in `headers` | `client.py: Endpoint.__init__` | `test_hoplon.TestEndpoints.test_strict_fields` |
-| Credentials in `base_url` are refused | `client.py: Endpoint.__init__` | none |
+| Credentials in `base_url` are refused | `client.py: Endpoint.__init__` | `test_audit_claims.TestAuditClaims.test_credentials_in_base_url_are_refused` |
 | The key is masked under any variable name | `gate.py: Gate.secrets`<br>`base.py: redact` | `test_masking.TestEndpointKey.test_masked_under_an_unknown_variable_name` |
 | The key is masked in wrapper attachments | `front.py: JsonUI.queue_attach` | `test_masking.TestEndpointKey.test_json_attach` |
 
@@ -149,7 +149,7 @@ touch the system, and each part uses only the parts before it.
 | Only `grant` makes a proposal automatic | `gate.py: Gate.grant` | `test_invariants.TestTable.test_only_grant_makes_a_proposal_automatic` |
 | A rule approves only the kinds that list it | `gate.py: Gate.grant` | `test_invariants.TestGate.test_a_rule_approves_only_the_kinds_that_list_it` |
 | An automatic approval is logged with its rule | `gate.py: Gate.decide` | `test_invariants.TestGate.test_every_automatic_approval_is_audited_with_its_rule_before_it_is_accepted` |
-| An edit that can't be previewed is not applied | `gate.py: Gate.build_edit` | none |
+| An edit that can't be previewed is not applied | `gate.py: Gate.build_edit` | `test_audit_claims.TestAuditClaims.test_an_edit_that_cant_be_previewed_is_not_applied` |
 | An undiffable overwrite shows the content and mode | `front.py: TtyUI.decide` | `test_escaping.TestProposalDisplay.test_overwriting_a_binary_file_shows_content_and_mode` |
 | New, hidden and secret files always ask | `gate.py: Gate.auto_edit` | `test_edits.TestApprovedFiles.test_secret_hidden_and_new_files_always_ask` |
 | Coding mode is refused in home and credential directories | `sandbox.py: coding_refusal` | `test_coding_guard.TestWhere.test_refused_places` |
@@ -179,7 +179,7 @@ touch the system, and each part uses only the parts before it.
 | Claim | Kept by | Shown by |
 | --- | --- | --- |
 | Nothing is sent until the endpoint is blessed | `config.py: select_named` | `test_hoplon.TestEndpoints.test_selection_requires_blessing` |
-| Blessing needs a terminal | `front.py: main` | none |
+| Blessing needs a terminal | `front.py: main` | `test_audit_claims.TestAuditClaims.test_blessing_needs_a_terminal` |
 | An endpoint is hashed and parsed from one read | `config.py: load_named` | `test_snapshots.TestEndpointSingleRead.test_swap_between_hash_and_parse_cannot_happen` |
 | A skill is hashed across its files, symlinks refused | `base.py: snapshot_skill` | `test_hoplon.TestSkills.test_hash_changes_and_symlinks` |
 | A group-writable state parent is refused | `base.py: state_directory` | `test_hoplon.TestStatePermissions.test_group_writable_state_parent_is_refused` |
@@ -196,8 +196,8 @@ touch the system, and each part uses only the parts before it.
 | --- | --- | --- |
 | A session file is 0600 | `turn.py: Session.save`<br>`base.py: write_private` | `test_hoplon.TestEndToEnd.test_context_limit_refuses_and_compact_prunes` |
 | Compaction keeps the full history in the file | `turn.py: Engine.compact` | `test_hoplon.TestEndToEnd.test_context_limit_refuses_and_compact_prunes` |
-| A compaction summary is shown and can be edited | `turn.py: Engine.compact` | none |
-| A session resumed elsewhere has coding mode off | `front.py: main` | none |
+| A compaction summary is shown and can be edited | `turn.py: Engine.compact` | `test_audit_claims.TestAuditClaims.test_compaction_summary_is_shown_and_can_be_edited` |
+| A session resumed elsewhere has coding mode off | `front.py: main` | `test_audit_claims.TestAuditClaims.test_session_resumed_elsewhere_has_coding_mode_off` |
 
 ## 10. Sensitive information disclosure
 
@@ -209,7 +209,7 @@ touch the system, and each part uses only the parts before it.
 | A failed edit on an unreadable file says only "declined" | `gate.py: Gate.build_edit` | `test_approvals.TestEditDisclosure.test_hidden_file_with_coding_off_gives_only_the_generic_result` |
 | A path error says only "declined" where reads ask | `gate.py: Gate.make_proposal` | `test_coding_guard.TestDiskFacts.test_model_hears_only_declined_when_reads_need_approval` |
 | The audit log keeps a command's hash, not its text | `base.py: command_fingerprint` | `test_display.TestRunShare.test_proposal_audit_has_hash_not_command` |
-| The editor's temporary file is 0600 | `front.py: edit_text` | none |
+| The editor's temporary file is 0600 | `front.py: edit_text` | `test_audit_claims.TestAuditClaims.test_editor_temporary_file_is_0600` |
 | Only you attach an image, only to a `vision` endpoint | `turn.py: Engine.attach_image` | `test_images.TestAttachEndToEnd.test_refused_without_vision_and_for_what_isnt_an_image` |
 | An image goes exactly as the file is | `images.py: load_image` | `test_images.TestAttachEndToEnd.test_an_image_goes_to_a_vision_endpoint_as_it_is_and_once` |
 | The bytes decide an image's type, not its name | `images.py: image_kind` | `test_images.TestImageSize.test_the_bytes_decide_not_the_name` |
@@ -235,7 +235,7 @@ touch the system, and each part uses only the parts before it.
 | Claim | Kept by | Shown by |
 | --- | --- | --- |
 | A `:run` is logged by hash, not text | `gate.py: Gate.run_shell` | `test_display.TestRunShare.test_run_audit_has_hash_not_command` |
-| A blessing is logged | `config.py: bless` | none |
+| A blessing is logged | `config.py: bless` | `test_audit_claims.TestAuditClaims.test_a_blessing_is_logged` |
 | Every file the model reads by rule is logged | `gate.py: Gate.decide` | `test_invariants.TestGate.test_a_real_call_of_each_automatic_file_kind_is_audited` |
 
 ## 13. Transport
@@ -243,8 +243,8 @@ touch the system, and each part uses only the parts before it.
 | Claim | Kept by | Shown by |
 | --- | --- | --- |
 | HTTPS is needed except for loopback or `allow_http` | `client.py: Endpoint.__init__` | `test_hoplon.TestEndpoints.test_https_rules` |
-| Blessing flags `allow_http` | `client.py: Endpoint.summary` | none |
-| Certificates are checked, with `ca_bundle` if named | `client.py: Client.__init__` | none |
+| Blessing flags `allow_http` | `client.py: Endpoint.summary` | `test_audit_claims.TestAuditClaims.test_blessing_flags_allow_http` |
+| Certificates are checked, with `ca_bundle` if named | `client.py: Client.__init__` | `test_audit_claims.TestAuditClaims.test_certificates_are_checked_with_ca_bundle_if_named` |
 
 ## Findings from the 2026-11-21 review
 
@@ -259,19 +259,23 @@ touch the system, and each part uses only the parts before it.
 | Claim | Kept by | Shown by |
 | --- | --- | --- |
 | 2: an edit in hoplon's own config or state asks | `gate.py: Gate.own_place` | `test_edits.TestOwnPlaces.test_own_places_always_ask` |
+| 3: sandbox commands, tool arguments and external args are flagged for hidden characters | `front.py: JsonUI._flag_event` | `test_audit_claims.TestHardeningFixes.test_json_ui_flags_hidden_chars_in_sandbox_tool_and_external_proposals` |
+| 5: registered external tools are validated against their JSON schema | `gate.py: Gate.build_external`<br>`gate.py: Gate._check_schema` | `test_audit_claims.TestHardeningFixes.test_external_tool_arguments_are_validated_against_schema` |
+
+## Findings from the 2026-12-01 audit (v3.0.0)
+
+| Claim | Kept by | Shown by |
+| --- | --- | --- |
+| Container output cannot spoof cgroup fallback to disable memory/PID limits | `sandbox.py: Sandbox.run` | `test_sandbox_runner.TestRun.test_container_output_cannot_spoof_cgroup_fallback` |
+| A card with a truncated header sets `cut` and requires viewing in full | `tui/conversation.py: Card.lines` | `test_tui.TestModel.test_a_card_whose_header_is_truncated_sets_cut` |
+| Opening a closed panel re-hashes through hoplon; mid-turn function mutations are deferred | `tui/features/panels.py: Panels.command`<br>`tui/features/panels.py: Panels.request` | `test_panels.TestFeature.test_open_needs_a_blessed_panel`<br>`test_panels.TestFeature.test_mid_turn_functions_mutation_cannot_bypass_asks_and_syncs_after_turn` |
+| `key_file` refuses symlinks and non-regular files via `O_NOFOLLOW` + `fstat` | `client.py: Endpoint.key` | `test_hoplon.TestEndpoints.test_key_file_mode` |
+| Notify hook strips a work-session planner's `key_env` too | `config.py: Notifier.fire` | `test_hooks.TestNotifierRuns.test_planner_key_variable_is_also_removed` |
+| Endpoint headers require RFC 9110 names and forbid obs-fold and `X-Hoplon-Token` | `client.py: Endpoint.__init__` | `test_hoplon.TestEndpoints.test_strict_fields` |
+| Unquoted secrets containing `()[]{}` are still caught | `base.py: _code_not_secret` | `test_masking.TestRealisticPatterns.test_quoted_and_plain_values_still_count` |
+| NUL bytes in sandbox commands are refused | `gate.py: Gate.build_sandbox`<br>`sandbox.py: Sandbox.run` | `test_sandbox_runner.TestRun.test_nul_byte_in_command_is_refused` |
+| `trusted_binary` walks ancestors of symlink paths as well as targets | `tools.py: trusted_binary` | `test_audit_claims.TestHardeningFixes.test_trusted_binary_checks_ancestors_of_symlink_path` |
 
 ## Claims with no test
 
-- 1: Each share is logged by size and sha256
-- 2: Odd model names are left out, the list is capped
-- 3: New files get no execute bit
-- 3: A run you ask for won't run a root tool that asks
-- 4: Credentials in `base_url` are refused
-- 7: An edit that can't be previewed is not applied
-- 8: Blessing needs a terminal
-- 9: A compaction summary is shown and can be edited
-- 9: A session resumed elsewhere has coding mode off
-- 10: The editor's temporary file is 0600
-- 12: A blessing is logged
-- 13: Blessing flags `allow_http`
-- 13: Certificates are checked, with `ca_bundle` if named
+None — every claim above is covered by a test in `tests/`.

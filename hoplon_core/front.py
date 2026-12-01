@@ -473,8 +473,38 @@ class JsonUI:
             ev["non_ascii"] = [f"U+{ord(c):04X}" for c in non_ascii_chars(p.fields["command"])]
         self.emit(ev)
 
+    @staticmethod
+    def _has_hidden(obj, depth=0):
+        if depth > 16:
+            return False
+        if isinstance(obj, str):
+            return exact(obj)[1]
+        if isinstance(obj, list):
+            return any(JsonUI._has_hidden(x, depth + 1) for x in obj)
+        if isinstance(obj, dict):
+            return any(JsonUI._has_hidden(k, depth + 1) or JsonUI._has_hidden(v, depth + 1) for k, v in obj.items())
+        return False
+
+    @staticmethod
+    def _flag_event(p, ev):
+        for key in ("content", "diff", "path", "undiffable", "command", "argv", "reason", "pattern", "glob", "hint",
+                    "summary", "notes"):
+            if isinstance(ev.get(key), str) and exact(ev[key])[1]:
+                ev.setdefault("flagged", []).append(key)
+        for key in ("params", "args"):
+            if key in ev and JsonUI._has_hidden(ev[key]):
+                ev.setdefault("flagged", []).append(key)
+        if p.kind == "sandbox" and isinstance(ev.get("command"), str) and non_ascii_chars(ev["command"]):
+            ev["non_ascii"] = [f"U+{ord(c):04X}" for c in non_ascii_chars(ev["command"])]
+        if p.kind == "plan" and any(exact(st.get("command") or st.get("path") or "")[1] for st in ev["steps"]):
+            ev.setdefault("flagged", []).append("steps")
+        if p.kind == "work_plan" and any(exact(t)[1] for t in
+                                         ev["items"] + [ev["goal"]] + list((ev.get("checks") or {}).values())):
+            ev.setdefault("flagged", []).append("items")
+        return ev
+
     def show_auto(self, p):
-        self.emit(p.event())
+        self.emit(self._flag_event(p, p.event()))
 
     def edits(self, info):
         self.emit({"type": "edits", **info})
@@ -496,17 +526,7 @@ class JsonUI:
         No answer, EOF, or an unknown ID means decline. A decision must echo the proposal's digest; one that
         doesn't is refused and the proposal still waits (see digest)."""
         for p in pending:
-            ev = p.event()
-            for key in ("content", "diff", "path", "undiffable"):
-                if isinstance(ev.get(key), str):
-                    disp, flagged = exact(ev[key])
-                    if flagged:
-                        ev.setdefault("flagged", []).append(key)
-            if p.kind == "plan" and any(exact(st.get("command") or st.get("path") or "")[1] for st in ev["steps"]):
-                ev.setdefault("flagged", []).append("steps")
-            if p.kind == "work_plan" and any(exact(t)[1] for t in
-                                             ev["items"] + [ev["goal"]] + list((ev.get("checks") or {}).values())):
-                ev.setdefault("flagged", []).append("items")
+            ev = self._flag_event(p, p.event())
             ev["digest"] = p.digest = digest(ev)
             self.emit(ev)
         waiting = {p.id: p for p in pending}

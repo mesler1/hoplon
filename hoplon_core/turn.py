@@ -1069,7 +1069,7 @@ class Engine(Gate):
             ended = self.loop(checked=True)
             if self.work and self.work.done() and ended == "reply":
                 self.end_work("done")
-            if ended != "command":      # a proposed command has already said so
+            if ended == "reply":        # only when the model finished with a reply (not command/stopped/step_limit)
                 self.notify("reply")    # the turn is over: hoplon now waits for the person
             return ended
         finally:

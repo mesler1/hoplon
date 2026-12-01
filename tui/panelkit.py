@@ -266,6 +266,7 @@ class Screen:
         h, w = self.scr.getmaxyx()
         curses.echo()
         curses.curs_set(1)
+        prompt = clean(str(prompt)).replace("\n", " ")
         try:
             self.scr.addstr(h - 1, 0, " " * (w - 1))
             self.scr.addstr(h - 1, 0, fit(prompt, w - 2))

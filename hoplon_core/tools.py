@@ -331,13 +331,18 @@ def trusted_binary(argv0, search):
         if s.st_mode & 0o022 or s.st_uid not in (0, os.geteuid()):
             raise HoplonError(f"{p}: writable by group or others, or owned by another user, so the program there "
                              "could be replaced; refused")
-    d = os.path.dirname(real)
-    while d != "/":
-        d = os.path.dirname(d)
-        s = os.stat(d)
-        if s.st_uid not in (0, os.geteuid()) or (s.st_mode & 0o022 and not s.st_mode & stat.S_ISVTX):
-            raise HoplonError(f"{d}, above {real}: writable by group or others, or owned by another user, so the "
-                             "directories below it could be swapped and the program with them; refused")
+    checked = set()
+    for start in dict.fromkeys([os.path.dirname(real), os.path.dirname(os.path.abspath(path))]):
+        d = start
+        while d != "/":
+            d = os.path.dirname(d)
+            if d in checked:
+                break
+            checked.add(d)
+            s = os.stat(d)
+            if s.st_uid not in (0, os.geteuid()) or (s.st_mode & 0o022 and not s.st_mode & stat.S_ISVTX):
+                raise HoplonError(f"{d}, above {real}: writable by group or others, or owned by another user, so the "
+                                 "directories below it could be swapped and the program with them; refused")
     return real, (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
