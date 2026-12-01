@@ -108,16 +108,16 @@ def view(st, w, sel):
         add([(fit(f"{n} shared, sent with your next message · /shared", w), D)])
     if st.get("busy"):
         doing = st.get("doing") if isinstance(st.get("doing"), str) else "hoplon is replying"
-        add([(fit("… " + doing, w), W)])
+        add([(fit("… " + one_row(doing), w), W)])
     plan = st.get("plan")
     if plan:
         head("PLAN")
-        add([(fit(clean(plan.get("goal", "")), w), "")])
+        add([(fit(one_row(plan.get("goal", "")), w), "")])
         for step in (plan.get("steps") or [])[:14]:
             status = step.get("status")
             mark, role = {"done": ("✓", D), "left out": ("✗", Q)}.get(status, ("·", ""))
             add([(f"{mark} ", role), (f"{step.get('n', '?'):>2} ", Q),
-                 (fit(clean(step.get("text", "")), w - 6), Q if status == "left out" else "")])
+                 (fit(one_row(step.get("text", "")), w - 6), Q if status == "left out" else "")])
         add([("commands run on their own" if plan.get("auto") else "each planned command asks once",
               W if plan.get("auto") else Q)])
         add([("/plan clear drops it", Q)])
@@ -136,7 +136,7 @@ def view(st, w, sel):
         head("EDITS")
         add([(fit("applied without asking:", w), W)])
         for f in (edits.get("files") or [])[:10]:
-            add([(fit("  " + clean(f), w), "")])
+            add([(fit("  " + one_row(f), w), "")])
         if not edits.get("files"):
             add([("  none yet", Q)])
         elif len(edits["files"]) > 10:
@@ -195,7 +195,7 @@ def view(st, w, sel):
             continue
         ok = c.get("rc") == 0
         info = f" {c.get('lines', 0)}L {c.get('ago', '')}"
-        cmd = fit(clean(c.get("cmd", "")), max(w - 6 - width(info), 4))
+        cmd = fit(one_row(c.get("cmd", "")), max(w - 6 - width(info), 4))
         add([(f"{c.get('n', '?'):>3} ", Q), ("✓ " if ok else "✗ ", D if ok else R), (cmd, ""),
              (" " * max(w - 6 - width(cmd) - width(info), 0) + info, Q)], ("cmd", c.get("n")))
     if cmds:
@@ -206,10 +206,10 @@ def view(st, w, sel):
         add([("none yet", Q)])
     for p in props[-12:]:
         role = {"waiting": W, "error": R, "declined": Q, "done": D, "ran": D, "running": A}.get(p.get("state"), "")
-        title = fit(clean(p.get("title", "")), max(w - 20, 4))
-        status = clean(STATE_MARK.get(p.get("state"), "·") + " " + p.get("state", "")
-                       + (f" · {p['detail']}" if p.get("detail") else ""))
-        add([(f"{clean(p.get('id', '?')):4} ", Q), (title, ""), (" ", ""), (fit(status, max(w - 6 - width(title), 1)), role)])
+        title = fit(one_row(p.get("title", "")), max(w - 20, 4))
+        status = one_row(STATE_MARK.get(p.get("state"), "·") + " " + p.get("state", "")
+                         + (f" · {p['detail']}" if p.get("detail") else ""))
+        add([(f"{one_row(p.get('id', '?')):4} ", Q), (title, ""), (" ", ""), (fit(status, max(w - 6 - width(title), 1)), role)])
     return lines, acts
 
 

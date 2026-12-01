@@ -62,9 +62,11 @@ def box_name(conf):
 
 _GUARD_EXIT = 97
 # Runs first inside the container: every hidden path must really be empty, or the command doesn't run.
+# Prints the per-run guard token on its own line right before unsetting it and exec'ing the command, so Sandbox.run
+# can distinguish podman/OCI runtime failures (before the container starts) from anything the command itself prints.
 _GUARD = ('for p in "$@"; do if [ -d "$p" ]; then [ -z "$(ls -A "$p")" ] || { echo "$HOPLON_GUARD $p"; exit 97; }; '
           'elif [ -s "$p" ]; then echo "$HOPLON_GUARD $p"; exit 97; fi; done; '
-          'c=$HOPLON_CMD; unset HOPLON_CMD HOPLON_GUARD; exec /bin/sh -c "$c"')
+          'printf "%s\\n" "$HOPLON_GUARD"; c=$HOPLON_CMD; unset HOPLON_CMD HOPLON_GUARD; exec /bin/sh -c "$c"')
 
 
 FIXTURES_FILES = 200            # files one samples folder may hold
@@ -426,31 +428,37 @@ class Sandbox:
             return False, None, "", f"can't hide {show_exact(bad[0])}: its name contains ':' or ','"
         if len(files) + len(dirs) > SANDBOX_MASKS:
             return False, None, "", f"more than {SANDBOX_MASKS} files look like secrets, too many to hide"
+        if "\x00" in command:
+            return False, None, "", "the command may not contain NUL bytes"
         self.counter += 1
-        name = f"hoplon-{os.getpid()}-{self.counter}-{secrets.token_hex(6)}"
-        guard = "hoplon-guard-" + secrets.token_hex(6)
+        guard = "hoplon-guard-" + secrets.token_hex(12)
+        started = False
         with tempfile.TemporaryDirectory(prefix="hoplon-empty-") as empty, \
                 tempfile.TemporaryDirectory(prefix="hoplon-root-") as scratch:
             host = None if self.conf["image"] else host_root(scratch)
             os.chmod(empty, 0o500)
             for attempt in (1, 2):
+                name = f"hoplon-{os.getpid()}-{self.counter}-{secrets.token_hex(6)}"
                 rc, out = self._podman(self.argv(name, command, files, dirs, empty, guard, fixtures, host), name,
-                                       cap, deadline)
-                if attempt == 1 and self.limits and rc in (125, 126) and "cgroup" in out:
+                                       cap + len(guard) + 1, deadline)
+                started = out.startswith(guard + "\n")
+                if started:
+                    out = out[len(guard) + 1:][:cap]
+                if attempt == 1 and not started and self.limits and rc in (125, 126) and out.startswith("Error:") and "cgroup" in out:
                     self.limits = False
                     self.notice("this host doesn't let podman limit memory or processes (cgroups aren't delegated "
                                 "to you); sandboxed commands are limited only by time and the size of /tmp")
                     continue
                 break
         hidden = len(files) + len(dirs)
-        if rc == _GUARD_EXIT and out.startswith(guard):
+        if not started and rc == _GUARD_EXIT and out.startswith(guard + " "):
             return False, None, "", (f"refused: {out[len(guard):].strip()} should have been hidden in the sandbox but "
                               "wasn't, so the command did not run")
         if rc == "timeout":
             return True, None, out, f"killed after {limit} s"
         if rc == "late":
             return False, None, "", f"not run: the {limit} s time limit was used up before it could start"
-        if rc in (125, 126, 127) and out.startswith("Error:"):
+        if not started and rc in (125, 126, 127) and out.startswith("Error:"):
             hint = (f" (podman pull {self.conf['image']} first)" if self.conf["image"] and "image not known" in out
                     else "")
             return False, None, "", f"the sandbox could not start: {one_line(out.strip())[0]}{hint}"
@@ -535,7 +543,8 @@ class Sandbox:
 # up, for every repository. The copy has no config of its own that could name another. (A repository with Git LFS
 # files is refused: the copy can't reach the LFS store.)
 GIT_SAFE = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false",
-            "-c", "diff.external=", "-c", "core.pager=cat", "-c", "safe.bareRepository=explicit")
+            "-c", "diff.external=", "-c", "core.pager=cat", "-c", "safe.bareRepository=explicit",
+            "-c", "submodule.recurse=false")
 
 
 def run_git(args, cwd, env=None, ok=(0,)):
@@ -786,7 +795,7 @@ def merge_work(top, branch, head):
     if rc:
         raise HoplonError("your repository has no branch checked out (a detached HEAD): merge it yourself",
                           EXIT_USAGE, "merge")
-    rc, out = run_git(["merge-tree", "--write-tree", "--name-only", "HEAD", branch], top, ok=(0, 1, 129))
+    rc, out = run_git(["merge-tree", "--write-tree", "--name-only", "HEAD", head], top, ok=(0, 1, 129))
     if rc:
         raise HoplonError(("it would conflict with your branch in " + ", ".join(out.split("\n\n")[0].split("\n")[1:4])
                            if rc == 1 else "this git can't check a merge first (it needs git 2.38)")
@@ -794,12 +803,12 @@ def merge_work(top, branch, head):
     sign = any(run_git(["config", where, "--type=bool", "--get", "commit.gpgsign"], top, ok=(0, 1))[1].strip()
                == "true" for where in ("--global", "--local"))       # GIT_SAFE turns signing off: put yours back
     try:
-        run_git(["merge", "-q", "--no-edit", *(["-S"] if sign else []), branch], top)
+        run_git(["merge", "-q", "--no-edit", *(["-S"] if sign else []), head], top)
     except HoplonError as e:
         if run_git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], top, ok=(0, 1))[0] == 0:
             run_git(["merge", "--abort"], top)          # not expected after merge-tree, but never leave one half done
         raise HoplonError(f"{e}: nothing was changed; the work is still on {branch}", EXIT_USAGE, "merge") from None
-    run_git(["branch", "-q", "-d", branch], top)
+    run_git(["branch", "-q", "-d", "--", branch], top)
     return into.strip(), run_git(["rev-parse", "--short", "HEAD"], top)[1].strip()
 
 
@@ -968,7 +977,7 @@ def parse_work(data, path):
     if unknown:
         raise HoplonError(f"{path}: unknown work fields: {', '.join(sorted(unknown))}", EXIT_PROFILE)
     test = data.get("test")
-    if test is not None and (not isinstance(test, str) or not test.strip() or "\n" in test):
+    if test is not None and (not isinstance(test, str) or not test.strip() or "\n" in test or "\x00" in test):
         raise HoplonError(f"{path}: work 'test' must be one command line", EXIT_PROFILE)
     try:
         steps, seconds = work_limits(data.get("steps_per_item"), data.get("time_limit"), path)

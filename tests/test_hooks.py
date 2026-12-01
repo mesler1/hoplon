@@ -399,6 +399,19 @@ class TestNotifierRuns(HookCase):
         self.assertEqual(rec[3], "notty")
         self.assertNotIn(KEY_VALUE, json.dumps(rec[0]))
 
+    def test_planner_key_variable_is_also_removed(self):
+        self.install("#!/bin/sh\nprintf '%s\\n' \"${PLANNER_KEY_VAR:-unset}\" >> \"$HOOK_OUT\"\n")
+        eng = self.stub_engine()
+        planner_ep = G.Endpoint({"name": "pl", "base_url": "https://planner.example/v1", "model": "m2",
+                                 "key_env": "PLANNER_KEY_VAR"}, "pl.json")
+        eng.work = SimpleNamespace(planner_ep=(planner_ep, object()))
+        with mock.patch.dict(os.environ, {"PLANNER_KEY_VAR": "planner-secret-value"}):
+            G.Notifier.start(eng).fire("approval", count=1, kinds=["read"])
+            end = time.time() + 5
+            while time.time() < end and not (os.path.exists(self.out) and open(self.out).read().strip()):
+                time.sleep(0.05)
+        self.assertEqual(open(self.out).read().strip(), "unset")
+
     def test_hook_past_the_timeout_is_killed_with_its_children(self):
         child = self.path("child.pid")
         self.install(f"#!/bin/sh\nsleep 60 &\necho $! > '{child}'\necho $$ >> '{child}'\nwait\n")

@@ -151,6 +151,15 @@ class TestScan(Places):
         self.assertIsNone(mine["stale"])
         self.assertIn("your work to review", mine["note"])
 
+    def test_clean_leftovers_removes_merged_branch_via_extra_projects(self):
+        proj = self.repo("extra-proj")
+        git(proj, "branch", "hoplon/work-1")
+        items = self.by(G.leftovers(self.cfg, [proj]), "branch")
+        self.assertEqual(len(items), 1)
+        done = G.clean_leftovers(self.cfg, [items[0]["id"]], self.cfg.audit, "test", [proj])
+        self.assertEqual(done["removed"], [items[0]["id"]])
+        self.assertEqual(done["skipped"], [])
+
     def test_containers_temp_files_and_tui_folders(self):
         dead = dead_pid()
         json.dump([{"Names": [f"hoplon-{dead}-1-0123456789ab"], "Created": time.time() - 99, "State": "exited"},

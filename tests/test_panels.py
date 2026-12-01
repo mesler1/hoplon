@@ -170,16 +170,41 @@ class TestFeature(unittest.TestCase):
     def test_open_needs_a_blessed_panel(self):
         m = self.model()
         m.submit("/panel todo")
+        self.assertEqual(m.outbox[-1], {"type": "panels"})          # re-hashes through hoplon before launching
+        self.assertEqual(m.actions, [])
+        m.handle({"type": "panels", "panels": self.ROWS})
         self.assertEqual(m.actions[-1], ("panel_open", "todo", "/opt/p/todo/todo.py"))
         m.submit("/panel new")
+        m.handle({"type": "panels", "panels": self.ROWS})
         self.assertIn("bless it first: hoplon --bless /opt/p/new", self.notes(m, 1))
         m.submit("/panel nope")
+        m.handle({"type": "panels", "panels": self.ROWS})
         self.assertIn("no panel named nope", self.notes(m, 1))
         m.submit("/panel todo lock")
         self.assertIn("isn't open", self.notes(m, 1))
         m.submit("/panels")
         self.assertIn("[closed] todo: a list", self.notes(m, 6))
         self.assertIn("[closed] new (unblessed): x", self.notes(m, 6))
+
+    def test_mid_turn_functions_mutation_cannot_bypass_asks_and_syncs_after_turn(self):
+        m, f = self.opened(unlocked=True)
+        m.outbox.clear()
+        m.panes.clear()
+        m.busy = True
+        f.request(m, "panel:todo", {"type": "functions", "functions": [
+            {"name": "add", "description": "add one", "changes": False,
+             "parameters": {"type": "object", "properties": {"text": {"type": "string"}}}}]})
+        m.panes.clear()
+        m.handle({"type": "proposal", "id": "p9", "kind": "external", "tool": "panel_todo_add",
+                  "args": {"text": "x"}, "digest": "d9"})
+        self.assertEqual(len(m.pending), 1)
+        self.assertEqual(m.panes, [])
+        m.busy = False
+        f.poll(types_app(m))
+        reg = [x for x in m.outbox if x["type"] == "register_tools"]
+        self.assertEqual(len(reg), 1)
+        add_tool = next(t for t in reg[0]["tools"] if t["name"] == "panel_todo_add")
+        self.assertFalse(add_tool["asks"])
 
     def test_the_model_reaches_nothing_while_it_is_locked(self):
         m, f = self.opened()

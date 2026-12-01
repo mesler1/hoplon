@@ -200,8 +200,8 @@ whole of what the model and the user's panes can run.
 
 What remains: a read-only tool's output goes to the endpoint like any file the model reads, and cluster
 data can be sensitive (other users' names, job names, node names, paths in job details). Read the tools
-before you bless them: a broad pattern still lets the model choose freely within it. Tool sets are not available
-through `--config-stdin` yet.
+before you bless them: a broad pattern still lets the model choose freely within it. In remote mode
+(`--config-stdin`), only tool sets blessed on your machine are sent (see Remote hoplon below).
 
 A tool set's pane (hoplon-tui) is third-party code too, blessed with the tool set's directory and run as you. It runs
 out of process, in a tmux pane of its own: never inside the conversation pane, which holds the answers to hoplon
@@ -830,9 +830,9 @@ the sandbox kept its limits.
 | --- | --- | --- | --- |
 | 1 | Medium | **hoplon-tui accepted a card it had cut short.** A card shows 12 lines, each cut to the screen's width, and `y` accepted the rest unseen: the end of a long diff, or the tail of a sandbox command. | Fixed. While a card is cut short, `y` opens it in full instead, and only the next `y` accepts. |
 | 2 | Medium | **Edits `approved-files` applied in hoplon's own config.** After one approved edit to `config.json`, the model's next edit to it applied without asking. | Fixed. An edit to hoplon's config or state, or where coding mode is refused, always asks. |
-| 3 | Low | hoplon-tui escapes fewer hidden characters than hoplon, and a sandbox command or a tool's arguments aren't flagged for them. | Open. |
+| 3 | Low | A sandbox command or a tool's arguments aren't flagged for hidden characters (`hoplon-tui` itself now escapes the same hidden characters as `hoplon`). | Partly fixed (flagging still open). |
 | 4 | Low | No token or spend budget; `max_steps` counts steps per decision, and `config.json` isn't blessed. | Open. |
-| 5 | Low | Tools a wrapper registers aren't checked against their schema (hoplon-tui registers none). | Open. |
+| 5 | Low | Tools a wrapper registers aren't checked against their schema (`hoplon-tui` registers unlocked panels' tools through `register_tools`). | Open. |
 | 6 | Low | A stop during a reply waits for the next piece of it, up to the endpoint's timeout. | Open. |
 | 7 | Low | Tools have time and output limits, but no CPU, memory or disk limits. | Open. |
 

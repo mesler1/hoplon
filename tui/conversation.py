@@ -343,7 +343,7 @@ def progress_text(ev):
         size = ev.get("bytes") if type(ev.get("bytes")) is int else 0
         path = ev.get("path") if isinstance(ev.get("path"), str) else ""
         tool = ev.get("tool") if isinstance(ev.get("tool"), str) else ""
-        what = clean(path)[-60:] if path else (f"a {clean(tool)[:40]} call" if tool else "a tool call")
+        what = one_row(path)[-60:] if path else (f"a {one_row(tool)[:40]} call" if tool else "a tool call")
         return f"writing {what} · {size_text(size)}"
     if phase == "text":
         return f"replying · ~{n:,} tokens"
@@ -624,13 +624,13 @@ def step_text(st):
 
 
 def plan_line(st):
-    """A step as a line in the plan editor."""
+    """A step as a line in the plan editor, with hidden and control characters shown as escapes."""
     if st.get("kind") == "command":
         cmd = st.get("command", "")
         if "\n" in cmd:
             return f"{st.get('n')} run (a {cmd.count(chr(10)) + 1}-line command: keep or delete this line; it can't be changed here)"
-        return f"{st.get('n')} run {cmd}"
-    return f"{st.get('n')} {st.get('kind')} {st.get('path', '')}"
+        return f"{st.get('n')} run {one_row(cmd)}"
+    return f"{st.get('n')} {st.get('kind')} {one_row(st.get('path', ''))}"
 
 
 def parse_plan_edit(text, steps):
@@ -849,20 +849,22 @@ class Card(Block):
         place = self.place()
         head = f"─ {self.id} · {f'{place} · ' if place else ''}{self.title()}{f' · Alt+{self.key}' if self.key else ''} "
         tail = f" {STATE_MARK.get(self.state, '·')} {self.state} ─"
-        head = fit(head, w - 2 - width(tail) - 1)
+        max_head = w - 2 - width(tail) - 1
+        head_cut = width(head) > max_head
+        head = fit(head, max_head)
         fill = max(w - 2 - width(head) - width(tail), 1)
         out = [[], [("╭" + head + "─" * fill + tail + "╮", role)]]
         body = self.body()
         shown = body if len(body) <= CARD_BODY_LINES + 1 else body[:CARD_BODY_LINES]
         rows = [(fit(t, inner), r) for t, r in shown]
-        self.cut = len(shown) < len(body) or any(width(t) > inner for t, _ in shown)
+        self.cut = head_cut or len(shown) < len(body) or any(width(t) > inner for t, _ in shown)
         if len(shown) < len(body):
             rows.append((f"… {len(body) - len(shown)} more lines (v views it all)", Q))
         if self.ev.get("kind") == "command" and self.state == "shown":
             how = f"click it, press Alt+{self.key}," if self.key else "click it,"
             rows.append((f"{how} or /run {self.id}, to send it to your shell; hoplon never runs it", A))
         if self.detail:
-            rows.append((fit(clean(self.detail), inner), R if self.state == "error" else Q))
+            rows.append((fit(one_row(self.detail), inner), R if self.state == "error" else Q))
         for t, r in rows:
             out.append([("│ ", role), (t, r), (" " * (inner - width(t)) + " │", role)])
         out.append([("╰" + "─" * (w - 2) + "╯", role)])
@@ -3090,7 +3092,7 @@ class App:
                         f"no command {what} in the shell pane (/history lists them)", R)
             return
         cmd = c.cmd if c.in_history else "(not shown: I kept it out of my shell history)"
-        name = fit(clean(label(c)), 40)
+        name = fit(one_row(label(c)), 40)
         n = c.lines()
         label_ = f"Command {c.n} in the shell pane: {name} (exit {c.rc}, {n} line{'s' if n != 1 else ''})"
         self.m.ask = {"kind": "share", "label": label_, "what": f"command {c.n}", "command": cmd, "rc": c.rc,

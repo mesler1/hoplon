@@ -474,6 +474,18 @@ class TestEndpoints(Tmp):
         with self.assertRaises(G.HoplonError):
             self.prof(headers={"Authorization": "Bearer x"})
         with self.assertRaises(G.HoplonError):
+            self.prof(headers={"Authorization ": "Bearer x"})
+        with self.assertRaises(G.HoplonError):
+            self.prof(headers={"X-Hoplon-Token": "abc"})
+        with self.assertRaises(G.HoplonError):
+            self.prof(headers={"X-Fold": "ok\r\n folded"})
+        with self.assertRaises(G.HoplonError):
+            self.prof(base_url="https://user:pass@example.com/v1")
+        with self.assertRaises(G.HoplonError):
+            self.prof(base_url="https://@example.com/v1")
+        with self.assertRaises(G.HoplonError):
+            self.prof(base_url="https://example.com:99999/v1")
+        with self.assertRaises(G.HoplonError):
             self.prof(key_env="A", key_file="/b")
         with self.assertRaises(G.HoplonError):
             self.prof(params={"model": "other"})
@@ -510,6 +522,15 @@ class TestEndpoints(Tmp):
             self.prof(key_file=kf).key()
         os.chmod(kf, 0o600)
         self.assertEqual(self.prof(key_file=kf).key(), "k")
+        sym = self.path("key_link")
+        os.symlink(kf, sym)
+        with self.assertRaisesRegex(G.HoplonError, "symlink"):
+            self.prof(key_file=sym).key()
+        kdir = self.path("key_dir")
+        os.makedirs(kdir, mode=0o600)
+        os.chmod(kdir, 0o600)
+        with self.assertRaisesRegex(G.HoplonError, "regular file"):
+            self.prof(key_file=kdir).key()
 
     def test_key_env(self):
         os.environ["HOPLON_TEST_KEY"] = "abc"

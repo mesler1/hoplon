@@ -163,6 +163,17 @@ class TestHooksDirectory(SandboxCase):
         self.ok(r)
         self.assertIn("hello from the hook", r.stderr)
 
+    def test_ro_rejects_colon_and_symlink_resolving_to_comma(self):
+        target = self.tree("opt_target,rw")
+        link = os.path.join(self.tmp, "clean_link")
+        os.symlink(target, link)
+        colon = self.tree("opt:colon")
+        self.hook("a", [f"ro {link}", f"ro {colon}"])
+        r = self.run_sandbox()
+        self.ok(r)
+        mounts = [a for args, _ in self.podman_runs() for a in args if a.startswith("-v") or ":ro" in a]
+        self.assertFalse(any(target in m or colon in m for m in mounts), mounts)
+
 
 class TestHookChecks(SandboxCase):
     def test_nonzero_exit_refused(self):

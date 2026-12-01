@@ -168,6 +168,10 @@ class TestRemoteConfigLine(Tmp):
                            ({"tool_sets": [dict(badname, source="a\x1b[2Jb")]}, "'source' must be one line"),
                            ({"skills": [dict(good, source="x")]}, "exactly"),
                            ({"skills": [dict(good, auto=[])]}, "exactly"),
+                           ({"endpoint": {"name": "e", "base_url": "http://127.0.0.1:4000/v1", "model": "m",
+                                          "headers": {"X-Test": "1"}}}, "headers"),
+                           ({"endpoint": {"name": "e", "base_url": "http://127.0.0.1:4000/v1", "model": "m",
+                                          "ca_bundle": "/tmp/ca.pem"}}, "ca_bundle"),
                            ({"tool_sets": [badname]}, "tool set 'pl'")):
             with self.assertRaises(G.HoplonError) as e:
                 self.parse(**extra)

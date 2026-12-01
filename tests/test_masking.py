@@ -89,14 +89,15 @@ class TestRealisticPatterns(unittest.TestCase):
 
     def test_code_is_not_taken_for_a_secret(self):
         for text in ("token = token.strip()", "if not token:\n    continue", "for token in args.user.split(','):",
-                     "self.api_key = api_key", "secret = get_secret(name)", "token: Optional[str] = None",
-                     "password = args.password", "    password=\n    other_value",
+                     "self.api_key = api_key", "secret = get_secret(name)", "secret = get_secret(a, b)",
+                     "token: Optional[str] = None", "password = args.password", "    password=\n    other_value",
                      "const token = ++state.token;", "token = token;", "api_key = *api_key,", "secret = !secret"):
             self.assertEqual(G.redact(text), (text, {}), text)
 
     def test_quoted_and_plain_values_still_count(self):
         for text in ('token = "token.strip()"', "db_password = changeme", "password: hunter22",
-                     "export ACCESS_KEY=AbCd1234", "secret='get_secret(x)'", "token = ++hunter22;", "password = s3cret;"):
+                     "export ACCESS_KEY=AbCd1234", "secret='get_secret(x)'", "token = ++hunter22;", "password = s3cret;",
+                     "password=my(secret)1", "token=[abc12345]", "api_key=val{prod}99"):
             self.assertIn("secret assignment", G.redact(text)[1], text)
 
     def test_unterminated_private_key_header_is_left_alone(self):
@@ -288,6 +289,21 @@ class TestReplyCap(unittest.TestCase):
             with FakeAPI([reply("hello there")]) as api:
                 msg, _ = self.client(api, stream).chat([{"role": "user", "content": "hi"}], None, lambda t: None)
             self.assertEqual(msg["content"], "hello there", stream)
+
+    def test_malformed_endpoint_replies_raise_hoplon_error(self):
+        class FakeResp(io.BytesIO):
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        ep = G.Endpoint({"name": "t", "base_url": "http://127.0.0.1:9999/v1", "model": "m",
+                         "params": {"stream": False}}, "t.json")
+        cl = G.Client(ep)
+        cl._request = lambda path, body=None, trace=False, timeout=None: FakeResp(b"<html>502</html>")
+        with self.assertRaises(G.HoplonError) as cm:
+            cl.chat([], None, lambda t: None)
+        self.assertEqual((cm.exception.code, cm.exception.kind), (G.EXIT_API, "api"))
+        cl._request = lambda path, body=None, trace=False, timeout=None: FakeResp(b'{"data": 123}')
+        self.assertEqual(cl.model_list(), [])
 
 
 if __name__ == "__main__":

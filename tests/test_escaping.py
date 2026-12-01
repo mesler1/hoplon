@@ -97,7 +97,7 @@ class TestReviewScreens(Tmp):
         p = os.path.join(home, "endpoints", "e.json")
         with open(p, "w") as f:
             json.dump({"name": "e", "base_url": "https://llm.example/v1", "model": "m\x1b[1A\x1b[2K",
-                       "headers": {"X-A\x1b[2J": "v"}, "key_file": "/k\x1b[H", "proxy": "http://p.example\r:1",
+                       "headers": {"X-A": "v"}, "key_file": "/k\x1b[H", "proxy": "http://p.example/p\r",
                        "ca_bundle": "/c\x07"}, f)
         out = bless_output(G.Config(home), p)
         self.assertNotIn(ESC, out)
@@ -106,6 +106,12 @@ class TestReviewScreens(Tmp):
         self.assertIn("m\\x1b[1A\\x1b[2K", out)
         self.assertRegex(out, r"(?m)^  \[!\] .*escaped")
         self.assertLess(out.index("[!]"), out.index("Send your prompts"))
+        with open(p, "w") as f:
+            json.dump({"name": "e", "base_url": "https://llm.example/v1", "model": "m",
+                       "headers": {"X-A\x1b[2J": "v"}}, f)
+        with self.assertRaises(G.HoplonError) as cm:
+            bless_output(G.Config(home), p)
+        self.assertNotIn(ESC, str(cm.exception))
 
     def test_clean_endpoint_has_no_warning(self):
         home = self.home()

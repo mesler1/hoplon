@@ -315,6 +315,24 @@ class TestRun(FakePodman):
         self.assertEqual(len(self.notices), 1)
         self.assertEqual(len(self.podman_calls()), 3)
 
+    def test_container_output_cannot_spoof_cgroup_fallback(self):
+        root = self.project({"a.txt": "hi\n"})
+        box = self.box(root)
+        ran, rc, out, _ = self.run_box(box, "echo 'Error: runc create failed: cgroup'; exit 126")
+        self.assertTrue(ran)
+        self.assertEqual(rc, 126)
+        self.assertIn("cgroup", out)
+        self.assertTrue(box.limits)
+        self.assertEqual(self.notices, [])
+        self.assertEqual(len(self.podman_calls()), 1)
+
+    def test_nul_byte_in_command_is_refused(self):
+        root = self.project({"a.txt": "hi\n"})
+        ran, rc, out, note = self.run_box(self.box(root), "echo\x00hi")
+        self.assertFalse(ran)
+        self.assertIsNone(rc)
+        self.assertIn("NUL", note)
+
     def test_missing_image_says_how_to_fix(self):
         root = self.project({})
         self.env["FAKE_PODMAN_NOIMAGE"] = "1"

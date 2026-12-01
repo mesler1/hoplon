@@ -64,7 +64,7 @@ def bootstrap_command(info, size, hoplon_args, build=None):
     cmd = f"{sudo_prefix(info.get('as'))}{shlex.quote(info.get('python') or 'python3')} -I -c {shlex.quote(BOOTSTRAP)} " \
           f"{int(size)} {shlex.quote(build or '')} --json --config-stdin " + " ".join(shlex.quote(a) for a in hoplon_args)
     if info.get("dir"):
-        cmd = f"cd {shlex.quote(info['dir'])} && {cmd}"
+        cmd = f"cd -- {shlex.quote(info['dir'])} && {cmd}"
     return cmd.rstrip()
 
 

@@ -101,7 +101,7 @@ def view(st, w, sel, flt):
     for n in st.get("nodes") or []:
         by_state[n["state"]] = by_state.get(n["state"], 0) + 1
     if by_state:
-        add([(fit(" · ".join(f"{k} {v}" for k, v in sorted(by_state.items())), w), Q)])
+        add([(fit(" · ".join(f"{clean(k)} {v}" for k, v in sorted(by_state.items())), w), Q)])
     for n in nodes:
         if not bad(n["state"]) and not flt:
             continue                                  # the healthy ones are in the counts above; / shows them
