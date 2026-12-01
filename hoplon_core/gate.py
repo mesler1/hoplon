@@ -1255,14 +1255,17 @@ class Gate:
 
     def run_shell(self, p, command, show):
         """The REPL's :run: a command proposal, as the user edited and then confirmed it, run in their shell. Each
-        chunk of output goes to show as it comes. Returns (exit, output with ANSI codes removed), or None when ^C came
-        before it started."""
+        chunk of output goes to show as it comes. Returns run_in_shell's (exit, output, note)."""
         self.audit.log("run", id=p.id, **command_fingerprint(command), edited=command != p.fields["command"],
                        sandbox=self.sandbox)
-        ran = run_in_shell(command, show)
-        if ran is not None:
-            self.audit.log("run_exit", id=p.id, exit=ran[0], sandbox=self.sandbox)
+        ran = run_in_shell(command, show, self.live_limit())
+        self.audit.log("run_exit", id=p.id, exit=ran[0], sandbox=self.sandbox, **({"note": ran[2]} if ran[2] else {}))
         return ran
+
+    def live_limit(self):
+        """Seconds a live command may run: the profile's live_timeout, else config.json's. None: no limit."""
+        prof = getattr(self.profile, "live_timeout", None)
+        return (prof if prof is not None else self.cfg.live_timeout) or None
 
     def run_user(self, cset, command, params):
         """A scoped command the user asked for (a wrapper's run message): the same checks and limits as the
@@ -1293,7 +1296,7 @@ class Gate:
             self.audit.log("trusted_run", set=cmd.set, command=cmd.name, params=values, source=source,
                            exit=res["exit"], ms=res["ms"], bytes=len(res["output"].encode()),
                            cached=res["cached"] is not None, rate_limited=limited, binary=cmd.binary,
-                           error=res["error"], redacted=res["redacted"])
+                           error=res["error"], redacted=res["redacted"], **({"note": res["note"]} if res["note"] else {}))
             return res
 
         key, now_ = (cmd.set, cmd.name), time.monotonic()
@@ -1318,7 +1321,8 @@ class Gate:
         self.last_run[key] = now_
         self.runs.append(now_)
         try:
-            rc, out, err, note = run_program(cmd.build(values), cmd.env(), os.getcwd(), cmd.timeout, cmd.max_output)
+            rc, out, err, note = run_program(cmd.build(values), cmd.env(), os.getcwd(), cmd.timeout, cmd.max_output,
+                                             Sandbox.stop if source == "model" else None)
         except OSError as e:
             res["error"] = f"could not start the program: {e.strerror}"
             return finish()

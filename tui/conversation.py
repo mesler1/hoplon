@@ -61,7 +61,9 @@ COMMANDS = {
               "/panel NAME opens one of your panels",
     "/tab": "[NAME]: the next tab in the right column, or the one named",
     "/plan": "[clear]: show the approved plan, or drop it so everything asks again",
-    "/stop": "stop the sandboxed run going on now, or hoplon's turn (Ctrl-C on an empty input does the same)",
+    "/stop": "stop the sandboxed run going on now, the command a card started in the shell pane, or hoplon's turn "
+             "(Ctrl-C on an empty input does the same)",
+    "/limit": "[off|SECONDS]: the time limit of the command a card started in the shell pane (live_timeout sets it)",
     "/compact": "shrink the conversation when the context is getting full",
     "/context": "show how full the context is",
     "/clear": "start over: the model forgets this conversation, and the screen clears (the saved session keeps it)",
@@ -187,6 +189,24 @@ def foreground_container(shell_pid, proc="/proc"):
     return None
 
 
+def foreground_job(shell_pid, proc="/proc"):
+    """The process group the shell is waiting on, or None: the job in front of its terminal, in its session, and
+    never the shell's own group (the shell itself, at its prompt or running a builtin)."""
+    try:
+        with open(f"{proc}/{shell_pid}/stat") as f:
+            fields = f.read().rsplit(")", 1)[1].split()          # after "(comm)": state ppid pgrp session tty tpgid
+        pgrp, session, tpgid = int(fields[2]), int(fields[3]), int(fields[5])
+        if tpgid <= 1 or tpgid == pgrp:
+            return None
+        with open(f"{proc}/{tpgid}/stat") as f:                   # the group's leader, in the shell's session
+            leader = f.read().rsplit(")", 1)[1].split()
+        return tpgid if int(leader[2]) == tpgid and int(leader[3]) == session else None
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+LIVE_TIMEOUT = 300             # a card's command's time limit when hoplon doesn't say (an older hoplon)
+LIVE_GRACE = 3                 # seconds between the steps that stop it: Ctrl-C, TERM, KILL
 MARK_ID = re.compile(r"[A-Za-z0-9_-]{1,16}")
 
 
@@ -605,6 +625,7 @@ class Card(Block):
         self.started = None        # time.monotonic() when a sandboxed run started
         self.stoppable = True      # /stop can stop it (in remote mode, only a hoplon that takes the stop message)
         self.shown_secs = None     # the elapsed seconds last drawn
+        self.limit = None          # a command in the shell pane: the seconds it may run (None: no limit)
 
     def start(self, stoppable=True):
         self.state, self.started, self.stoppable = "running", time.monotonic(), stoppable
@@ -682,6 +703,10 @@ class Card(Block):
                 out.append((f"▲ runs AS {one_row(str(ev['as_user'])).upper()}, with its rights", R))
             if ev.get("network"):                       # where its set says it connects: data leaves this machine
                 out.append((f"▲ connects to {one_row(str(ev['network']))}", R))
+        if k == "command" and self.state == "running" and self.started is not None:
+            self.shown_secs = self.elapsed()
+            out.append((f"running {self.shown_secs}s · " + (f"stopped at {self.limit}s (/limit off lifts it)"
+                        if self.limit else "no time limit") + " · /stop stops it", A))
         if k in RUNS and self.state == "running":
             self.shown_secs = self.elapsed()
             out.append((f"running {self.shown_secs}s · " + ("Ctrl-C (or /stop) stops it" if self.stoppable else
@@ -810,6 +835,7 @@ class Model:
         self.shell = False         # a shell pane is there (inside hoplon-tui)
         self.shell_where = None
         self.shell_container = None  # the container tool the shell pane is running now (foreground_container)
+        self.shell_run = None      # the card whose command is running in the shell pane
         self.skills = None         # hoplon's skill list, once asked for
         self.show_skills = False   # print the next skill list in the conversation (the user typed /skills)
         self.ask = None            # a question of ours in place of the input box: run or share
@@ -1044,7 +1070,11 @@ class Model:
         """/stop and Ctrl-C: ask hoplon to stop the sandboxed run: the stop message, which works over ssh too, or
         from an older hoplon here, a SIGINT to the hoplon child. A hoplon that can halt stops the whole turn."""
         card = self.running_card()
-        if not card and self.busy and self.can_halt() and self.exited is None:
+        if not card and self.shell_run:
+            self.note(f"stopping {clean(self.shell_run.id)} in the shell pane: Ctrl-C, then TERM and KILL if it "
+                      "goes on…", W)
+            self.actions.append(("stop_shell",))
+        elif not card and self.busy and self.can_halt() and self.exited is None:
             self.note("stopping hoplon's turn: its reply ends at the next words, and what is waiting is declined…", W)
             self.send({"type": "stop"})
         elif not card:
@@ -1306,6 +1336,18 @@ class Model:
             self.actions.append(("tab", arg.strip()))
         elif cmd == "/stop":
             self.stop()
+        elif cmd == "/limit":
+            arg = arg.strip()
+            if not self.shell_run:
+                self.note("no command from a card is running in the shell pane. Its time limit is live_timeout, in "
+                          "config.json or the profile (0: none).")
+            elif arg == "off" or (arg.isdigit() and 0 < int(arg) <= 86400):
+                self.actions.append(("limit", None if arg == "off" else int(arg)))
+            elif arg:
+                self.note("usage: /limit off, or /limit SECONDS (from the command's start, up to 86400)", R)
+            else:
+                lim = self.shell_run.limit
+                self.note(f"{clean(self.shell_run.id)}: " + (f"stopped at {lim}s" if lim else "no time limit"))
         elif cmd == "/plan":
             if arg == "clear" and self.busy:
                 self.note("/plan clear has to wait until hoplon finishes this reply", W)
@@ -1679,11 +1721,11 @@ def remote_where(host):
     return f"ON ANOTHER HOST, {host}, over ssh, OUTSIDE any sandbox"
 
 
-def review_buffer(command, rc, where, output):
-    """What /run and /share open for review: the same layout as hoplon's own :run."""
+def review_buffer(command, rc, where, output, note=""):
+    """What /run and /share open for review: the same layout as hoplon's own :run. note: how it was stopped."""
     return ("# EVERYTHING below is sent to the model as saved, the command included.\n"
             "# Remove anything you don't want it to see, such as a secret in the command.\n"
-            f"I ran this command {where} (exit {rc}):\n```\n{editor_text(command)}\n```\n"
+            f"I ran this command {where} (exit {rc}{'; ' + note if note else ''}):\n```\n{editor_text(command)}\n```\n"
             f"Output:\n```\n{editor_text(output)}\n```\n")
 
 
@@ -2333,7 +2375,7 @@ class App:
             now = time.time()
             if ed.text:
                 ed.take()
-            elif m.running_card():
+            elif m.running_card() or m.shell_run:
                 m.stop()
                 now = 0.0                              # stopping a run doesn't count towards quitting
             elif m.busy and m.can_halt() and now - self.ctrl_c >= 2:
@@ -2387,7 +2429,7 @@ class App:
                       for t, r in segs] for i, segs in enumerate(lines)]
         return {"mode": mode, "lines": lines if mode != "input" else [], "hints": "" if mode == "input" else hints,
                 "busy": self.m.busy, "doing": self.m.doing if self.m.busy else None,
-                "running": self.m.running_card() is not None,
+                "running": self.m.running_card() is not None or self.m.shell_run is not None,
                 "halt": self.m.busy and self.m.can_halt() and self.m.exited is None,
                 "status": " · ".join(status), "exited": self.m.exited is not None,
                 "q": self.question()}
@@ -2735,7 +2777,8 @@ class App:
                     text = ("# EVERYTHING below is sent to the model as saved. Remove anything you don't want it to "
                             f"see.\nMy shell session{ask['from']}:\n```\n{ask['output']}\n```\n")
                 else:
-                    text = review_buffer(ask["command"], ask["rc"], ask.get("where") or self.where(), ask["output"])
+                    text = review_buffer(ask["command"], ask["rc"], ask.get("where") or self.where(), ask["output"],
+                                         ask.get("note", ""))
                 if k == "s":                                # the same text, without the editor's # lines on top
                     kept = text.split("\n", 1 if ask.get("context") else 2)[-1].strip("\n")
                     m.note(f"{ask['label']}: sent without review (hoplon still masks the secrets it recognises)", Q)
@@ -2747,7 +2790,8 @@ class App:
                 elif ask.get("context"):
                     m.attach(ask["label"], kept)
                 else:
-                    m.share(f"output of {ask['what']} (exit {ask['rc']})", kept, f"Here is the output of {ask['what']}.")
+                    how = f"exit {ask['rc']}" + (f"; {ask['note']}" if ask.get("note") else "")
+                    m.share(f"output of {ask['what']} ({how})", kept, f"Here is the output of {ask['what']}.")
 
     def paste_run(self, card, command, context):
         try:
@@ -2759,14 +2803,17 @@ class App:
         self.m.note(f"{card.id} is at the shell prompt; press Enter there to run it, then /share")
 
     def start_run(self, card, command, context, plan=None):
-        done = self.rec.done
+        done, serial = self.rec.done, self.rec.serial
         kind, what = run_mark(command, self.m.shell_where)
         cid = card.id if MARK_ID.fullmatch(str(card.id)) else ""
+        remote = bool(self.shell.remote_prompt and self.shell.remote_prompt())
         try:
-            if not (self.shell.remote_prompt and self.shell.remote_prompt()):    # a shell on another host can't see it
+            if not remote:                               # a shell on another host can't see it
                 self.shell.show()                        # first, so the line is drawn as wide as the pane you see
                 self.shell.mark(f"{kind} {what} {cid}".rstrip())     # yellow sandbox, or red live, above its output
-            self.shell.type(command, expected=context)
+            # A plan step's output goes to the model on its own, and nobody is there to answer a pager or a prompt:
+            # shellrc's __hoplon_batch runs it with no input and PAGER=cat, in this shell (so a cd still holds).
+            self.shell.type(f"__hoplon_batch {shlex.quote(command)}" if plan else command, expected=context)
         except Busy as e:
             self.shell_unmark()
             self.m.note(f"{card.id} not run: the shell pane is busy ({e}). /shell shows it; when it is back at its "
@@ -2779,9 +2826,14 @@ class App:
         self.shell.show()                                # so the command can be watched as it runs
         self.m.run_started(card)
         card.state, card.detail = "running", "typed into the shell pane"
+        limit = (self.m.hello or {}).get("live_timeout", LIVE_TIMEOUT)
+        card.started, card.limit = time.monotonic(), limit if type(limit) is int and limit > 0 else None
+        self.m.shell_run = card
         self.m.number_commands()
         card.changed()
-        self.running = {"card": card, "command": command, "done": done, "plan": plan}
+        self.running = {"card": card, "command": command, "done": done, "plan": plan, "serial": serial,
+                        "remote": remote, "pid": context[0] if isinstance(context, tuple) else None,
+                        "why": "", "step": None, "at": 0.0}
 
     def shell_unmark(self):
         try:
@@ -2793,25 +2845,94 @@ class App:
         """Has the command from /run finished? Then offer to share its output."""
         r = self.running
         if not r or self.rec.done <= r["done"]:
+            if r and "why" in r:
+                self.limit_run(r)
             return
         self.running = None
+        if getattr(self.m, "shell_run", None) is r["card"]:
+            self.m.shell_run = None
         new = self.rec.done - r["done"]
         done = self.rec.finished()
         c, card = done[-new] if new <= len(done) else done[0], r["card"]   # the first to finish since it started
-        card.state, card.detail = "ran", f"exit {c.rc}"
+        why = r.get("why", "")
+        note = (f"stopped at its time limit of {card.limit} s, so this is its output so far" if why == "limit" else
+                "stopped by the user, so this is its output so far" if why == "stop" else "")
+        how = f"exit {c.rc}" + (f"; {note}" if note else "")
+        card.state, card.detail = "ran", f"exit {c.rc}" + {"limit": " · stopped at its time limit",
+                                                            "stop": " · stopped"}.get(why, "")
         card.changed()
         # A step of a plan you let run on its own: its output follows it. Not when something else finished too (which
         # one is the step's isn't certain), nor output from another host, even relayed through a local hoplon-ssh.
         if r.get("plan") and new == 1 and not c.host and not c.relayed:
-            text = review_buffer(r["command"], c.rc, self.ran_where(c), self.output_of(c))
+            text = review_buffer(r["command"], c.rc, self.ran_where(c), self.output_of(c), note)
             kept = text.split("\n", 2)[-1].strip("\n")              # as s sends it, without the editor's # lines
-            self.m.note(f"{card.id} finished (exit {c.rc}): its output went to the model on its own, as plan "
+            self.m.note(f"{card.id} finished ({how}): its output went to the model on its own, as plan "
                         f"{clean(r['plan'])} allows (hoplon still masks the secrets it recognises)", Q)
-            self.m.share(f"output of {card.id} (exit {c.rc})", kept, f"Here is the output of {card.id}.")
+            self.m.share(f"output of {card.id} ({how})", kept, f"Here is the output of {card.id}.")
             return
-        self.m.ask = {"kind": "share", "label": f"{card.id} finished (exit {c.rc})", "what": card.id,
-                      "question": f"{card.id} finished (exit {c.rc}). Share the output with the model?",
-                      "command": r["command"], "rc": c.rc, "output": self.output_of(c), "where": self.ran_where(c)}
+        self.m.ask = {"kind": "share", "label": f"{card.id} finished ({how})", "what": card.id,
+                      "question": f"{card.id} finished ({how}). Share the output with the model?",
+                      "command": r["command"], "rc": c.rc, "output": self.output_of(c), "where": self.ran_where(c),
+                      "note": note}
+
+    def limit_run(self, r):
+        """A card's command still running in the shell pane: past its time limit, or after /stop, stop it in steps
+        LIVE_GRACE s apart: Ctrl-C to the pane, then (on this host) TERM and KILL to the job the shell waits on, never
+        to the shell. A full-screen program you started by hand is left to you at the limit, and a note says so."""
+        card, now = r["card"], time.monotonic()
+        if not r["why"]:
+            if not card.limit or card.started is None or now - card.started < card.limit:
+                return
+            if not r.get("plan") and self.rec.full_screen():
+                if not r.get("held"):
+                    r["held"] = True
+                    self.m.note(f"{card.id} is past its time limit ({card.limit}s), but it is a full-screen program, "
+                                "so it is left running: /stop stops it, /limit off lifts the limit.", W)
+                return
+            r["why"] = "limit"
+        if r["step"] is not None and now - r["at"] < LIVE_GRACE:
+            return
+        cur = self.rec.running()
+        if cur is None or cur.n <= r["serial"] or self.rec.done != r["done"] or r["step"] == "gone":
+            return                                     # not ours (yet, or any more): nothing is sent
+        r["at"], r["step"] = now, {None: "int", "int": "term", "term": "kill", "kill": "gone"}[r["step"]]
+        step, why = r["step"], f"its time limit ({card.limit}s)" if r["why"] == "limit" else "/stop"
+        if step == "int":
+            self.m.note(f"{card.id}: stopping it at {why}: Ctrl-C to the shell pane", W)
+            self.shell.tmux("send-keys", "-t", self.shell.pane, "C-c")
+        elif r["remote"] or self.rec.remote_host():
+            if step == "term":                         # fail closed: said, not pretended
+                self.m.note(f"{card.id} is still running after Ctrl-C. It runs on another host, where hoplon-tui can "
+                            "only send Ctrl-C: stop it in the shell pane yourself (/shell).", R)
+        elif step in ("term", "kill"):
+            try:
+                (pid, _), _ = self.shell.context()
+            except (Busy, OSError, subprocess.SubprocessError):
+                pid = None
+            job = foreground_job(pid) if pid and pid == r["pid"] else None
+            try:
+                if job:
+                    os.killpg(job, signal.SIGTERM if step == "term" else signal.SIGKILL)
+                    self.m.note(f"{card.id}: still running after {'Ctrl-C' if step == 'term' else 'TERM'}; sent "
+                                f"{'TERM' if step == 'term' else 'KILL'}", W)
+            except OSError:
+                pass
+        else:
+            self.m.note(f"{card.id} could not be stopped: the shell itself runs it, or the pane changed. Stop it in "
+                        "the shell pane yourself (/shell).", R)
+
+    def stop_shell(self, limit=False, value=None):
+        """/stop, or /limit off|SECONDS, for the card's command running in the shell pane."""
+        r = self.running
+        if not r:
+            return
+        if not limit:
+            r["why"] = r["why"] or "stop"
+            self.limit_run(r)
+            return
+        r["card"].limit, r["held"] = value, False
+        r["card"].changed()
+        self.m.note(f"{r['card'].id}: " + (f"stopped at {value}s from its start" if value else "no time limit"))
 
     def output_of(self, c):
         out = trim(c.text())
@@ -3092,6 +3213,10 @@ class App:
                 self.switch_tab(action[1])
             elif action[0] == "tab_menu":
                 self.tab_menu()
+            elif action[0] == "stop_shell":
+                self.stop_shell()
+            elif action[0] == "limit":
+                self.stop_shell(limit=True, value=action[1])
             elif action[0] == "interrupt":
                 if not self.child.interrupt():
                     self.m.note("hoplon couldn't be sent Ctrl-C", R)
@@ -3125,9 +3250,9 @@ class App:
             ask = self.m.ask
             if ask and ask.get("kind") == "run" and "peek" not in ask:
                 ask["peek"] = self.peek(ask)
-        card = self.m.running_card()
-        if card and card.shown_secs != card.elapsed():
-            card.changed()                             # its elapsed time, once a second
+        for card in (self.m.running_card(), self.m.shell_run):
+            if card and card.shown_secs != card.elapsed():
+                card.changed()                         # its elapsed time, once a second
         if self.shell and time.monotonic() - self.container_at >= 1:
             self.container_at = time.monotonic()
             self.m.shell_container = self.shell_container()

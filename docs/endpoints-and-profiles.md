@@ -49,6 +49,11 @@ model, default skills, sampling settings and coding mode:
   Ctrl-` still show and hide them afterwards. It can also include `"panels": ["todo", ...]` to
   open blessed [panels](panels.md) (locked) at start, unless `--no-panel` or `"panel": "hidden"` is
   set. The REPL ignores it.
+- `"live_timeout"`: seconds a command may run live, outside the sandbox (`:run`, and a card's command in
+  hoplon-tui's shell pane), before it is stopped. It overrides config.json's `live_timeout` (default 300) for
+  this profile: whole seconds, 1 to 86400, or `0` for no limit. The blessing screen shows it (`NO time limit` for
+  `0`), and adding or changing it means blessing the profile again. In remote mode the profile's value goes with
+  it; without one, the other host's config.json decides.
 - Endpoints, profiles and skills are each blessed with `hoplon --bless PATH`. A profile can only use an
   endpoint and skills that are blessed on their own. If any file changes, hoplon refuses it until you
   bless it again.

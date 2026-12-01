@@ -58,11 +58,16 @@ and a list must include every host the parameter allows.
   `-`, whatever the type. One gap is left with paths: the program opens the file after hoplon checks it, so a
   symlink swapped in between can still get past the check. Only the sandbox closes that completely.
 - Per command: `access` (required: `read` or `write`), `network` (required: `"none"`, a list of at most 16
-  destinations of at most 100 characters each, or `"any"`), `timeout` (seconds, 15, at most 120), `max_output` (bytes,
+  destinations of at most 100 characters each, or `"any"`), `timeout` (seconds, 15, at most 120: at the limit the
+  program's process group gets TERM, then KILL 2 seconds later, and the result says `timed out after N s`; this is
+  the command's own limit, and config.json's `live_timeout` doesn't apply), `max_output` (bytes,
   65536, at most 1 MiB; more is dropped and the program is killed), `min_interval` (seconds, 2: a call of the
   same command sooner than this after its last real run is refused with "rate limited"), `cache` (seconds, 0:
   the same command with the same values returns its last result, marked cached). hoplon also allows 30 real
-  runs a minute across all command sets.
+  runs a minute across all command sets. A command runs with no input, so one that waits for it ends instead, and
+  a process it leaves behind holding its output can't keep the run going: output is read for at most 2 seconds
+  after the command ends. hoplon-tui's `/stop` stops the model's run of one; a run you start yourself ends at its
+  `timeout`.
 - `usage` (optional): a short section the model gets with the command every time, as a list of lines (or
   one string): what each argument means, the gotchas, what the output looks like. At most 20 lines and 1200
   characters, with no control or hidden characters. It is in `commands.json`, so the blessing covers it, and the

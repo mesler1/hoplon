@@ -1525,15 +1525,13 @@ class Repl:
         def show(chunk):
             sys.stdout.buffer.write(chunk)
             sys.stdout.flush()
-        ran = self.e.run_shell(p, edited, show)
-        if ran is None:
-            return
-        rc, out = ran
-        print(f"\n[exit {rc}; ran {where}]")
-        kept = review_output(self.e, "run", [f"I ran this command {where} (exit {rc}):", "```", edited, "```", "Output:"],
-                             out, f"Output of: {' '.join(exact(edited)[0].split())} (exit {rc})")
+        rc, out, note = self.e.run_shell(p, edited, show)
+        how = f"exit {rc}" if rc is not None else note + ("; this is its output so far" if out.strip() else "")
+        print(f"\n[{how}; ran {where}]")
+        kept = review_output(self.e, "run", [f"I ran this command {where} ({how}):", "```", edited, "```", "Output:"],
+                             out, f"Output of: {' '.join(exact(edited)[0].split())} ({how})")
         if kept:
-            self.send("", self.attachments + [(f"the output of :run (exit {rc}), as I reviewed it", kept)])
+            self.send("", self.attachments + [(f"the output of :run ({how}), as I reviewed it", kept)])
 
     def do_sh(self):
         shell = os.environ.get("SHELL") or "/bin/sh"
@@ -1625,6 +1623,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
              "coding_from": engine.coding_from if engine.session.coding else None,
              "coding_override": engine.coding_override if engine.session.coding else None, "cwd": os.getcwd(),
              "sandbox": engine.sandbox, "where": engine.runs_in, "audit": engine.audit.path,
+             "live_timeout": engine.live_limit(),
              "runner": engine.box.info() if engine.box else None, "edits": engine.edits_info(),
              "skills": [s.name for s in engine.skills],
              "command_sets": [p.name for p in engine.command_sets],

@@ -2796,6 +2796,179 @@ class TestShellContainer(unittest.TestCase):
         self.assertNotIn("in your shell", m.tmux_status())
 
 
+class TestLiveLimit(unittest.TestCase):
+    """A card's command in the shell pane: its clock and time limit, and the steps that stop it, never the shell."""
+
+    def app(self, limit=2, plan=None, remote=False, alt=False, running_n=6, job=40):
+        notes, sent, killed = [], [], []
+        card = C.Card({"type": "proposal", "id": "p1", "kind": "command", "command": "sleep 30"})
+        card.started, card.limit, card.state = time.monotonic() - 10, limit, "running"
+        rec = types.SimpleNamespace(done=3, full_screen=lambda: alt, remote_host=lambda: None,
+                                    running=lambda: types.SimpleNamespace(n=running_n) if running_n else None)
+        shell = types.SimpleNamespace(pane="%9", tmux=lambda *a: sent.append(a),
+                                      context=lambda: (("123", "/w"), ("bash", "0", "1")))
+        m = types.SimpleNamespace(note=lambda t, *a: notes.append(t), shell_run=card)
+        app = types.SimpleNamespace(rec=rec, shell=shell, m=m, running={
+            "card": card, "command": "sleep 30", "done": 3, "plan": plan, "serial": 5, "remote": remote,
+            "pid": "123", "why": "", "step": None, "at": 0.0})
+        app.limit_run = lambda r: C.App.limit_run(app, r)
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(C, "foreground_job", lambda pid: job if pid == "123" else None).start()
+        mock.patch.object(C.os, "killpg", lambda pg, sig: killed.append((pg, sig))).start()
+        return app, notes, sent, killed
+
+    def step(self, app):
+        app.running["at"] -= C.LIVE_GRACE + 1                         # the grace has gone by
+        C.App.limit_run(app, app.running)
+
+    def test_past_the_limit_ctrl_c_then_term_then_kill_to_the_job_never_the_shell(self):
+        app, notes, sent, killed = self.app()
+        C.App.limit_run(app, app.running)
+        self.assertEqual(sent, [("send-keys", "-t", "%9", "C-c")])
+        self.assertIn("stopping it at its time limit (2s)", notes[-1])
+        C.App.limit_run(app, app.running)                             # within the grace: nothing more
+        self.assertEqual((len(sent), killed), (1, []))
+        self.step(app)
+        self.step(app)
+        self.assertEqual(killed, [(40, C.signal.SIGTERM), (40, C.signal.SIGKILL)])
+        self.step(app)
+        self.assertIn("could not be stopped", notes[-1])
+        self.step(app)
+        self.assertEqual((len(sent), len(killed)), (1, 2))
+
+    def test_under_the_limit_or_without_one_nothing_is_sent(self):
+        for limit in (None, 60):
+            app, notes, sent, killed = self.app(limit=limit)
+            C.App.limit_run(app, app.running)
+            self.assertEqual((notes, sent, killed), ([], [], []))
+
+    def test_nothing_is_sent_once_its_command_is_no_longer_the_one_running(self):
+        for n in (None, 5):                                             # at the prompt, or ours hasn't started
+            app, notes, sent, killed = self.app(running_n=n)
+            C.App.limit_run(app, app.running)
+            self.assertEqual((sent, killed), ([], []))
+
+    def test_the_shell_itself_in_front_or_a_changed_pane_is_not_signalled(self):
+        app, notes, sent, killed = self.app(job=None)
+        C.App.limit_run(app, app.running)
+        self.step(app)
+        self.step(app)
+        self.assertEqual(killed, [])
+        app, notes, sent, killed = self.app()
+        app.running["pid"] = "999"                                    # another shell in the pane now
+        C.App.limit_run(app, app.running)
+        self.step(app)
+        self.assertEqual(killed, [])
+
+    def test_on_another_host_only_ctrl_c_and_it_says_so(self):
+        app, notes, sent, killed = self.app(remote=True)
+        C.App.limit_run(app, app.running)
+        self.step(app)
+        self.step(app)
+        self.assertEqual((len(sent), killed), (1, []))
+        self.assertTrue(any("only send Ctrl-C: stop it in the shell pane yourself" in n for n in notes), notes)
+
+    def test_a_full_screen_program_run_by_hand_is_held_and_a_plan_step_is_not(self):
+        app, notes, sent, killed = self.app(alt=True)
+        C.App.limit_run(app, app.running)
+        C.App.limit_run(app, app.running)
+        self.assertEqual(sent, [])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("full-screen program, so it is left running", notes[0])
+        C.App.stop_shell(app)                                          # /stop still stops it
+        self.assertEqual(sent, [("send-keys", "-t", "%9", "C-c")])
+        self.assertIn("stopping it at /stop", notes[-1])
+        app, notes, sent, killed = self.app(alt=True, plan="p0")
+        C.App.limit_run(app, app.running)
+        self.assertEqual(len(sent), 1)
+
+    def test_limit_off_or_longer(self):
+        app, notes, sent, killed = self.app()
+        C.App.stop_shell(app, limit=True, value=None)
+        C.App.limit_run(app, app.running)
+        self.assertEqual((sent, app.running["card"].limit), ([], None))
+        C.App.stop_shell(app, limit=True, value=600)
+        C.App.limit_run(app, app.running)
+        self.assertEqual(sent, [])
+        self.assertIn("stopped at 600s from its start", notes[-1])
+
+    def test_when_it_ends_the_card_and_the_model_hear_it_was_stopped(self):
+        app, notes, sent, killed = self.app()
+        C.App.limit_run(app, app.running)
+        m = types.SimpleNamespace(shared=[], note=lambda *a: None, ask=None, shell_run=app.running["card"])
+        m.share = lambda *a: m.shared.append(a)
+        c = types.SimpleNamespace(rc=130, host=None, relayed=False, out="started\n")
+        app.m, app.rec = m, types.SimpleNamespace(done=4, finished=lambda: [c])
+        app.ran_where, app.output_of = (lambda c: "on this machine"), (lambda c: c.out)
+        card = app.running["card"]
+        C.App.poll_run(app)
+        self.assertEqual(card.detail, "exit 130 · stopped at its time limit")
+        self.assertIsNone(app.running)
+        self.assertIsNone(m.shell_run)
+        self.assertEqual(m.ask["question"], "p1 finished (exit 130; stopped at its time limit of 2 s, so this is its "
+                                            "output so far). Share the output with the model?")
+        self.assertIn("(exit 130; stopped at its time limit of 2 s, so this is its output so far):",
+                      C.review_buffer("sleep 30", 130, "here", "started", m.ask["note"]))
+
+    def test_the_card_shows_its_clock_and_limit(self):
+        app, *_ = self.app(limit=300)
+        card = app.running["card"]
+        text = "\n".join(t for t, _ in card.body())
+        self.assertRegex(text, r"running 1[0-9]s · stopped at 300s \(/limit off lifts it\) · /stop stops it")
+        card.limit = None
+        self.assertIn("no time limit · /stop stops it", "\n".join(t for t, _ in card.body()))
+
+    def test_stop_limit_and_ctrl_c_reach_the_shell_run(self):
+        m = C.Model()
+        m.hello = {"type": "hello"}
+        m.command("/limit")
+        self.assertIn("no command from a card is running", text_of(m.blocks[-1]))
+        m.shell_run = C.Card({"type": "proposal", "id": "p4", "kind": "command"})
+        m.command("/limit off")
+        m.command("/limit 90")
+        m.command("/limit soon")
+        m.stop()
+        self.assertEqual(m.actions, [("limit", None), ("limit", 90), ("stop_shell",)])
+
+    def test_foreground_job_is_the_shells_job_in_its_session_and_never_the_shell(self):
+        root = tempfile.mkdtemp(prefix="hoplon-proc-")
+        self.addCleanup(shutil.rmtree, root, True)
+
+        def proc(procs):
+            for pid, (pgrp, session, tpgid) in procs.items():
+                os.makedirs(os.path.join(root, str(pid)), exist_ok=True)
+                with open(os.path.join(root, str(pid), "stat"), "w") as f:
+                    f.write(f"{pid} (x) S 1 {pgrp} {session} 34816 {tpgid} 0 0\n")
+        proc({10: (10, 10, 20), 20: (20, 10, 20)})
+        self.assertEqual(C.foreground_job(10, root), 20)
+        proc({10: (10, 10, 10)})                                        # the shell is in front
+        self.assertIsNone(C.foreground_job(10, root))
+        proc({10: (10, 10, 30), 30: (30, 99, 30)})                      # another session's group
+        self.assertIsNone(C.foreground_job(10, root))
+        self.assertIsNone(C.foreground_job(77, root))
+
+    def test_a_plan_step_runs_with_no_input_and_cat_as_pager_and_the_shell_keeps_its_own(self):
+        home = tempfile.mkdtemp(prefix="hoplon-rc-")
+        self.addCleanup(shutil.rmtree, home, True)
+        script = (f". {os.path.join(REPO, 'tui', 'shellrc')} 2>/dev/null; export PAGER=less; "
+                  "__hoplon_batch \"cd /; echo pager=\\$PAGER/\\$GIT_PAGER; read -r x && echo read || echo no-input; "
+                  "(exit 3)\"; echo rc=$? pwd=$PWD pager=$PAGER git=${GIT_PAGER-unset}")
+        env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE", "PAGER", "GIT_PAGER")}
+        out = subprocess.run(["bash", "-c", script], env=dict(env, HOME=home), input="typed\n", text=True,
+                             capture_output=True, timeout=10).stdout
+        self.assertEqual(out, "pager=cat/cat\nno-input\nrc=3 pwd=/ pager=less git=unset\n")
+
+    def test_the_recorder_knows_a_full_screen_program_is_open(self):
+        rec = REC.Recorder()
+        rec.nonce = "ab" * 8
+        self.assertFalse(rec.full_screen())
+        rec.feed(f"\x1b]6973;{rec.nonce};S\x07".encode())
+        rec.feed(b"\x1b[?1049h")
+        self.assertTrue(rec.full_screen())
+        rec.feed(b"\x1b[?1049l")
+        self.assertFalse(rec.full_screen())
+
+
 class TmuxCase(unittest.TestCase):
     """Helpers for driving a private tmux server; no tests of its own."""
 
@@ -3094,6 +3267,60 @@ class TestHoplonTui(TmuxCase):
             self.assertNotIn("unrecognized arguments", self.screen())
             self.type("hi")
             self.wait_for("hello")
+
+    def limited(self, seconds):
+        """config.json's live_timeout, for the next start."""
+        plain = self.config
+
+        def config(api):
+            home = plain(api)
+            G.write_private(os.path.join(home, "config.json"), json.dumps(dict(G.STARTER_CONFIG, live_timeout=seconds)))
+            return home
+        self.config = config
+
+    def run_card(self):
+        """A command proposal, run by hand in the shell pane."""
+        self.type("look around")
+        self.wait_for("or /run p1, to send")
+        self.type("/run")
+        self.wait_for("Run p1 in the shell pane?")
+        self.key("v")
+        self.wait_for("y run")
+        self.key("y")
+
+    def test_a_card_command_past_its_limit_is_stopped_and_the_shell_goes_on(self):
+        self.limited(1)
+        # sh ignores Ctrl-C here, and so does its sleep: TERM to the job ends it, and not the shell
+        turns = [call("propose_command", command="sh -c \"trap '' INT; echo started-zq; sleep 30\"", reason="look"),
+                 reply("it was cut short")]
+        with FakeAPI(turns) as api:
+            self.start(api)
+            self.run_card()
+            self.wait_for("stopped at 1s (/limit off lifts it)", pane="hoplon")
+            self.wait_for("stopping it at its time limit (1s): Ctrl-C", pane="hoplon", timeout=10)
+            self.wait_for("sent TERM", pane="hoplon", timeout=10)
+            self.wait_for("exit 143 · stopped at its time limit", pane="hoplon", timeout=10)
+            self.wait_for("p1 finished (exit 143; stopped at its time limit of 1 s")
+            self.key("s")
+            self.wait_for("it was cut short")
+            self.assertIn("(exit 143; stopped at its time limit of 1 s, so this is its output so far)", self.sent(api))
+            self.assertIn("started-zq", self.sent(api))
+            self.shell("echo after-zq $((40 + 2))")                    # the shell survived, and runs the next one
+            self.wait_for("after-zq 42", pane="shell")
+
+    def test_ctrl_c_in_the_prompt_pane_ends_a_card_command_with_no_limit(self):
+        self.limited(0)
+        with FakeAPI([call("propose_command", command="echo started-zq; sleep 30", reason="look")]) as api:
+            self.start(api)
+            self.run_card()
+            self.wait_for("no time limit · /stop stops it", pane="hoplon")
+            time.sleep(1.5)
+            self.assertNotIn("stopping it", self.screen())
+            self.tmux("send-keys", "-t", self.panes()["you"], "C-c")       # as /stop does
+            self.wait_for("p1 finished (exit 130; stopped by the user", timeout=10)
+            self.key("n")
+            self.shell("echo after-zq $((40 + 2))")
+            self.wait_for("after-zq 42", pane="shell")
 
     def test_run_in_the_shell_pane_then_share(self):
         turns = [call("propose_command", command="echo from-shell; (exit 3)", reason="look"), reply("exit 3, I see.")]

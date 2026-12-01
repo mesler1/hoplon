@@ -9,7 +9,7 @@ hoplon's first line is `hello`. It has `protocol` (1), `version`, `bundle` (the 
 as `hoplon --bundle` prints it; in remote mode, of the bytes the host received), `features`, `endpoint` (`name`, `base_url`, `model`, and `alias`: the endpoint's name for that model, or `null`),
 `profile` (its `name` and `description`, and its `layout` when it sets one), `session`, `resumed`, `coding`, `coding_from`, `coding_override`, `cwd`, `sandbox`,
 `where` (hoplon's run-location path, such as `hoplon` or `📦🌐hoplon`: see Run-location paths in sandbox.md), `runner` (the profile's sandbox for `run_in_sandbox`: `engine`, `image` (`null` for this host's OS),
-`uses` (the image, or a description of the host OS), `network`, `timeout`, `memory`, `pids` and `problem`, or `null`), the active `skills` and `command_sets`, and the model's `tools`. Check `features` before you use a message added
+`uses` (the image, or a description of the host OS), `network`, `timeout`, `memory`, `pids` and `problem`, or `null`), `live_timeout` (the seconds a command run live, outside the sandbox, may run: the profile's `live_timeout`, else config.json's; `null` for no limit; a wrapper that runs proposed commands itself should keep to it), the active `skills` and `command_sets`, and the model's `tools`. Check `features` before you use a message added
 later. With the feature `interrupt`, a SIGINT to hoplon `--json` stops a sandboxed run as Ctrl-C does in
 the REPL (its result's `status` is `stopped`, and the turn's `done` reason is `stopped`); at any
 other time it is ignored. The feature `stop` is the same as a message, for when hoplon is out of reach
