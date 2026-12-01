@@ -220,7 +220,8 @@ touch the system, and each part uses only the parts before it.
 | Images are bounded: size, sides, per message, per conversation | `images.py: read_image`<br>`turn.py: Engine.attach_image` | `test_images.TestEngine.test_a_conversation_holds_a_bounded_amount` |
 | A live command past `live_timeout` is stopped: TERM, then KILL | `commands.py: run_program`<br>`sandbox.py: run_in_shell`<br>`gate.py: Gate.live_limit` | `test_live_timeout.TestRunProgram.test_a_program_that_ignores_term_is_killed` |
 | A process holding a live command's output can't hold it up | `commands.py: run_program` | `test_live_timeout.TestRunProgram.test_a_child_that_keeps_the_output_open_does_not_hold_it_up` |
-| A card's command past its limit is stopped, never the shell | `tui/conversation.py: App.limit_run`<br>`tui/conversation.py: foreground_job` | `test_tui.TestHoplonTui.test_a_card_command_past_its_limit_is_stopped_and_the_shell_goes_on` |
+| A card's command past its limit is stopped, never the shell | `tui/conversation.py: App.limit_run`<br>`tui/conversation.py: foreground_job` | `test_tui.TestHoplonTui.test_a_card_command_given_a_limit_is_stopped_at_it_and_the_shell_goes_on` |
+| A plan step run on its own is held to `live_timeout`; a card you run has no limit unless you give one | `tui/conversation.py: App.start_run` | `test_tui.TestLiveLimit.test_a_plan_step_gets_live_timeout_and_a_card_you_run_has_no_limit` |
 
 ## 12. Logging and accountability
 

@@ -3438,14 +3438,16 @@ class TestHoplonTui(TmuxCase):
         self.wait_for("y run")
         self.key("y")
 
-    def test_a_card_command_past_its_limit_is_stopped_and_the_shell_goes_on(self):
-        self.limited(1)
+    def test_a_card_command_given_a_limit_is_stopped_at_it_and_the_shell_goes_on(self):
+        self.limited(1)                                    # live_timeout is for plan steps: one you run has none
         # sh ignores Ctrl-C here, and so does its sleep: TERM to the job ends it, and not the shell
         turns = [call("propose_command", command="sh -c \"trap '' INT; echo started-zq; sleep 30\"", reason="look"),
                  reply("it was cut short")]
         with FakeAPI(turns) as api:
             self.start(api)
             self.run_card()
+            self.wait_for("no time limit · /stop stops it", pane="hoplon")
+            self.type("/limit 1")
             self.wait_for("stopped at 1s (/limit off lifts it)", pane="hoplon")
             self.wait_for("stopping it at its time limit (1s): Ctrl-C", pane="hoplon", timeout=10)
             self.wait_for("sent TERM", pane="hoplon", timeout=10)
@@ -3459,7 +3461,7 @@ class TestHoplonTui(TmuxCase):
             self.wait_for("after-zq 42", pane="shell")
 
     def test_ctrl_c_in_the_prompt_pane_ends_a_card_command_with_no_limit(self):
-        self.limited(0)
+        self.limited(1)                                    # not a plan step: live_timeout doesn't apply
         with FakeAPI([call("propose_command", command="echo started-zq; sleep 30", reason="look")]) as api:
             self.start(api)
             self.run_card()
