@@ -1346,6 +1346,21 @@ class TestSandboxStatus(unittest.TestCase):
         self.assertEqual(sent, [{"type": "stop"}, {"type": "stop"}])   # never a quit while a run is going
         self.assertIn("stop", IPC.ROLES["prompt"])
 
+    def test_a_containered_hoplon_is_called_unsupported_in_the_banner_once_and_in_sandbox(self):
+        note = "hoplon is running inside a podman container, which is not a supported way to run it: it won't work here"
+        m = C.Model()
+        m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m", "base_url": "u"},
+                  "sandbox": {"name": "podman"}, "unsupported": note, "coding": True,
+                  "runner": dict(self.RUNNER, problem=note)})
+        text = "\n".join(text_of(b, 200) for b in m.blocks)
+        self.assertEqual(text.count("which is not a supported way to run it"), 1)      # not again for the runner's problem
+        self.assertIn("NOT SUPPORTED", text)
+        m.submit("/sandbox")
+        text = "\n".join(text_of(b, 200) for b in m.blocks)
+        self.assertEqual(text.count("NOT SUPPORTED"), 2)                                # the banner's, and /sandbox's
+        m = self.model()
+        self.assertNotIn("NOT SUPPORTED", "\n".join(text_of(b, 200) for b in m.blocks))
+
     def test_sandbox_command_prints_the_details(self):
         m = self.model(runner=dict(self.RUNNER, memory="4g", pids=1024))
         card = self.start(m)

@@ -532,12 +532,15 @@ class Banner(Block):
                          "without asking, except hidden and secret-looking ones", W))
             if h.get("coding_override"):
                 rows.append((f"this is {h['coding_override']}; --coding-anywhere allowed it", R))
+        unsupported = h.get("unsupported")
+        if isinstance(unsupported, str) and unsupported:     # hoplon itself in a container: said here once, at hello
+            rows.append((f"NOT SUPPORTED: {unsupported}.", R))
         run = h.get("runner")
         if run and h.get("coding") and not run.get("problem"):
             rows.append((f"The model runs builds and tests itself in a podman sandbox ({run.get('image') or HOST_OS}), on a "
                          "throwaway copy of the project, " + ("WITH the network: each run asks first." if
                                                              run.get("network") else "offline."), W))
-        elif run and run.get("problem"):
+        elif run and run.get("problem") and run["problem"] != unsupported:    # not twice
             rows.append((f"The profile's sandbox can't run here: {run['problem']}.", R))
         if self.shell_where:
             rows.append((f"Commands you approve run {self.shell_where}.", W))

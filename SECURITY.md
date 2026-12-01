@@ -259,16 +259,22 @@ in between.
 - No model output is ever executed by hoplon on its own. `:run` opens the command in your
   editor, shows the result with hidden characters escaped, says where it will run, and asks
   `[y/N]`.
-- The core has no sandbox by design. `sandbox/run` supplies one with rootless podman and no
+- hoplon sandboxes the model's own runs (below). Running hoplon itself in a container is not a
+  supported way to run it: the model's sandboxed runs can't start there, and hoplon says so at start.
+  `sandbox/run` is kept for the tests and for a shell in the same kind of sandbox. It uses rootless podman and no
   image: the root is an empty tree with this machine's `/usr` and `/etc` mounted read-only, so
   there is nothing to pull and no base image to trust or keep patched. Your home directory,
   `/root`, `/var`, `/run`, `/mnt` and `/media` are not in it. All capabilities are dropped,
   `no-new-privileges` is set, processes and memory are limited, the repo is read-only, one
   directory is writable, and hoplon uses its own config rather than yours.
 - The banner, the `:run` confirmation, the `hello` event and the audit log all say whether
-  commands run inside a sandbox or directly on the host. Inside `sandbox/run hoplon` the REPL also
-  marks itself: a `(sandbox) ` prompt, a bold banner line, and `:sandbox` for details. This is
-  display only, from `HOPLON_SANDBOX` and `HOPLON_SANDBOX_WORK_HOST`.
+  commands run inside a sandbox or directly on the host. When hoplon itself is in a container, the REPL also
+  marks itself (a `(sandbox) ` prompt, a bold banner line, and `:sandbox` for details), and hoplon,
+  its `hello` and hoplon-tui say that this is not a supported way to run it. It comes
+  from `HOPLON_SANDBOX`, `HOPLON_SANDBOX_WORK_HOST` and the container marker files. It is an indicator, not a
+  guarantee, and it is not a control: the one thing it does is make `Sandbox.problem()` report that hoplon is in a
+  container, so the model's sandbox is unavailable there (it fails closed: no sandboxed run starts, no work session
+  starts). It can only switch the model's sandbox off, never loosen it.
 - `sandbox/run shell` opens a bash in the same sandbox (same root, `/work`, config, flags and hooks).
   It has `--network=none` unless you pass `--net`, and the endpoint's key variable is not passed in.
   Its prompt carries a `[sandbox:podman /work]` marker, and its banner lists what is mounted.
@@ -390,8 +396,9 @@ in between.
     from your global and system config still run when git checks out and commits the copy, and
     the model's `.gitattributes` can choose which files they get.
 
-What remains: the indicator is display only. A command you approve outside a sandbox can do
-anything you can. Inside `sandbox/run hoplon` the network is open, because hoplon has to reach
+What remains: the indicator only shows where a command runs, and makes the model's sandbox unavailable when
+it says hoplon is in a container; it grants nothing. A command you approve outside a sandbox can do
+anything you can. Inside `sandbox/run hoplon` (not a supported way to run hoplon) the network is open, because hoplon has to reach
 the endpoint, so a command run there can reach any host. It can also read whatever your user
 can read under `/usr` and `/etc`, and under anything a sandbox hook mounted.
 

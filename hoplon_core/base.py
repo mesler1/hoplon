@@ -479,9 +479,12 @@ def redaction_note(counts):
 
 def sandbox_info():
     """Where a command the user runs from hoplon will execute. An indicator, not a guarantee:
-    a sandbox declares itself with HOPLON_SANDBOX=<name>; podman and docker leave marker files."""
+    a sandbox declares itself with HOPLON_SANDBOX=<name>; podman and docker leave marker files.
+    HOPLON_SANDBOX=none (or 0, or no) says this is not one, whatever the marker files say."""
     name = os.environ.get("HOPLON_SANDBOX", "").strip()
-    if name and name.lower() not in ("0", "none", "no"):
+    if name.lower() in ("0", "none", "no"):
+        return None
+    if name:
         return {"name": name, "source": "HOPLON_SANDBOX"}
     if os.path.exists("/run/.containerenv"):
         return {"name": "podman", "source": "/run/.containerenv"}

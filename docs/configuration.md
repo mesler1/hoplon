@@ -93,7 +93,7 @@ skills/agent-audit/         audit an agent platform against OWASP AISVS, step by
 skills/hpc/                 a shared cluster: login nodes, modules, file systems (any scheduler)
 skills/slurm/               generic Slurm: srun/sbatch, batch scripts, job arrays, failed jobs
 commands/slurm/             scoped read-only Slurm commands: sinfo, squeue, scontrol show, sacct
-sandbox/run                podman sandbox for running hoplon and its tests, on this machine's OS
+sandbox/run                podman sandbox for the tests (running hoplon in it is not supported), on this machine's OS
 sandbox/hooks/modules.sh   sandbox hook: makes loaded environment modules work inside the sandbox
 hooks/notify-desktop       example notify hook: a desktop notification when hoplon waits for you
 tests/                     offline suite, live endpoint test, harness self-check

@@ -79,7 +79,10 @@ class FakePodman(Tmp):
             f.write(FAKE_PODMAN)
         os.chmod(podman, 0o755)
         self.log = self.path("podman.log")
-        self.env = {"PATH": self.bin + os.pathsep + os.environ["PATH"], "FAKE_PODMAN_LOG": self.log}
+        # HOPLON_SANDBOX=none: a hoplon started here is not "in a container" (as it would be when the suite itself runs
+        # under sandbox/run tests, which sets HOPLON_SANDBOX=podman), so the fake runner is used as these tests expect.
+        self.env = {"PATH": self.bin + os.pathsep + os.environ["PATH"], "FAKE_PODMAN_LOG": self.log,
+                    "HOPLON_SANDBOX": "none"}
 
     def podman_calls(self):
         if not os.path.exists(self.log):
@@ -100,6 +103,11 @@ class FakePodman(Tmp):
 # ---------------------------------------------------------------- configuration
 
 class TestSandboxConfig(unittest.TestCase):
+    def setUp(self):       # not "in a container", wherever the suite itself runs; the container test says otherwise
+        here = mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "none"})
+        here.start()
+        self.addCleanup(here.stop)
+
     def test_defaults_and_validation(self):
         c = conf()
         self.assertEqual((c["engine"], c["network"], c["timeout"]), ("auto", False, G.SANDBOX_TIMEOUT))
@@ -120,6 +128,22 @@ class TestSandboxConfig(unittest.TestCase):
         self.assertIn("this host's OS (/usr and /etc, read-only)", text)
         text, _ = G.Profile({"name": "p", "sandbox": {"image": "img:1", "network": True}}, "p.json").summary()
         self.assertIn("[!] the sandbox starts with the network ON", text)
+
+    def test_problem_when_hoplon_is_in_a_container(self):
+        for env, marker in (({"HOPLON_SANDBOX": "testbox"}, None), ({"HOPLON_SANDBOX": ""}, "/run/.containerenv"),
+                            ({"HOPLON_SANDBOX": ""}, "/.dockerenv")):
+            with mock.patch.dict(os.environ, env), mock.patch.object(G.shutil, "which", return_value="/usr/bin/podman"), \
+                    mock.patch.object(G.os.path, "exists", side_effect=lambda p, m=marker: p == m):
+                box = G.Sandbox(conf(), ".", print)
+                self.assertIn("not a supported way to run it", box.problem() or "", env)
+                self.assertIn("won't work here", box.info()["problem"])
+        for there in (False, True):                     # "none" says it is not one, whatever the marker files say
+            with mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "none"}), \
+                    mock.patch.object(G.shutil, "which", return_value="/usr/bin/podman"), \
+                    mock.patch.object(G.os.path, "exists", return_value=there):
+                self.assertIsNone(G.Sandbox(conf(), "/tmp", print).problem())
+        with mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "testbox"}), mock.patch.object(G.shutil, "which", return_value=None):
+            self.assertIn("container", G.Sandbox(conf(), ".", print).problem())    # not "podman is not installed"
 
     def test_problem_when_podman_is_missing(self):
         with mock.patch.object(G.shutil, "which", return_value=None):

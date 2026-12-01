@@ -2038,6 +2038,53 @@ class TestEndToEnd(Tmp):
         self.assertIn("OUTSIDE any sandbox", sent)
         self.assertIn("sandbox-check", sent)
 
+    def test_in_a_container_the_banner_and_hello_say_it_is_not_supported_once(self):
+        with FakeAPI([reply("hi")]) as api:
+            home, path = make_home(self.tmp, api.url)
+            bless_path(home, path)
+            os.makedirs(self.path("wd"))
+            g = Proc(home, self.path("wd"), ["-e", "test"], env={"HOPLON_SANDBOX": "testbox"})
+            hello = g.until("hello")
+            self.assertIn("not a supported way to run it", hello["unsupported"])
+            self.assertIn("testbox container", hello["unsupported"])
+            g.send({"type": "user", "text": "hi"})
+            g.until("done")
+            g.send({"type": "user", "text": "again"})
+            g.until("done")
+            g.close()
+            self.assertEqual([e["type"] for e in g.events].count("hello"), 1)
+
+    def test_outside_a_container_hello_has_no_notice(self):
+        with FakeAPI([reply("hi")]) as api:
+            home, path = make_home(self.tmp, api.url)
+            bless_path(home, path)
+            os.makedirs(self.path("wd"))
+            g = Proc(home, self.path("wd"), ["-e", "test"], env={"HOPLON_SANDBOX": "none"})
+            hello = g.until("hello")
+            g.close()
+        if not (os.path.exists("/run/.containerenv") or os.path.exists("/.dockerenv")):
+            self.assertIsNone(hello["unsupported"])
+
+    def test_repl_banner_says_it_is_not_supported_in_a_container(self):
+        home = self.path("home", "hoplon")
+        cfg = G.Config(home)
+        cfg.ensure()
+        ep = G.Endpoint({"name": "t", "base_url": "https://llm.invalid/v1", "model": "m"}, "t.json")
+        # by variable, by podman's marker file and by docker's: each is taken for a container; none is not
+        for env, marker, inside in (({"HOPLON_SANDBOX": "testbox"}, None, True), ({"HOPLON_SANDBOX": ""}, "/run/.containerenv", True),
+                                    ({"HOPLON_SANDBOX": ""}, "/.dockerenv", True), ({"HOPLON_SANDBOX": ""}, None, False)):
+            with self.subTest(env=env, marker=marker):
+                with mock.patch.dict(os.environ, env), \
+                        mock.patch.object(G.os.path, "exists", side_effect=lambda p: p == marker):
+                    eng = G.Engine(cfg, ep, G.Session(cfg), G.PlainUI())
+                    out = io.StringIO()
+                    with mock.patch.object(sys, "stdout", out):
+                        G.Repl(eng).banner()
+                text = out.getvalue()
+                self.assertEqual("not a supported way to run it" in text, inside)
+                self.assertEqual(text.count("not a supported way to run it"), 1 if inside else 0)
+                self.assertEqual("won't work here" in text, inside)
+
     def test_run_reports_inside_sandbox(self):
         out, sent = self.repl_run({"HOPLON_SANDBOX": "testbox"})
         self.assertIn("sandbox: commands you :run or :sh execute inside the testbox sandbox", out)

@@ -22,11 +22,14 @@ class SandboxInfo(Feature):
         if sb:
             name = clean(sb.get("name", "?") if isinstance(sb, dict) else sb)
             note(f"hoplon: in the {name} sandbox (it says so in its hello: an indicator, not a guarantee)", c.D)
+            if isinstance(h.get("unsupported"), str):
+                note("  NOT SUPPORTED: " + clean(h["unsupported"]), c.R)
         else:
             note("hoplon: not sandboxed: it runs directly on " + ("that host" if m.remote() else "this machine")
                  + ", as you")
             if not m.remote():
-                note("  sandbox/run hoplon runs it in a podman sandbox; sandbox/run shell opens a shell in that one")
+                note("  sandbox/run hoplon runs it in a podman sandbox, which is not a supported way to run it "
+                     "(the model's sandboxed runs fail there); sandbox/run shell opens a shell in that one")
         note("your commands: " + (f"run {clean(m.shell_where)} when you approve them" if m.shell_where
                                   else "shown for you to run in your own shell"))
         r = m.runner

@@ -280,6 +280,18 @@ def run_in_shell(command, show):
     return rc, strip_ansi(b"".join(captured).decode("utf-8", "replace"))
 
 
+def container_notice(sb=None):
+    """Said once at start (REPL banner, hello, hoplon-tui) and by Sandbox.problem() when hoplon itself is in a container
+    (sandbox_info says so): not a supported way to run it, because the model's sandboxed runs can't start there
+    (rootless podman doesn't nest in sandbox/run's strict container). None when it isn't."""
+    sb = sandbox_info() if sb is None else sb
+    if not sb:
+        return None
+    return (f"hoplon is running inside a {one_line(sb['name'])[0]} container, which is not a supported way to run it: "
+            "the model's sandboxed runs and work sessions won't work here, because podman can't start inside it. "
+            "Run hoplon on the host; the model's runs are sandboxed from there")
+
+
 class Sandbox:
     """Runs one command in a podman container: the project is a copy-on-write overlay whose changes are
     discarded, files that look like secrets are hidden, there is no network unless switched on, nothing from
@@ -301,6 +313,9 @@ class Sandbox:
 
     def problem(self):
         """Why the sandbox can't run anything here, or None."""
+        in_box = container_notice()     # first: with podman missing in there too, this is the reason that helps
+        if in_box:
+            return in_box
         if not self.podman:
             return "podman is not installed"
         if any(c in self.root for c in ":,"):

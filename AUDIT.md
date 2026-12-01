@@ -101,6 +101,7 @@ touch the system, and each part uses only the parts before it.
 | --- | --- | --- |
 | `:run` says where it runs | `front.py: Repl.do_run`<br>`base.py: where_runs` | `test_hoplon.TestEndToEnd.test_run_reports_outside_sandbox` |
 | No sandboxed run where coding mode is refused | `sandbox.py: Sandbox.problem` | `test_sandbox_runner.TestSandboxConfig.test_refused_where_coding_mode_is_refused_even_with_coding_anywhere` |
+| In a container hoplon says the model's runs can't work, and the sandbox reports it | `sandbox.py: container_notice`<br>`sandbox.py: Sandbox.problem` | `test_sandbox_runner.TestSandboxConfig.test_problem_when_hoplon_is_in_a_container` |
 | With no image, only host `/usr` and `/etc`, read-only | `sandbox.py: Sandbox.argv` | `test_sandbox_runner.TestArgv.test_no_image_runs_on_this_hosts_os` |
 | No network, capabilities dropped, read-only root | `sandbox.py: Sandbox.argv` | `test_sandbox_runner.TestArgv.test_offline` |
 | Secret names and contents are covered | `sandbox.py: Sandbox.masks` | `test_sandbox_runner.TestMasks.test_secret_names_and_contents_are_hidden` |

@@ -1,49 +1,7 @@
 # Sandbox
 
-## Running hoplon in a sandbox
-
-The core has no sandbox by design; that is left to whatever wraps it. `sandbox/run` runs hoplon or its
-tests in a rootless podman container made from this machine's own OS. There is no image to build or
-pull: the container's root is an empty tree with your `/usr` and `/etc` mounted read-only, so it uses
-the Python and editor you already have. Your home directory is not in it. The container is read-only
-and has no capabilities. Only `/work` is writable. It uses its own hoplon config, never your real
-`~/.config/hoplon`.
-
-```bash
-sandbox/run tests          # offline suite, --network=none
-sandbox/run selfcheck      # the live test's harness against a fake endpoint, --network=none
-sandbox/run live ~/.config/hoplon/endpoints/work-llm.json   # live test; needs the endpoint's key variable
-sandbox/run hoplon -e NAME  # interactive, with ./sandbox-work mounted at /work
-sandbox/run shell [--net]  # a bash in the same sandbox: no network unless --net, no key variable
-```
-
-`sandbox/run` documents a small contract at its top: what is mounted where, which variables pass
-in, and `HOPLON_SANDBOX=<name>`. Your own sandbox can replace podman by following it. hoplon shows
-where commands run: the REPL banner, the `:run` confirmation and result line, the `hello` event, and
-the audit log all say **inside the <name> sandbox** or **OUTSIDE any sandbox**. That is an
-indicator, not a guarantee. It comes from `HOPLON_SANDBOX` or podman's or docker's marker file.
-
-Inside `sandbox/run hoplon` the REPL marks itself so you can tell: the prompt is `(sandbox) > `, the
-banner's second line is in bold (`IN THE PODMAN SANDBOX: /work = <host path>, no host home`), and
-`:sandbox` says where hoplon and your commands run, the working directory, the config directory and
-whether the network looks available. Outside a sandbox the prompt is the plain `> ` and the banner says
-**OUTSIDE any sandbox**. `sandbox/run shell` opens a bash in the same sandbox, with the prompt
-`[sandbox:podman /work] DIR$` in reverse video and a banner saying what is mounted. It has no network
-unless you pass `--net`, and the key variable is never passed in.
-
-`sandbox/run hoplon` keeps its own config in `~/.local/share/hoplon-sandbox/config`; put and bless
-endpoints there, and set `HOPLON_KEY_ENV` to the key variable to pass in.
-
-| Variable | Meaning |
-| --- | --- |
-| `HOPLON_SANDBOX_WORK` | Host directory mounted at `/work` (default `./sandbox-work`). |
-| `HOPLON_SANDBOX_PYTHON` | The Python to run inside (default `python3`). It must be under `/usr` or a directory you add. |
-| `HOPLON_SANDBOX_RO` | More host directories to mount read-only at the same path, colon-separated, for a Python or editor outside `/usr`. Your home directory is refused. |
-| `HOPLON_SANDBOX_HOOKS` | Directory of sandbox hooks (default `~/.local/share/hoplon-sandbox/hooks`). See [Hooks](hooks.md). |
-
-Anything your user can read under `/usr` and `/etc` can be read inside the sandbox, and
-`sandbox/run hoplon` has network access, since hoplon has to reach the endpoint. `sandbox/run shell`
-does not, unless you pass `--net`.
+hoplon sandboxes the model's own builds and tests (below). It doesn't support being run inside a sandbox itself:
+see [Running hoplon itself in a container](#running-hoplon-itself-in-a-container-not-supported).
 
 ## Sandboxed runs
 
@@ -181,6 +139,61 @@ project's own directory.
 
 An image is used as it is (`--pull=never`); pull or build it yourself. Podman is the only engine
 so far (`"engine": "podman"` or `"auto"`).
+
+## Running hoplon itself in a container (not supported)
+
+**This is not a supported way to run hoplon.** From inside `sandbox/run hoplon` hoplon can't start the model's
+sandboxed runs (rootless podman can't start in that strict container), so every sandboxed run fails and a work
+session can't check anything. hoplon says so at start (the banner, `hello`, hoplon-tui) and `Sandbox.problem()`
+reports it, so the model's sandbox shows as unavailable up front. The protection that matters is around the model's
+runs ([Sandboxed runs](#sandboxed-runs)): run hoplon on the host.
+
+It is kept for those who want hoplon's own process contained anyway, and for running the tests. `sandbox/run` runs
+hoplon or its tests in a rootless podman container made from this machine's own OS. There is no image to build or
+pull: the container's root is an empty tree with your `/usr` and `/etc` mounted read-only, so it uses
+the Python and editor you already have. Your home directory is not in it. The container is read-only
+and has no capabilities. Only `/work` is writable. It uses its own hoplon config, never your real
+`~/.config/hoplon`.
+
+```bash
+sandbox/run tests          # offline suite, --network=none
+sandbox/run selfcheck      # the live test's harness against a fake endpoint, --network=none
+sandbox/run live ~/.config/hoplon/endpoints/work-llm.json   # live test; needs the endpoint's key variable
+sandbox/run hoplon -e NAME  # interactive, with ./sandbox-work mounted at /work (unsupported: see above)
+sandbox/run shell [--net]  # a bash in the same sandbox: no network unless --net, no key variable
+```
+
+`sandbox/run` documents a small contract at its top: what is mounted where, which variables pass
+in, and `HOPLON_SANDBOX=<name>`. Your own sandbox can replace podman by following it. hoplon shows
+where commands run: the REPL banner, the `:run` confirmation and result line, the `hello` event, and
+the audit log all say **inside the <name> sandbox** or **OUTSIDE any sandbox**. That is an
+indicator, not a guarantee. It comes from `HOPLON_SANDBOX` or podman's or docker's marker file.
+`HOPLON_SANDBOX=none` says hoplon is not in one, whatever the marker files say: for a container where
+podman does work, and for the test suite's fake runner under `sandbox/run tests`.
+
+Inside `sandbox/run hoplon` the REPL marks itself so you can tell: the prompt is `(sandbox) > `, the
+banner's second line is in bold (`IN THE PODMAN SANDBOX: /work = <host path>, no host home`), and
+`:sandbox` says where hoplon and your commands run, the working directory, the config directory and
+whether the network looks available. The banner's next line, `[!] hoplon is running inside a podman container, which is
+not a supported way to run it`, is the notice described above; it is the same wherever hoplon finds it is in a container
+(`HOPLON_SANDBOX`, `/run/.containerenv` or `/.dockerenv`), and `hello` carries it as `unsupported`. Outside a sandbox the prompt is the plain `> ` and the banner says
+**OUTSIDE any sandbox**. `sandbox/run shell` opens a bash in the same sandbox, with the prompt
+`[sandbox:podman /work] DIR$` in reverse video and a banner saying what is mounted. It has no network
+unless you pass `--net`, and the key variable is never passed in.
+
+`sandbox/run hoplon` keeps its own config in `~/.local/share/hoplon-sandbox/config`; put and bless
+endpoints there, and set `HOPLON_KEY_ENV` to the key variable to pass in.
+
+| Variable | Meaning |
+| --- | --- |
+| `HOPLON_SANDBOX_WORK` | Host directory mounted at `/work` (default `./sandbox-work`). |
+| `HOPLON_SANDBOX_PYTHON` | The Python to run inside (default `python3`). It must be under `/usr` or a directory you add. |
+| `HOPLON_SANDBOX_RO` | More host directories to mount read-only at the same path, colon-separated, for a Python or editor outside `/usr`. Your home directory is refused. |
+| `HOPLON_SANDBOX_HOOKS` | Directory of sandbox hooks (default `~/.local/share/hoplon-sandbox/hooks`). See [Hooks](hooks.md). |
+
+Anything your user can read under `/usr` and `/etc` can be read inside the sandbox, and
+`sandbox/run hoplon` has network access, since hoplon has to reach the endpoint. `sandbox/run shell`
+does not, unless you pass `--net`.
 
 ## Leftovers
 
