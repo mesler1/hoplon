@@ -103,6 +103,11 @@ class FakePodman(Tmp):
 # ---------------------------------------------------------------- configuration
 
 class TestSandboxConfig(unittest.TestCase):
+    def setUp(self):       # not "in a container", wherever the suite itself runs; the container test says otherwise
+        here = mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "none"})
+        here.start()
+        self.addCleanup(here.stop)
+
     def test_defaults_and_validation(self):
         c = conf()
         self.assertEqual((c["engine"], c["network"], c["timeout"]), ("auto", False, G.SANDBOX_TIMEOUT))
@@ -132,10 +137,11 @@ class TestSandboxConfig(unittest.TestCase):
                 box = G.Sandbox(conf(), ".", print)
                 self.assertIn("not a supported way to run it", box.problem() or "", env)
                 self.assertIn("won't work here", box.info()["problem"])
-        with mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "none"}), \
-                mock.patch.object(G.shutil, "which", return_value="/usr/bin/podman"), \
-                mock.patch.object(G.os.path, "exists", return_value=False):
-            self.assertIsNone(G.Sandbox(conf(), "/tmp", print).problem())
+        for there in (False, True):                     # "none" says it is not one, whatever the marker files say
+            with mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "none"}), \
+                    mock.patch.object(G.shutil, "which", return_value="/usr/bin/podman"), \
+                    mock.patch.object(G.os.path, "exists", return_value=there):
+                self.assertIsNone(G.Sandbox(conf(), "/tmp", print).problem())
         with mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "testbox"}), mock.patch.object(G.shutil, "which", return_value=None):
             self.assertIn("container", G.Sandbox(conf(), ".", print).problem())    # not "podman is not installed"
 

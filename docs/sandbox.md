@@ -168,6 +168,8 @@ in, and `HOPLON_SANDBOX=<name>`. Your own sandbox can replace podman by followin
 where commands run: the REPL banner, the `:run` confirmation and result line, the `hello` event, and
 the audit log all say **inside the <name> sandbox** or **OUTSIDE any sandbox**. That is an
 indicator, not a guarantee. It comes from `HOPLON_SANDBOX` or podman's or docker's marker file.
+`HOPLON_SANDBOX=none` says hoplon is not in one, whatever the marker files say: for a container where
+podman does work, and for the test suite's fake runner under `sandbox/run tests`.
 
 Inside `sandbox/run hoplon` the REPL marks itself so you can tell: the prompt is `(sandbox) > `, the
 banner's second line is in bold (`IN THE PODMAN SANDBOX: /work = <host path>, no host home`), and
