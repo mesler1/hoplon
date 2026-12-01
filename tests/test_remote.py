@@ -93,14 +93,18 @@ class TestCommand(unittest.TestCase):
         self.assertEqual(words[0], "python3.11")
         self.assertEqual(words[1:3], ["-I", "-c"])
         self.assertEqual(words[3], remote.BOOTSTRAP)
-        self.assertEqual(words[4:], ["123", "--json", "--config-stdin", "--coding"])
+        self.assertEqual(words[4:], ["123", "", "--json", "--config-stdin", "--coding"])
+
+    def test_the_commit_hoplon_runs_from_is_passed_on(self):
+        words = shlex.split(remote.bootstrap_command({}, 7, [], "86272a2.dirty"))
+        self.assertEqual(words[4:7], ["7", "86272a2.dirty", "--json"])
 
     def test_dir_and_user_are_quoted(self):
         info = {"python": "python3", "dir": "/srv/my project; rm -rf ~", "as": "svc"}
         cmd = remote.bootstrap_command(info, 5, [])
         self.assertTrue(cmd.startswith("cd '/srv/my project; rm -rf ~' && sudo -n -H -u svc -- python3 -I -c "), cmd)
         self.assertEqual(shlex.split(cmd)[:2], ["cd", "/srv/my project; rm -rf ~"])
-        self.assertTrue(cmd.endswith(" 5 --json --config-stdin"))
+        self.assertTrue(cmd.endswith(" 5 '' --json --config-stdin"))
 
     def test_destination_checks(self):
         ok = remote.check_destination
@@ -331,6 +335,7 @@ class TestBundle(RemoteCase):
         self.assertEqual(hello["bundle"], "sha256:" + hashlib.sha256(sent).hexdigest())
         self.assertEqual(hello["bundle"], c.sent)
         self.assertEqual(hello["bundle"], G.BUNDLE_SHA256)     # and the same as hoplon runs here
+        self.assertEqual(hello["version"], G.VERSION)           # with the same commit in its version
 
     def test_a_host_that_runs_something_else_is_ended(self):
         lying = remote.BOOTSTRAP.replace('BUNDLE_SHA256="sha256:"+hashlib.sha256(s).hexdigest()',
@@ -749,6 +754,51 @@ class TestLauncher(test_tui.TmuxCase):
         r = self.refused("-e", "nope")
         self.assertNotEqual(r.returncode, 0)
         self.assertNotIn("connecting to", r.stderr)
+
+
+class TestVersion(Tmp):
+    """Run from a git checkout, hoplon's version names the commit, so main between releases never claims to be the last
+    release; a clean checkout at a release tag, or no checkout at all, gives the release alone."""
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                       check=True, capture_output=True)
+
+    def setUp(self):
+        super().setUp()
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        self.repo = self.path("checkout")
+        os.mkdir(self.repo)
+        self.git("init", "-q")
+        with open(os.path.join(self.repo, "f"), "w") as f:
+            f.write("one\n")
+        self.git("add", "f")
+        self.git("commit", "-q", "-m", "one")
+        self.head = subprocess.run(["git", "-C", self.repo, "rev-parse", "--short=7", "HEAD"], capture_output=True,
+                                   text=True).stdout.strip()
+
+    def test_a_commit_past_a_release_is_named(self):
+        self.assertEqual(G.build(self.repo), self.head)
+        self.git("tag", "hoplon-v9.9.9")
+        self.assertIsNone(G.build(self.repo))                   # at the release, nothing changed
+        with open(os.path.join(self.repo, "f"), "a") as f:
+            f.write("two\n")
+        self.assertEqual(G.build(self.repo), self.head + ".dirty")
+
+    def test_outside_a_checkout_of_hoplon_itself_there_is_none(self):
+        self.assertIsNone(G.build(self.path()))
+        inner = os.path.join(self.repo, "hoplon")               # hoplon copied into some other repository
+        os.mkdir(inner)
+        self.assertIsNone(G.build(inner))
+
+    def test_the_version_is_the_release_plus_a_well_formed_commit_only(self):
+        self.assertEqual(G.full_version(None), G.RELEASE)
+        self.assertEqual(G.full_version("86272a2"), G.RELEASE + "+86272a2")
+        self.assertEqual(G.full_version("86272a2.dirty"), G.RELEASE + "+86272a2.dirty")
+        for bad in ("", "xyz", "86272a2 (protocol 9)", "86272a2\nfake", 7):
+            self.assertEqual(G.full_version(bad), G.RELEASE, bad)
+        self.assertEqual(G.VERSION, G.full_version(G.build()))
 
 
 if __name__ == "__main__":

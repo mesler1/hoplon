@@ -655,6 +655,8 @@ How hoplon-tui sets it up (`hoplon-tui --remote`), and what each part is for:
   `PYTHONPATH` or your site packages can run first; hoplon there names that sha256 in its `hello` and in its audit log's `start`,
   and hoplon-tui ends it unless the hash is that of exactly what it sent. Every `start` record carries `bundle`, the
   hash of the hoplon that ran, so it can be checked against the source you audited (`hoplon --bundle` prints it).
+  The bootstrap's one other argument is the commit hoplon here runs from, so the version reads the same on both
+  hosts; it is display only, and hoplon keeps it only if it looks like a commit (hex, perhaps `.dirty`).
 - The shell pane is `hoplon-ssh` over the same master, with the same handshake and key as always (see 7); with `--as`,
   `sudo -n -H -u USER` starts its bash, and `--dir` is where it starts. `--as` takes only a user that `sudo -n`
   accepts without a password, which the launcher checks first.

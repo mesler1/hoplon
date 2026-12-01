@@ -2072,6 +2072,19 @@ def bundle():
     return subprocess.run(cmd + ["--bundle"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
 
 
+def local_build():
+    """The commit hoplon here runs from (what follows the + in `hoplon --version`), or None for a release: remote mode
+    passes it on, so hoplon there gives the same version."""
+    cmd = [HOPLON] if os.environ.get("HOPLON_BIN") else [sys.executable, HOPLON]
+    try:
+        out = subprocess.run(cmd + ["--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                             text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.match(r"hoplon [^\s+]+\+([0-9a-f]{4,40}(?:\.dirty)?) ", out)
+    return m[1] if m else None
+
+
 class Child:
     def __init__(self, args, remote_info=None, keep=None):
         """hoplon --json ARGS, here, or (remote_info is remote.json) on the remote host over the ssh master. Remote,
@@ -2082,7 +2095,7 @@ class Child:
         if remote_info:
             source = bundle()
             self.sent = "sha256:" + hashlib.sha256(source).hexdigest()
-            cmd = remote_info["ssh"] + [remote.bootstrap_command(remote_info, len(source), args)]
+            cmd = remote_info["ssh"] + [remote.bootstrap_command(remote_info, len(source), args, local_build())]
             args = []
             self.writes = queue.Queue()
             self.writes.put(source)

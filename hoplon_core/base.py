@@ -41,7 +41,18 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "2.0.0"
+RELEASE = "2.0.0"
+
+
+def full_version(build):
+    """The release, plus the commit when hoplon runs from a checkout (2.0.0+86272a2, or 2.0.0+86272a2.dirty with
+    changes not committed), so a version never claims a release it isn't. build is what the launcher found, or what
+    remote mode's bootstrap was given; anything else is left out."""
+    ok = isinstance(build, str) and re.fullmatch(r"[0-9a-f]{4,40}(\.dirty)?", build)
+    return f"{RELEASE}+{build}" if ok else RELEASE
+
+
+VERSION = full_version(globals().get("BUILD"))   # the launcher and the remote bootstrap set BUILD
 PROTOCOL = 1
 STEP_LIMIT = 50                # model steps in a row nobody decides anything in (max_steps)
 READ_CAP = 256 * 1024          # bytes per read_file

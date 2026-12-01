@@ -172,6 +172,7 @@ touch the system, and each part uses only the parts before it.
 | A remote session is not resumed locally | `turn.py: Session.open` | `test_remote_config.TestRemoteConfigLine.test_a_remote_session_is_not_resumed_by_hoplon_here` |
 | `hello` names the bundle that ran | `front.py: running_bundle` | `test_remote.TestBundle.test_hello_names_the_bundle_that_was_sent` |
 | No file in the remote directory runs before the bundle is hashed | `tui/remote.py: bootstrap_command` | `test_remote.TestEndToEnd.test_a_module_in_the_directory_it_starts_in_does_not_run` |
+| The commit the bootstrap passes on is shown only if it looks like one | `hoplon_core/base.py: full_version` | `test_remote.TestVersion.test_the_version_is_the_release_plus_a_well_formed_commit_only` |
 
 ## 8. Supply chain and configuration trust
 
