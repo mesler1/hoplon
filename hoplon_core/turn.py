@@ -451,7 +451,7 @@ class Engine(Gate):
         except HoplonError as e:
             raise HoplonError(f"the planner endpoint: {e}", EXIT_USAGE, "work_refused") from None
         if alias:
-            ep.model, ep.context_limit = model, ep.blessed_limit
+            ep.use_model(model, None, listed=False)
         elif (model and model != ep.model) or ep.model == "auto":     # checked as :model checks, or resolved
             try:
                 listed = client.model_list()
@@ -464,9 +464,7 @@ class Engine(Gate):
                 raise HoplonError(f"the planner model '{one_line(model or 'auto')[0]}' is not one {ep.base_url} lists "
                                  f"(:models lists them), nor an alias of endpoint '{ep.name}'{alias_hint(ep, model)}",
                                  EXIT_USAGE, "work_refused")
-            ep.model = hit[0]
-            if hit[1]:
-                ep.context_limit = hit[1]
+            ep.use_model(hit[0], hit[1])
         return ep, client
 
     def set_model(self, name, source):
@@ -485,8 +483,7 @@ class Engine(Gate):
                                   f"and endpoint '{self.endpoint.name}' has no such alias"
                                   f"{alias_hint(self.endpoint, name)}", EXIT_USAGE, "unknown_model")
         before = self.endpoint.model
-        self.endpoint.model = hit[0]
-        self.endpoint.context_limit = hit[1] or self.endpoint.blessed_limit    # never the last model's
+        self.endpoint.use_model(hit[0], hit[1], listed=name not in self.endpoint.aliases)
         self.session.usage = None
         self.audit.log("model", model=hit[0], alias=self.endpoint.alias_of(), before=before, source=source,
                        context_limit=self.endpoint.context_limit)
@@ -789,7 +786,7 @@ class Engine(Gate):
         """Keep a work session's context small, before each step: drop old file contents and output once it is
         WORK_CLEAR_FRACTION full; if one item still fills it, start the item again in a fresh context, with notes."""
         w = self.work
-        limit = self.active()[0].context_limit
+        limit = self.limit()
         used = self.used()
         if used < WORK_CLEAR_FRACTION * limit or used < w.cleared_at + WORK_CLEAR_AGAIN * limit:
             return
@@ -905,6 +902,31 @@ class Engine(Gate):
             return w.planner_ep
         return self.endpoint, self.client
 
+    def limit(self, ep=None, client=None):
+        """The context limit, in tokens, of the endpoint the next request goes to (or ep). Without a setting, its model's
+        size comes from the server's model list: asked here, once, the first time it matters (not at construction, so
+        nothing waits on the server before it must), and shortly. A server that is slow, down, or has no list or no
+        size for the model just leaves the default: this never fails, and it is not asked again."""
+        if ep is None:
+            ep, client = self.active()
+        if ep.limit_pending:
+            ep.limit_pending = False
+            if ep.model != "auto":
+                try:
+                    size = next((n for m, n in (client or self.client).model_list(LIMIT_LOOKUP_TIMEOUT)
+                                 if m == ep.model), None)
+                except Exception:      # whatever went wrong, the default stands
+                    size = None
+                if size:
+                    ep.context_limit, ep.limit_source = size, "model list"
+        return ep.context_limit
+
+    def context_info(self):
+        """What the context gauge shows: used, limit, and where the limit came from (setting, model list or default;
+        the default is a guess)."""
+        limit = self.limit()
+        return {"used": self.used(), "limit": limit, "source": self.active()[0].limit_source}
+
     def used(self):
         msgs = self.session.messages
         u = self.session.usage
@@ -913,8 +935,8 @@ class Engine(Gate):
         return estimate_tokens([self.system()] + msgs) + estimate_tokens(self.tools())
 
     def check_budget(self):
-        used, limit = self.used(), self.active()[0].context_limit
-        self.ui.context(used, limit)
+        used, limit = self.used(), self.limit()
+        self.ui.context(used, limit, self.active()[0].limit_source)
         if used >= limit:
             raise HoplonError(f"the conversation is at the context limit ({used}/{limit} tokens). "
                              "Nothing was sent. Compact it (:compact), then send again.", EXIT_CONTEXT, "context_full")
@@ -1173,7 +1195,7 @@ class Engine(Gate):
         self.session.usage = None
         after = self.used()
         report = {"pruned": pruned, "before": before, "after": after, "summary": None}
-        if after >= WARN_FRACTION * self.active()[0].context_limit and keep_from > 0:
+        if after >= WARN_FRACTION * self.limit() and keep_from > 0:
             older, tail = msgs[:keep_from], msgs[keep_from:]
             req = wire(older) + [{"role": "user", "content":
                    f"Summarize the conversation so far in at most {SUMMARY_WORDS} words for your own later use: "

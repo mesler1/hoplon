@@ -486,6 +486,16 @@ def hoplon_path(h):
     return got or (BOXED + NET + "hoplon" if h.get("sandbox") else "hoplon")
 
 
+LIMIT_SOURCES = ("setting", "model list", "default")
+
+
+def limit_text(source):
+    """Where the context limit came from, as hoplon says it (a person's words, so no server text goes in)."""
+    return {"setting": "limit: the endpoint's context_limit",
+            "model list": "limit: the model's size, from the server's model list",
+            "default": "limit: a guess (the server gave no size): set context_limit in the endpoint"}[source]
+
+
 def hoplon_where(h):
     """Where hoplon itself runs, from its hello, when that is another host: (text, role), red for root. Else None."""
     if not h.get("remote"):
@@ -801,6 +811,7 @@ class Model:
         self.coding = False
         self.runner = None         # the profile's sandbox, from hello and network events
         self.context = None        # (used, limit)
+        self.limit_source = None   # where the limit came from: setting, model list or default (a guess); None: not said
         self.doing = None          # what the reply streaming now is doing ("thinking · ~3,200 tokens"), or None
         self.gen = None            # this turn's generated [tokens, seconds, estimated], summed over its requests
         self.exited = None         # hoplon's exit code once it has gone
@@ -892,6 +903,7 @@ class Model:
             self.reply = None
         if t == "hello":
             self.hello, self.coding, self.runner = ev, bool(ev.get("coding")), ev.get("runner")
+            self.take_context(ev.get("context"))
             if ev.get("remote") and isinstance(ev.get("host"), str):
                 self.shell_where = remote_where(clean(ev["host"]))   # the shell pane follows hoplon to that host
             self.add(Banner(ev, self.shell_where))
@@ -964,6 +976,7 @@ class Model:
             self.gen = None
             self.retire("the turn ended before you answered")
             self.context = ((ev.get("context") or {}).get("used"), (ev.get("context") or {}).get("limit"))
+            self.take_context(ev.get("context"))
             if ev.get("reason") == "step_limit":
                 self.note("hoplon paused: many steps in a row ran without you deciding anything (max_steps); "
                           "send a message to continue", W)
@@ -972,6 +985,7 @@ class Model:
             self.next_queued()
         elif t == "context":
             self.context = (ev.get("used"), ev.get("limit"))
+            self.take_context(ev)
         elif t == "error" and any(f.error(self, ev) for f in self.features):
             pass                           # a feature's own request failed, and it has said so
         elif t == "error" and ev.get("code") == "not_running":
@@ -1013,6 +1027,7 @@ class Model:
             ctx = ev.get("context") or {}
             if isinstance(ctx.get("used"), int) and isinstance(ctx.get("limit"), int):
                 self.context = (ctx["used"], ctx["limit"])
+            self.take_context(ctx)
             self.note(f"context cleared: the model starts over ({ev.get('dropped', 0)} messages dropped)", D)
         elif t == "attached":
             masked = ev.get("redacted") or {}
@@ -1023,6 +1038,13 @@ class Model:
             for f in self.features:
                 if t in f.events:
                     f.event(self, ev)
+
+    def take_context(self, ctx):
+        """Remember where the limit came from, from a context dict (hello, done, cleared, model) or a context event.
+        An older hoplon doesn't say, and then nothing is shown."""
+        src = ctx.get("source") if isinstance(ctx, dict) else None
+        if src in LIMIT_SOURCES:
+            self.limit_source = src
 
     def remote(self):
         return bool((self.hello or {}).get("remote"))
@@ -1327,6 +1349,8 @@ class Model:
         elif cmd == "/context":
             used, limit = self.context or (None, None)
             self.note(f"context: {used}/{limit} tokens" if used is not None else "context: not measured yet")
+            if self.limit_source:
+                self.note(limit_text(self.limit_source), Q if self.limit_source != "default" else W)
         elif cmd == "/clear":
             if "clear" in ((self.hello or {}).get("features") or []):
                 self.send({"type": "clear"})
@@ -1363,7 +1387,7 @@ class Model:
                         "hoplon_path": mark(hoplon_path(h)), "hoplon_boxed": BOXED in hoplon_path(h)},
             "coding": self.coding, "busy": self.busy, "doing": self.doing if self.busy else None,
             "unsaved": self.unsaved(),
-            "context": list(self.context or (None, None)),
+            "context": list(self.context or (None, None)), "limit_source": self.limit_source,
             "runner": self.runner and {"network": bool(self.runner.get("network")), "problem": self.runner.get("problem"),
                                        "image": self.runner.get("image")},
             "running": run and {"id": clean(run.id), "secs": run.elapsed(), "stoppable": run.stoppable},

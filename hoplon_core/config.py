@@ -955,7 +955,7 @@ def new_endpoint(cfg, ask=input, out=print, client=None):
     found = dict(listed).get(data["model"])
     limit = question("The model's context size in tokens",
                      lambda v: None if v.isdigit() and 1000 <= int(v) <= 10_000_000 else "a whole number of tokens",
-                     str(found or 32000))
+                     str(found or DEFAULT_CONTEXT_LIMIT))
     data["context_limit"] = int(limit)
     if yes("Give its models short names (aliases such as low, medium, high), for profiles and :model?"):
         aliases = {}

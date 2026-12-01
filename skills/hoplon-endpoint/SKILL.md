@@ -31,7 +31,7 @@ Fields:
 | `aliases` | no | Names of the user's own for the server's models, such as `{"low": "flash-model", "high": "pro-model"}`. A profile, a work session's planner and `:model` can then say `high`. Suggest the same names on every endpoint (`low`, `medium`, `high`), so profiles work with any of them. Ask which model should be each name; propose `curl <base_url>/models` for the user to run if they don't know the ids. |
 | `key_env` | one of | Name of an environment variable holding the key. |
 | `key_file` | one of | Path to a file holding the key. The file must be mode 0600 and owned by the user. |
-| `context_limit` | no | The model's context window in tokens (default 32000). hoplon warns at 80% and refuses to send at 100%. |
+| `context_limit` | no | The model's context window in tokens (default: the size in the server's model list, else 64000). hoplon warns at 80% and refuses to send at 100%. |
 | `timeout` | no | Seconds per request (default 120). Raise it for slow local models. |
 | `ca_bundle` | no | PEM file for an internal certificate authority. |
 | `headers` | no | Extra HTTP headers. Never credentials: `Authorization` and `Cookie` are refused. |

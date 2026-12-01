@@ -278,7 +278,9 @@ The header, a bronze band along the top, shows the endpoint and model (click the
 `/model` does), the profile and session, what hoplon is doing (`● ready`, `● working`, `⏸ waiting
 for you`), coding mode or chat, a work session's item, and a context gauge that turns from green to black at 70%
 and red at 90%. On its right are the sandbox and the host, and tmux's keys when the terminal is
-wide enough.
+wide enough. The info panel's CONTEXT section also says where the gauge's limit comes from (your `context_limit`,
+the model's size from the server's list, or a guess, which says how to set it); `/context` says it too. See
+[The context limit](endpoints-and-profiles.md#the-context-limit).
 
 ![The model menu: the endpoint's aliases first, each with the model it sends to, then the server's models](images/tui-models.png)
 

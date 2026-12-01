@@ -63,6 +63,7 @@ class ModelPicker(Feature):
             ctx = ev.get("context") or {}
             if isinstance(ctx.get("used"), int) and isinstance(ctx.get("limit"), int):
                 m.context = (ctx["used"], ctx["limit"])
+            m.take_context(ctx)
             ep = ep if isinstance(ep, dict) else {}
             alias = ep.get("alias") if isinstance(ep.get("alias"), str) else None
             m.note(f"model: {clean(shown_model(str(ep.get('model', '?')), alias))} from your next message", self.core.D)
