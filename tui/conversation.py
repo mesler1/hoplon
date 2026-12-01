@@ -246,6 +246,11 @@ def width(s):
     return sum(cells(c) for c in s)
 
 
+def cells_of(ch):
+    """The cells one text character takes as clean() shows it."""
+    return width(clean(ch))
+
+
 def cut(s, w):
     """The longest start of s that fits in w cells (at least one character, so wrapping always moves)."""
     out, n = [], 0
@@ -1238,7 +1243,7 @@ class Model:
         elif cmd == "/help":
             for c, d in self.commands().items():
                 self.note(f"{c:9} {d}")
-            self.note("Enter sends · Alt+Enter or \\ then Enter adds a line · ↑↓ earlier messages · "
+            self.note("Enter sends · Alt+Enter or \\ then Enter adds a line · ↑↓ move by row, then through earlier messages · "
                       "PgUp/PgDn scroll · // starts a message with /")
             self.note("In the shell pane, hoplon-ssh [ssh options] HOST connects so commands on that host can be "
                       "followed and /run can send them there (plain ssh can't be)")
@@ -1533,6 +1538,7 @@ class Editor:
     def __init__(self):
         self.text, self.pos = "", 0
         self.history, self.hist_i, self.draft = [], None, ""
+        self.w = None             # the width it was last drawn at, for ↑↓ by row; None before the first draw
 
     def insert(self, s):
         self.text = self.text[:self.pos] + s + self.text[self.pos:]
@@ -1577,11 +1583,10 @@ class Editor:
         self.text, self.pos = self.text[:start] + self.text[self.pos:], start
 
     def up(self):
-        """Up a line, or to the previous message when already on the first line."""
-        start, _ = self.line_bounds()
-        if start:
-            prev = self.text.rfind("\n", 0, start - 1) + 1
-            self.pos = min(prev + (self.pos - start), start - 1)
+        """Up a row as drawn (a wrapped line has several), or to the previous message when already on the first."""
+        nav, k = self.nav()
+        if k:
+            self.pos = self.at_col(nav[k - 1], self.col(nav[k]))
         elif self.history and self.hist_i != 0:
             if self.hist_i is None:
                 self.draft, self.hist_i = self.text, len(self.history)
@@ -1590,11 +1595,9 @@ class Editor:
             self.pos = len(self.text)
 
     def down(self):
-        start, end = self.line_bounds()
-        if end < len(self.text):
-            nxt_end = self.text.find("\n", end + 1)
-            nxt_end = len(self.text) if nxt_end < 0 else nxt_end
-            self.pos = min(end + 1 + (self.pos - start), nxt_end)
+        nav, k = self.nav()
+        if k < len(nav) - 1:
+            self.pos = self.at_col(nav[k + 1], self.col(nav[k]))
         elif self.hist_i is not None:
             self.hist_i += 1
             if self.hist_i >= len(self.history):
@@ -1602,6 +1605,65 @@ class Editor:
             else:
                 self.text = self.history[self.hist_i]
             self.pos = len(self.text)
+
+    def nav(self):
+        """The rows the cursor can be on (a row that is only the tail of a long escape has no place in the text),
+        and which of them has it. Before the first draw the width is unknown, and then a line is one row."""
+        rows = [r for r in self.layout(self.w or 1 << 30) if r[0] < r[1] or r[2]]
+        return rows, self.cursor_row(rows)
+
+    def cursor_row(self, rows):
+        """Which of rows has the cursor."""
+        for i, (s, e, last, _, _) in enumerate(rows):
+            if s <= self.pos < e or (self.pos == e and last):
+                return i
+        return len(rows) - 1
+
+    def col(self, row):
+        """The cursor's column within a row, in cells."""
+        return row[4] + width(clean(self.text[row[0]:self.pos]))
+
+    def at_col(self, row, col):
+        """The position in row whose column is the one nearest col without passing it."""
+        s, e, last, _, lead = row
+        pos, n = s, lead
+        for i in range(s, e - (0 if last else 1)):
+            n += cells_of(self.text[i])
+            if n > col:
+                break
+            pos = i + 1
+        return pos
+
+    def layout(self, w):
+        """How the text is drawn in w cells: for each row (start, end, last row of its line, shown text, lead),
+        where start..end index the text, the cursor may be at end only on the last row of a line, and lead is the
+        cells at the row's start that are the rest of an escape begun on the row above. view() and the arrow keys
+        both use this, so they cannot disagree about where a row breaks. Linear in the text: clean() works one
+        character at a time, so the shown offset of each character is a running sum."""
+        out, offset, cw = [], 0, max(w - 3, 1)
+        for line in self.text.split("\n"):
+            shown = clean(line)
+            cum = [0]                              # cum[i]: where character i starts in what is shown
+            for ch in line:
+                cum.append(cum[-1] + len(clean(ch)))
+            a = i = 0
+            while True:
+                b, n = a, 0                        # as cut() does, but without copying the rest each time
+                while b < len(shown) and (b == a or n + cells(shown[b]) <= cw):
+                    n += cells(shown[b])
+                    b += 1
+                part, last = shown[a:b], b >= len(shown)
+                while cum[i] < a:                  # the first character starting at or after a
+                    i += 1
+                s = i
+                while cum[i] < b:                  # and at or after b
+                    i += 1
+                out.append((offset + s, offset + (len(line) if last else i), last, part, cum[s] - a))
+                if last:
+                    break
+                a = b
+            offset += len(line) + 1
+        return out
 
     def take(self):
         text = self.text
@@ -1611,26 +1673,13 @@ class Editor:
         return text
 
     def view(self, w):
-        """Wrapped input lines and the cursor's (row, column), with the › prompt."""
-        rows, cur, offset = [], (0, 2), 0
-        for i, line in enumerate(self.text.split("\n")):
-            prefix = "› " if i == 0 else "  "
-            shown = clean(line)
-            chunks = [""] if not shown else []
-            rest = shown
-            while rest:
-                part = cut(rest, max(w - 3, 1))
-                chunks.append(part)
-                rest = rest[len(part):]
-            if offset <= self.pos <= offset + len(line):
-                col = width(clean(line[:self.pos - offset]))
-                row_in = min(col // max(w - 3, 1), len(chunks) - 1)
-                col -= sum(width(c) for c in chunks[:row_in])
-                cur = (len(rows) + row_in, 2 + col)
-            for j, c in enumerate(chunks):
-                rows.append((prefix if j == 0 else "  ") + c)
-            offset += len(line) + 1
-        return rows, cur
+        """Wrapped input lines and the cursor's (row, column), with the › prompt. Remembers w for the arrow keys."""
+        self.w = w
+        rows = self.layout(w)
+        nav = [r for r in rows if r[0] < r[1] or r[2]]
+        cur = nav[self.cursor_row(nav)]
+        shown = [("› " if k == 0 else "  ") + r[3] for k, r in enumerate(rows)]
+        return shown, (next(k for k, r in enumerate(rows) if r is cur), 2 + self.col(cur))
 
 
 # --------------------------------------------------------------------------

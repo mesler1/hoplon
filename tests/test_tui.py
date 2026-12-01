@@ -392,6 +392,129 @@ class TestEditor(unittest.TestCase):
         e.insert("\x1b")
         self.assertIn("\\x1b", e.view(40)[0][0])                  # pasted control characters show escaped
 
+    def wrapped(self, text, w=8, history=()):
+        """An editor that has been drawn at width w (5 cells of text per row), cursor at the end."""
+        e = C.Editor()
+        e.history = list(history)
+        e.insert(text)
+        e.view(w)
+        return e
+
+    def test_arrows_move_between_wrapped_rows(self):
+        e = self.wrapped("abcdefghijklmno", history=["old"])     # rows abcde / fghij / klmno
+        e.pos = 13
+        e.up()
+        self.assertEqual((e.text, e.pos), ("abcdefghijklmno", 8))    # same column, row above
+        e.up()
+        self.assertEqual((e.text, e.pos), ("abcdefghijklmno", 3))
+        e.down()
+        e.down()
+        self.assertEqual(e.pos, 13)
+
+    def test_first_row_up_and_last_row_down_reach_history(self):
+        e = self.wrapped("abcdefghij", history=["old"])
+        e.up()                                                   # second row -> first row, draft kept
+        self.assertEqual(e.text, "abcdefghij")
+        e.up()
+        self.assertEqual(e.text, "old")
+        e.down()
+        self.assertEqual(e.text, "abcdefghij")
+        self.assertIsNone(e.hist_i)
+
+    def test_arrows_mix_newlines_and_wrapped_rows(self):
+        e = self.wrapped("abcdefgh\nxy\nklmnopqrs")              # abcde/fgh | xy | klmno/pqrs
+        e.pos = len(e.text)                                      # after s: column 4 of the last row
+        e.up()
+        self.assertEqual(e.text[e.pos:e.pos + 1], "o")           # klmno row, column 4
+        e.up()
+        self.assertEqual(e.text[:e.pos], "abcdefgh\nxy")         # short line: end of it
+        e.up()
+        self.assertEqual(e.text[e.pos:e.pos + 1], "h")           # fgh row, past the end -> clipped
+        e.up()
+        self.assertEqual(e.pos, 2)                               # the column kept from the short line
+
+    def test_arrows_without_a_width_use_lines(self):
+        e = C.Editor()
+        e.insert("abcdefghij\nxy")
+        e.up()
+        self.assertEqual(e.pos, 2)
+        e.history = ["old"]
+        e.pos = 1
+        e.up()
+        self.assertEqual(e.text, "old")
+
+    def test_arrows_follow_the_width_it_was_last_drawn_at(self):
+        e = self.wrapped("abcdefghij", w=8, history=["old"])
+        e.view(40)                                               # the pane grew: one row now
+        e.up()
+        self.assertEqual(e.text, "old")
+
+    def test_arrows_with_wide_characters(self):
+        e = self.wrapped("\u4e2d\u6587\u5b57\u7b26\u53f7")        # 2 cells each: rows of two characters
+        self.assertEqual(e.view(8)[0], ["› \u4e2d\u6587", "  \u5b57\u7b26", "  \u53f7"])
+        e.up()                                                   # one character into the last row
+        self.assertEqual(e.pos, 3)
+        e.pos = 4                                                # the start of the last row
+        e.up()
+        self.assertEqual(e.pos, 2)                               # the start of the row above
+        e.pos = 3                                                # one character into the second row (column 2)
+        e.up()
+        self.assertEqual(e.pos, 1)                               # column 2 is one character into the first
+
+    def test_arrows_across_an_escape_that_straddles_a_row_break(self):
+        e = self.wrapped("ab\x01cd\tef", w=6)                   # shown as ab\x01cd    ef, three cells a row
+        shown = e.view(6)[0]
+        self.assertEqual(shown[0], "› ab\\")                    # the escape starts on the first row
+        seen = [e.pos]
+        for _ in range(10):
+            e.up()
+            if e.pos == seen[-1]:
+                break
+            seen.append(e.pos)
+        self.assertTrue(all(a > b for a, b in zip(seen, seen[1:])))          # up never stalls or loops back
+        self.assertEqual(e.pos, min(seen))
+        self.assertLess(e.pos, 3)                                # the first row, before the escaped character
+        seen = [e.pos]
+        for _ in range(10):
+            e.down()
+            if e.pos == seen[-1]:
+                break
+            seen.append(e.pos)
+        self.assertTrue(all(a < b for a, b in zip(seen, seen[1:])))
+        self.assertEqual(e.pos, max(seen))
+        for pos in seen:                                         # the cursor is always between characters
+            self.assertTrue(0 <= pos <= len(e.text))
+
+    def test_layout_cost_grows_with_the_text(self):
+        calls = []
+        real = C.clean
+
+        def counting(text):
+            calls.append(len(str(text)))
+            return real(text)
+
+        def cost(n):
+            e = C.Editor()
+            e.insert("word " * n)
+            del calls[:]
+            with mock.patch.object(C, "clean", counting):
+                e.view(80)
+                e.history = ["x"]
+                e.up()
+            return sum(calls)
+
+        small, big = cost(1000), cost(8000)
+        self.assertLess(big, small * 12)                          # linear is 8; quadratic would be 64
+
+    def test_a_very_long_line_is_quick(self):
+        import time
+        e = C.Editor()
+        e.insert("word " * 10000)
+        start = time.time()
+        e.view(80)
+        e.up()
+        self.assertLess(time.time() - start, 3)                   # about 0.05 s here
+
 
 class TestModel(unittest.TestCase):
     def hello(self, m, **extra):
