@@ -246,6 +246,11 @@ def width(s):
     return sum(cells(c) for c in s)
 
 
+def cells_of(ch):
+    """The cells one text character takes as clean() shows it."""
+    return width(clean(ch))
+
+
 def cut(s, w):
     """The longest start of s that fits in w cells (at least one character, so wrapping always moves)."""
     out, n = [], 0
@@ -1579,9 +1584,9 @@ class Editor:
 
     def up(self):
         """Up a row as drawn (a wrapped line has several), or to the previous message when already on the first."""
-        rows, i = self.rows()
-        if i:
-            self.pos = self.at_col(rows[i - 1], self.col(rows[i]))
+        nav, k = self.nav()
+        if k:
+            self.pos = self.at_col(nav[k - 1], self.col(nav[k]))
         elif self.history and self.hist_i != 0:
             if self.hist_i is None:
                 self.draft, self.hist_i = self.text, len(self.history)
@@ -1590,9 +1595,9 @@ class Editor:
             self.pos = len(self.text)
 
     def down(self):
-        rows, i = self.rows()
-        if i < len(rows) - 1:
-            self.pos = self.at_col(rows[i + 1], self.col(rows[i]))
+        nav, k = self.nav()
+        if k < len(nav) - 1:
+            self.pos = self.at_col(nav[k + 1], self.col(nav[k]))
         elif self.hist_i is not None:
             self.hist_i += 1
             if self.hist_i >= len(self.history):
@@ -1601,49 +1606,62 @@ class Editor:
                 self.text = self.history[self.hist_i]
             self.pos = len(self.text)
 
-    def rows(self):
-        """The drawn rows, and which one has the cursor. Before the first draw the width is unknown, and then a
-        line is one row."""
-        rows = self.layout(self.w or 1 << 30)
-        for i, (s, e, last, _) in enumerate(rows):
+    def nav(self):
+        """The rows the cursor can be on (a row that is only the tail of a long escape has no place in the text),
+        and which of them has it. Before the first draw the width is unknown, and then a line is one row."""
+        rows = [r for r in self.layout(self.w or 1 << 30) if r[0] < r[1] or r[2]]
+        return rows, self.cursor_row(rows)
+
+    def cursor_row(self, rows):
+        """Which of rows has the cursor."""
+        for i, (s, e, last, _, _) in enumerate(rows):
             if s <= self.pos < e or (self.pos == e and last):
-                return rows, i
-        return rows, len(rows) - 1
+                return i
+        return len(rows) - 1
 
     def col(self, row):
         """The cursor's column within a row, in cells."""
-        return width(clean(self.text[row[0]:self.pos]))
+        return row[4] + width(clean(self.text[row[0]:self.pos]))
 
     def at_col(self, row, col):
         """The position in row whose column is the one nearest col without passing it."""
-        s, e, last, _ = row
-        pos = s
-        for i in range(s + 1, e + (1 if last else 0)):
-            if width(clean(self.text[s:i])) > col:
+        s, e, last, _, lead = row
+        pos, n = s, lead
+        for i in range(s, e - (0 if last else 1)):
+            n += cells_of(self.text[i])
+            if n > col:
                 break
-            pos = i
+            pos = i + 1
         return pos
 
     def layout(self, w):
-        """How the text is drawn in w cells: for each row (start, end, last row of its line, shown text), where
-        start..end index the text and the cursor may be at end only on the last row of a line. view() and the
-        arrow keys both use this, so they cannot disagree about where a row breaks."""
-        out, offset = [], 0
+        """How the text is drawn in w cells: for each row (start, end, last row of its line, shown text, lead),
+        where start..end index the text, the cursor may be at end only on the last row of a line, and lead is the
+        cells at the row's start that are the rest of an escape begun on the row above. view() and the arrow keys
+        both use this, so they cannot disagree about where a row breaks. Linear in the text: clean() works one
+        character at a time, so the shown offset of each character is a running sum."""
+        out, offset, cw = [], 0, max(w - 3, 1)
         for line in self.text.split("\n"):
-            chunks, rest, lo = [], clean(line), 0
-            if not rest:
-                chunks = [(0, "")]
-            while rest:
-                part = cut(rest, max(w - 3, 1))
-                chunks.append((lo, part))
-                lo += len(part)
-                rest = rest[len(part):]
-            cum = [len(clean(line[:i])) for i in range(len(line) + 1)]   # shown offset of each character
-            for j, (a, part) in enumerate(chunks):
-                last = j == len(chunks) - 1
-                s = next(i for i, c in enumerate(cum) if c >= a)
-                e = len(line) if last else next(i for i, c in enumerate(cum) if c >= a + len(part))
-                out.append((offset + s, offset + e, last, part))
+            shown = clean(line)
+            cum = [0]                              # cum[i]: where character i starts in what is shown
+            for ch in line:
+                cum.append(cum[-1] + len(clean(ch)))
+            a = i = 0
+            while True:
+                b, n = a, 0                        # as cut() does, but without copying the rest each time
+                while b < len(shown) and (b == a or n + cells(shown[b]) <= cw):
+                    n += cells(shown[b])
+                    b += 1
+                part, last = shown[a:b], b >= len(shown)
+                while cum[i] < a:                  # the first character starting at or after a
+                    i += 1
+                s = i
+                while cum[i] < b:                  # and at or after b
+                    i += 1
+                out.append((offset + s, offset + (len(line) if last else i), last, part, cum[s] - a))
+                if last:
+                    break
+                a = b
             offset += len(line) + 1
         return out
 
@@ -1658,9 +1676,10 @@ class Editor:
         """Wrapped input lines and the cursor's (row, column), with the › prompt. Remembers w for the arrow keys."""
         self.w = w
         rows = self.layout(w)
-        i = self.rows()[1]
-        shown = [("› " if k == 0 else "  ") + part for k, (_, _, _, part) in enumerate(rows)]
-        return shown, (i, 2 + self.col(rows[i]))
+        nav = [r for r in rows if r[0] < r[1] or r[2]]
+        cur = nav[self.cursor_row(nav)]
+        shown = [("› " if k == 0 else "  ") + r[3] for k, r in enumerate(rows)]
+        return shown, (next(k for k, r in enumerate(rows) if r is cur), 2 + self.col(cur))
 
 
 # --------------------------------------------------------------------------

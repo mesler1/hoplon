@@ -461,6 +461,60 @@ class TestEditor(unittest.TestCase):
         e.up()
         self.assertEqual(e.pos, 1)                               # column 2 is one character into the first
 
+    def test_arrows_across_an_escape_that_straddles_a_row_break(self):
+        e = self.wrapped("ab\x01cd\tef", w=6)                   # shown as ab\x01cd    ef, three cells a row
+        shown = e.view(6)[0]
+        self.assertEqual(shown[0], "› ab\\")                    # the escape starts on the first row
+        seen = [e.pos]
+        for _ in range(10):
+            e.up()
+            if e.pos == seen[-1]:
+                break
+            seen.append(e.pos)
+        self.assertTrue(all(a > b for a, b in zip(seen, seen[1:])))          # up never stalls or loops back
+        self.assertEqual(e.pos, min(seen))
+        self.assertLess(e.pos, 3)                                # the first row, before the escaped character
+        seen = [e.pos]
+        for _ in range(10):
+            e.down()
+            if e.pos == seen[-1]:
+                break
+            seen.append(e.pos)
+        self.assertTrue(all(a < b for a, b in zip(seen, seen[1:])))
+        self.assertEqual(e.pos, max(seen))
+        for pos in seen:                                         # the cursor is always between characters
+            self.assertTrue(0 <= pos <= len(e.text))
+
+    def test_layout_cost_grows_with_the_text(self):
+        calls = []
+        real = C.clean
+
+        def counting(text):
+            calls.append(len(str(text)))
+            return real(text)
+
+        def cost(n):
+            e = C.Editor()
+            e.insert("word " * n)
+            del calls[:]
+            with mock.patch.object(C, "clean", counting):
+                e.view(80)
+                e.history = ["x"]
+                e.up()
+            return sum(calls)
+
+        small, big = cost(1000), cost(8000)
+        self.assertLess(big, small * 12)                          # linear is 8; quadratic would be 64
+
+    def test_a_very_long_line_is_quick(self):
+        import time
+        e = C.Editor()
+        e.insert("word " * 10000)
+        start = time.time()
+        e.view(80)
+        e.up()
+        self.assertLess(time.time() - start, 3)                   # about 0.05 s here
+
 
 class TestModel(unittest.TestCase):
     def hello(self, m, **extra):
