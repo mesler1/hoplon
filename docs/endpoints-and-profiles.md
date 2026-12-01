@@ -98,8 +98,9 @@ A value of the wrong type or out of range is refused with the file and the field
 hoplon warns at 80% of the limit, refuses to send at 100%, and a work session clears old context at 40%. Where the
 limit comes from, first match:
 
-1. `context_limit` in the endpoint. It always wins, also after `:model` or an alias switches models: a server may
-   accept less than its model can.
+1. `context_limit` in the endpoint: a server may accept less than its model can. With it set, hoplon doesn't ask
+   the server at start. After `:model` or an alias switches models it is a ceiling: if the server lists a smaller
+   size for the new model, that size holds, so a setting made for a large model can't overrun a small one.
 2. The model's size in the server's model list (`GET /models`: vLLM's `max_model_len`, or `context_length`), asked
    once, shortly (5 seconds), when the limit is first needed (the info panel at start in hoplon-tui, otherwise the first
    message), and again for a model you switch to. If the server is slow, offline or lists no size, hoplon goes on

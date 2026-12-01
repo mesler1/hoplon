@@ -16,7 +16,7 @@ other time it is ignored. The feature `stop` is the same as a message, for when 
 of a signal, as over ssh.
 
 `context` has the context gauge: `used` and `limit` in tokens, and `source`, where the limit came from: `setting`
-(the endpoint's `context_limit`, which always wins), `model list` (the size the server's model list gives for the
+(the endpoint's `context_limit`; after a switch to a model the server lists as smaller, that size holds instead), `model list` (the size the server's model list gives for the
 model, asked for once, with a short timeout) or `default` (the server gave none, so the limit is a guess of 64000
 tokens: show it as one, and say `context_limit` in the endpoint sets it). `context` events, `done`'s `context`, and
 the `context` of `model` and `cleared` carry the same `source`. Asking for the list can delay `hello` by up to five

@@ -917,8 +917,7 @@ class Engine(Gate):
                                  if m == ep.model), None)
                 except Exception:      # whatever went wrong, the default stands
                     size = None
-                if size:
-                    ep.context_limit, ep.limit_source = size, "model list"
+                ep.listed_size(size)
         return ep.context_limit
 
     def context_info(self):
