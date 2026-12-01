@@ -7,13 +7,15 @@ full rules and the reasons.
 **Sandbox hooks** run before `sandbox/run` starts the container. Each one prints requests: mount a
 host directory read-only (`ro DIR`), pass a search path (`path NAME`), or pass a variable
 (`env NAME`). `sandbox/run` checks every request and prints what each hook added. The bundled
-`modules.sh` makes software from environment modules (Lmod, EasyBuild) work inside:
+`modules.sh` makes software from environment modules (Lmod, EasyBuild) work inside `sandbox/run`'s container. That
+container is for running the tests, or hoplon itself, which is not a supported way to run hoplon (see
+[Sandbox](sandbox.md#running-hoplon-itself-in-a-container-not-supported)):
 
 ```bash
 mkdir -p ~/.local/share/hoplon-sandbox/hooks
 ln -s /path/to/hoplon/sandbox/hooks/modules.sh ~/.local/share/hoplon-sandbox/hooks/
 module load gcc/13 openmpi
-sandbox/run hoplon -e NAME
+sandbox/run shell
 ```
 
 **The notify hook** tells you when hoplon is waiting for you: proposals to review, a proposed

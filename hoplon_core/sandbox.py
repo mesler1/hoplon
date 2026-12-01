@@ -4,7 +4,7 @@
 # Work is a work session's private repository and its branch in yours. Fixtures are the files a sandbox may read.
 # Also run_in_shell (the REPL's :run, once the user has confirmed it) and coding_refusal.
 #
-# Uses: base
+# Uses: base, commands
 
 # --------------------------------------------------------------------------
 # Sandbox runner: commands the model runs itself, in a container, on a throwaway copy of the project
@@ -22,6 +22,8 @@ WORK_NOTES_MAX = 2000          # characters of handoff notes kept per finished i
 WORK_CHECK_MAX = 500           # characters of an approved per-item check command
 COMMIT_TITLE = 64              # characters of a work commit's title, after "N. "
 SANDBOX_TIMEOUT = 300          # seconds a sandboxed command may run before it is killed
+LIVE_TIMEOUT = 300             # seconds a live command (outside the sandbox) may run: live_timeout, 0 for no limit
+LIVE_TIMEOUT_MAX = 86400
 SANDBOX_TMP = "1g"             # size of the sandbox's /tmp, which is also its HOME
 SANDBOX_MEMORY = "4g"
 SANDBOX_PIDS = 1024
@@ -251,6 +253,14 @@ def parse_sandbox(data, path):
     return box
 
 
+def live_timeout(v, where, code=EXIT_PROFILE):
+    """A live_timeout setting (config.json's or a profile's), checked: whole seconds, 0 for no limit."""
+    if type(v) is not int or not 0 <= v <= LIVE_TIMEOUT_MAX:
+        raise HoplonError(f"{where}: live_timeout must be whole seconds from 1 to {LIVE_TIMEOUT_MAX}, or 0 for no "
+                          "limit", code)
+    return v
+
+
 def is_plain_file(path):
     """A regular file, not a directory, a link or anything else of that name."""
     try:
@@ -259,25 +269,28 @@ def is_plain_file(path):
         return False
 
 
-def run_in_shell(command, show):
+def run_in_shell(command, show, limit=None):
     """Run a command in the user's shell, on this machine, as them: the REPL's :run, once the user has confirmed it.
-    Output goes to show as it comes; up to 8 times OUTPUT_CAP of it is kept. ^C kills it. Returns (exit, output with
-    ANSI codes removed), or None when ^C came before it started."""
-    shell = os.environ.get("SHELL") or "/bin/sh"
-    captured, proc = [], None
-    try:
-        proc = subprocess.Popen([shell, "-c", command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        for chunk in iter(lambda: proc.stdout.read1(4096), b""):
-            show(chunk)
-            if sum(len(c) for c in captured) < OUTPUT_CAP * 8:
-                captured.append(chunk)
-        rc = proc.wait()
-    except KeyboardInterrupt:
-        if proc is None:
-            return None
-        proc.kill()
-        rc = proc.wait()
-    return rc, strip_ansi(b"".join(captured).decode("utf-8", "replace"))
+    It runs with no input and no terminal (a pager or a password prompt ends instead of waiting), PAGER=cat, and a
+    time limit of limit seconds (None: none). Output goes to show as it comes; up to 8 times OUTPUT_CAP of it is kept.
+    ^C stops it. Returns (exit, output with ANSI codes removed, note): exit is None when it was stopped, and note
+    says why ("timed out after N s"; "" when it ended by itself)."""
+    env = dict(os.environ, PAGER="cat", GIT_PAGER="cat")
+    rc, out, _, note = run_program([os.environ.get("SHELL") or "/bin/sh", "-c", command], env, None, limit,
+                                   OUTPUT_CAP * 8, show=show)
+    return rc, strip_ansi(out.decode("utf-8", "replace")), note
+
+
+def container_notice(sb=None):
+    """Said once at start (REPL banner, hello, hoplon-tui) and by Sandbox.problem() when hoplon itself is in a container
+    (sandbox_info says so): not a supported way to run it, because the model's sandboxed runs can't start there
+    (rootless podman doesn't nest in sandbox/run's strict container). None when it isn't."""
+    sb = sandbox_info() if sb is None else sb
+    if not sb:
+        return None
+    return (f"hoplon is running inside a {one_line(sb['name'])[0]} container, which is not a supported way to run it: "
+            "the model's sandboxed runs and work sessions won't work here, because podman can't start inside it. "
+            "Run hoplon on the host; the model's runs are sandboxed from there")
 
 
 class Sandbox:
@@ -301,6 +314,9 @@ class Sandbox:
 
     def problem(self):
         """Why the sandbox can't run anything here, or None."""
+        in_box = container_notice()     # first: with podman missing in there too, this is the reason that helps
+        if in_box:
+            return in_box
         if not self.podman:
             return "podman is not installed"
         if any(c in self.root for c in ":,"):

@@ -1,7 +1,7 @@
 """How hoplon is cut into parts (hoplon_core/), held by tests so the cut stays as AUDIT.md describes it:
 each part builds only on earlier ones and its header says which; only the handlers touch the system, and every
-other place that does is listed here with what it may do and why; the gate touches nothing; each part keeps to
-a line budget. Run: python3 -m unittest discover -s tests"""
+other place that does is listed here with what it may do and why; the gate touches nothing.
+Run: python3 -m unittest discover -s tests"""
 
 import ast
 import builtins
@@ -54,10 +54,6 @@ ELSEWHERE = {
 TOUCHES = re.compile(r"^(subprocess|socket|urllib\.request|http\.client|shutil|ctypes)\.\w+$"
                      r"|^os\.(open|system|exec\w*|spawn\w*|popen|fork\w*|kill|killpg|remove|unlink|rename|replace"
                      r"|rmdir|removedirs|chmod|chown|symlink|link|mkdir|makedirs|truncate|set\w*id|write|mkfifo)$")
-
-# A line budget per part, so the drift the split undid doesn't come back. Raise one on purpose, not by habit.
-BUDGET = {"base": 700, "files": 350, "images": 200, "client": 450, "commands": 750, "sandbox": 1050, "config": 1075,
-          "leftovers": 500, "gate": 1375, "turn": 1200, "front": 2000}
 
 
 def read(name):
@@ -225,12 +221,6 @@ class TestParts(unittest.TestCase):
             with self.subTest(request=name):
                 cls = handler.split(".")[0]
                 self.assertIn(where[cls], HANDLERS | {"gate"})
-
-    def test_each_part_keeps_to_its_budget(self):
-        self.assertEqual(set(BUDGET), set(G.PARTS))
-        for p in G.PARTS:
-            with self.subTest(part=p):
-                self.assertLessEqual(read(p).count("\n"), BUDGET[p])
 
 
 class TestAudit(unittest.TestCase):

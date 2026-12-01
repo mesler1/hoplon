@@ -104,7 +104,7 @@ class Ui:
     def notice(self, msg):
         pass
 
-    def context(self, used, limit):
+    def context(self, used, limit, source=None):
         pass
 
 

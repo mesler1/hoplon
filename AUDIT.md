@@ -101,6 +101,7 @@ touch the system, and each part uses only the parts before it.
 | --- | --- | --- |
 | `:run` says where it runs | `front.py: Repl.do_run`<br>`base.py: where_runs` | `test_hoplon.TestEndToEnd.test_run_reports_outside_sandbox` |
 | No sandboxed run where coding mode is refused | `sandbox.py: Sandbox.problem` | `test_sandbox_runner.TestSandboxConfig.test_refused_where_coding_mode_is_refused_even_with_coding_anywhere` |
+| In a container hoplon says the model's runs can't work, and the sandbox reports it | `sandbox.py: container_notice`<br>`sandbox.py: Sandbox.problem` | `test_sandbox_runner.TestSandboxConfig.test_problem_when_hoplon_is_in_a_container` |
 | With no image, only host `/usr` and `/etc`, read-only | `sandbox.py: Sandbox.argv` | `test_sandbox_runner.TestArgv.test_no_image_runs_on_this_hosts_os` |
 | No network, capabilities dropped, read-only root | `sandbox.py: Sandbox.argv` | `test_sandbox_runner.TestArgv.test_offline` |
 | Secret names and contents are covered | `sandbox.py: Sandbox.masks` | `test_sandbox_runner.TestMasks.test_secret_names_and_contents_are_hidden` |
@@ -217,6 +218,10 @@ touch the system, and each part uses only the parts before it.
 | A streamed reply is capped | `client.py: Client._stream` | `test_masking.TestReplyCap.test_oversized_streamed_reply` |
 | Masking runs in linear time | `base.py: redact` | `test_masking.TestSpeed.test_redact_is_fast_on_adversarial_input` |
 | Images are bounded: size, sides, per message, per conversation | `images.py: read_image`<br>`turn.py: Engine.attach_image` | `test_images.TestEngine.test_a_conversation_holds_a_bounded_amount` |
+| A live command past `live_timeout` is stopped: TERM, then KILL | `commands.py: run_program`<br>`sandbox.py: run_in_shell`<br>`gate.py: Gate.live_limit` | `test_live_timeout.TestRunProgram.test_a_program_that_ignores_term_is_killed` |
+| A process holding a live command's output can't hold it up | `commands.py: run_program` | `test_live_timeout.TestRunProgram.test_a_child_that_keeps_the_output_open_does_not_hold_it_up` |
+| A card's command past its limit is stopped, never the shell | `tui/conversation.py: App.limit_run`<br>`tui/conversation.py: foreground_job` | `test_tui.TestHoplonTui.test_a_card_command_given_a_limit_is_stopped_at_it_and_the_shell_goes_on` |
+| A plan step run on its own is held to `live_timeout`; a card you run has no limit unless you give one | `tui/conversation.py: App.start_run` | `test_tui.TestLiveLimit.test_a_plan_step_gets_live_timeout_and_a_card_you_run_has_no_limit` |
 
 ## 12. Logging and accountability
 

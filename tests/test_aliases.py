@@ -81,8 +81,8 @@ class TestAliasesInUse(Tmp):
             g.send({"type": "model", "model": "huge"})
             err = g.until("error")
             g.send({"type": "model", "model": "flash-model"})        # listed with its size
-            limits = [g.until("model")["context"]["limit"]]
-            g.send({"type": "model", "model": "medium"})             # back by alias: the blessed size, not 8000
+            limits = [g.until("model")["context"]["limit"]]   # its listed size is under the setting, so it holds
+            g.send({"type": "model", "model": "medium"})             # back by alias: the setting again
             limits.append(g.until("model")["context"]["limit"])
             g.close()
         self.assertEqual(limits, [8000, 100000])

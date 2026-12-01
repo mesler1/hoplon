@@ -49,6 +49,11 @@ model, default skills, sampling settings and coding mode:
   Ctrl-` still show and hide them afterwards. It can also include `"panels": ["todo", ...]` to
   open blessed [panels](panels.md) (locked) at start, unless `--no-panel` or `"panel": "hidden"` is
   set. The REPL ignores it.
+- `"live_timeout"`: seconds a command may run live, outside the sandbox (`:run`, and a plan step hoplon-tui
+  runs on its own in the shell pane), before it is stopped. It overrides config.json's `live_timeout` (default 300) for
+  this profile: whole seconds, 1 to 86400, or `0` for no limit. The blessing screen shows it (`NO time limit` for
+  `0`), and adding or changing it means blessing the profile again. In remote mode the profile's value goes with
+  it; without one, the other host's config.json decides.
 - Endpoints, profiles and skills are each blessed with `hoplon --bless PATH`. A profile can only use an
   endpoint and skills that are blessed on their own. If any file changes, hoplon refuses it until you
   bless it again.
@@ -80,7 +85,7 @@ header and lists the changes in the info panel. Quitting with unsaved changes as
 | `base_url` | yes | an `https` URL, or `http` to this machine; plain HTTP elsewhere needs `allow_http` |
 | `model` | yes | a model name the server lists, or one of `aliases` |
 | `key_env` or `key_file` | no (not both) | a variable name, or a path to a file only you can read |
-| `context_limit` | no, 32000 | a whole number of tokens, from 1 to 10,000,000 |
+| `context_limit` | no, the model's size from the server's list, else 64000 | a whole number of tokens, from 1 to 10,000,000; see below |
 | `timeout` | no, 120 | seconds for one request: a number from 1 to 3600 |
 | `allow_http` | no, false | `true` or `false` |
 | `ca_bundle`, `proxy` | no | a non-empty string; `proxy` an http(s) URL |
@@ -92,6 +97,25 @@ header and lists the changes in the info panel. Quitting with unsaved changes as
 
 A value of the wrong type or out of range is refused with the file and the field named; nothing is converted
 (`"false"` is not false, and `true` is not a number).
+
+## The context limit
+
+hoplon warns at 80% of the limit, refuses to send at 100%, and a work session clears old context at 40%. Where the
+limit comes from, first match:
+
+1. `context_limit` in the endpoint: a server may accept less than its model can. With it set, hoplon doesn't ask
+   the server at start. After `:model` or an alias switches models it is a ceiling: if the server lists a smaller
+   size for the new model, that size holds, so a setting made for a large model can't overrun a small one.
+2. The model's size in the server's model list (`GET /models`: vLLM's `max_model_len`, or `context_length`), asked
+   once, shortly (5 seconds), when the limit is first needed (the info panel at start in hoplon-tui, otherwise the first
+   message), and again for a model you switch to. If the server is slow, offline or lists no size, hoplon goes on
+   without it and never fails over it. The size is not a setting: it is not written to the endpoint file and not
+   part of what you bless.
+3. 64000 tokens, a guess that sits under the 128k most current models take.
+
+`hoplon --new-endpoint` leaves `context_limit` out unless you type a number (Enter leaves it unset, and says which figure
+that means), so a new endpoint follows the server's list. hoplon-tui's info panel and `:context` say which of the three it was; for the guess they say so and how to set it.
+Set `context_limit` when the guess is too small for your model, or too large for your server.
 
 ## Model aliases
 

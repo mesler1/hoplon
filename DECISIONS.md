@@ -2,7 +2,8 @@
 
 hoplon's core rule is **the model proposes, the human acts**. The model has five intrinsic tools,
 none of which runs anything: it can propose a command or a file operation, and hoplon performs a
-file operation only after you accept it. Sandboxing is left to whatever wraps hoplon.
+file operation only after you accept it. hoplon sandboxes only the model's own runs (rootless podman, in coding
+mode with a profile `sandbox`); running hoplon itself in a container is not a supported way to run it.
 [SECURITY.md](SECURITY.md) maps these choices to the security concerns they answer.
 
 The two riskiest parts, the path check and the JSON proposal/decision round trip, are covered by
@@ -123,7 +124,7 @@ not a guarantee.
 8. **Sandbox Python.** The sandbox runs the host's Python, so the suite is no longer run on 3.10, the
    minimum, unless the host has it: `HOPLON_SANDBOX_PYTHON=python3.10 sandbox/run tests`.
 9. **Sandbox reads.** Inside the sandbox, anything your user can read under `/usr` and `/etc` is
-   readable, and `sandbox/run hoplon` has an open network because hoplon must reach the endpoint.
+   readable, and `sandbox/run hoplon` (not a supported way to run hoplon) has an open network because hoplon must reach the endpoint.
 10. **Hooks and podman's own `PATH`.** When a sandbox hook passes `PATH`, podman itself runs with
     the filtered value. If podman's helpers (`crun`, `conmon`) are outside every mounted directory,
     the sandbox fails to start.

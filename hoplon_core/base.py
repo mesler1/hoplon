@@ -24,6 +24,7 @@ import os
 import queue
 import re
 import secrets
+import select
 import shlex
 import shutil
 import signal
@@ -111,13 +112,17 @@ PLAN_STEPS = 30                # steps one plan may have
 ENDPOINT_KEYS = {"name", "base_url", "model", "key_env", "key_file", "context_limit", "timeout",
                  "ca_bundle", "headers", "params", "allow_http", "proxy", "description", "aliases", "vision"}
 CONTEXT_LIMIT_MAX = 10_000_000    # tokens: an endpoint's context_limit, from 1
+# The limit for a model when the endpoint sets none and the server's model list gives no size. A guess, and
+# deliberately under the 128k most current models take: a server may be set up to accept less than its model can.
+DEFAULT_CONTEXT_LIMIT = 64000
+LIMIT_LOOKUP_TIMEOUT = 5          # seconds: the model list request that learns a model's size is never worth a long wait
 TIMEOUT_RANGE = (1, 3600)         # seconds: an endpoint's timeout for one request
 ALIAS_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")   # a name you give one of an endpoint's models
 REMOTE_URL = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})((?:/[A-Za-z0-9._~-]+)*)")
 TOKEN_RE = re.compile(r"[0-9A-Fa-f]{32,128}")
 TOKEN_HEADER = "X-Hoplon-Token"
 PROFILE_KEYS = {"name", "description", "endpoint", "model", "persona", "skills", "commands", "params", "coding", "sandbox",
-                "edits", "work", "layout"}
+                "edits", "work", "layout", "live_timeout"}
 LAYOUT_PANES = ("files", "panel", "shell")   # hoplon-tui's panes a profile's "layout" may show or hide
 LAYOUT_PANELS_MAX = 8
 EDITS_MODES = ("ask", "approved-files")   # "approved-files": a further edit to a file you approved applies
@@ -475,9 +480,12 @@ def redaction_note(counts):
 
 def sandbox_info():
     """Where a command the user runs from hoplon will execute. An indicator, not a guarantee:
-    a sandbox declares itself with HOPLON_SANDBOX=<name>; podman and docker leave marker files."""
+    a sandbox declares itself with HOPLON_SANDBOX=<name>; podman and docker leave marker files.
+    HOPLON_SANDBOX=none (or 0, or no) says this is not one, whatever the marker files say."""
     name = os.environ.get("HOPLON_SANDBOX", "").strip()
-    if name and name.lower() not in ("0", "none", "no"):
+    if name.lower() in ("0", "none", "no"):
+        return None
+    if name:
         return {"name": name, "source": "HOPLON_SANDBOX"}
     if os.path.exists("/run/.containerenv"):
         return {"name": "podman", "source": "/run/.containerenv"}

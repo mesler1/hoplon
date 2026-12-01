@@ -50,11 +50,17 @@ class Endpoint:
         if self.key_env is not None and not (isinstance(self.key_env, str) and ENV_NAME_RE.fullmatch(self.key_env)):
             raise HoplonError(f"{path}: 'key_env' must be a plain variable name (letters, digits, underscore)",
                              EXIT_PROFILE)
-        self.context_limit = data.get("context_limit", 32000)
+        self.limit_set = "context_limit" in data       # a setting is a ceiling: a model's smaller listed size wins
+        self.context_limit = data.get("context_limit", DEFAULT_CONTEXT_LIMIT)
         if type(self.context_limit) is not int or not 1 <= self.context_limit <= CONTEXT_LIMIT_MAX:
             raise HoplonError(f"{path}: 'context_limit' must be a whole number of tokens from 1 to "
                              f"{CONTEXT_LIMIT_MAX:,}", EXIT_PROFILE)
         self.blessed_limit = self.context_limit     # for a model whose size the server doesn't say, an alias's too
+        # Where the limit came from: "setting" (blessed with the endpoint), "model list" (the server said) or "default"
+        # (a guess). Without a setting the server's list may still say (limit_pending): Engine.limit asks, once. What the
+        # server says is never written back: it isn't blessed, so it isn't part of the endpoint.
+        self.limit_source = "setting" if self.limit_set else "default"
+        self.limit_pending = not self.limit_set
         self.timeout = data.get("timeout", 120)
         if type(self.timeout) not in (int, float) or not (math.isfinite(self.timeout) and
                                                           TIMEOUT_RANGE[0] <= self.timeout <= TIMEOUT_RANGE[1]):
@@ -179,7 +185,8 @@ class Endpoint:
                 url += "  (this host name cannot be converted to punycode)"
         key, kflag = self.key_source()
         lines = [f"  endpoint: {one(self.name)}", f"  url:      {url}", f"  model:    {one(self.shown_model())}",
-                 f"  key from: {key}", f"  context:  {self.context_limit} tokens"]
+                 f"  key from: {key}", f"  context:  " + (f"{self.context_limit} tokens" if self.limit_set else
+                                 f"not set: the server's model list says, else {DEFAULT_CONTEXT_LIMIT} tokens")]
         flags.append(kflag)
         if self.allow_http:
             lines.append("  [!] allow_http: prompts, files and the key may travel unencrypted")
@@ -194,6 +201,20 @@ class Endpoint:
         for k in sorted(self.aliases):
             lines.append(f"  alias:    {one(k)} sends to {one(self.aliases[k])}")
         return "\n".join(lines), any(flags)
+
+    def use_model(self, model, size, listed=True):
+        """Switch to model, whose size the server's list gave as `size` (None: it didn't say; listed False: nobody
+        asked, as for an alias, so Engine.limit may). A setting is a ceiling: the smaller of it and the model's size
+        holds, so a setting made for a large model can't overrun a small one. Never the last model's size."""
+        self.model = model
+        self.context_limit, self.limit_source = self.blessed_limit, "setting" if self.limit_set else "default"
+        self.limit_pending = not size and not listed
+        self.listed_size(size)
+
+    def listed_size(self, size):
+        """The server's list gives the model this size (None: it didn't say): used unless a setting is smaller."""
+        if size and (not self.limit_set or size < self.blessed_limit):
+            self.context_limit, self.limit_source = size, "model list"
 
     def info(self):
         return {"name": self.name, "base_url": self.base_url, "model": self.model, "alias": self.alias_of(),
@@ -244,7 +265,7 @@ class Client:
         self.exchanges = 0
         self._ex = None
 
-    def _request(self, path, body=None, trace=False):
+    def _request(self, path, body=None, trace=False, timeout=None):
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                    "User-Agent": f"hoplon/{VERSION}"}
         headers.update(self.p.headers)
@@ -267,7 +288,7 @@ class Client:
                         "status": "sending", "response": [], "response_bytes": 0, "started": time.time()}
             self.trace.append(self._ex)
         try:
-            r = self.opener.open(req, timeout=self.p.timeout)
+            r = self.opener.open(req, timeout=timeout or self.p.timeout)
             if trace:
                 self._ex["http"] = r.status
             return r
@@ -281,8 +302,8 @@ class Client:
             reason = getattr(e, "reason", e)
             raise HoplonError(f"cannot reach {self.p.base_url}: {reason}", EXIT_API, "api")
 
-    def models(self):
-        with self._request("/models") as r:
+    def models(self, timeout=None):
+        with self._request("/models", timeout=timeout) as r:
             data = r.read(MODELS_CAP + 1)
         if len(data) > MODELS_CAP:
             raise HoplonError("the server's model list is too large", EXIT_API, "api")
@@ -291,10 +312,10 @@ class Client:
         except ValueError:
             raise HoplonError("the server's model list is not JSON", EXIT_API, "api") from None
 
-    def model_list(self):
+    def model_list(self, timeout=None):
         """The models the server lists (GET /models), as [(name, context length or None)]. Names outside MODEL_ID
         are left out; vLLM's max_model_len (or a context_length) is taken as the context limit."""
-        data = self.models()
+        data = self.models(timeout)
         out = []
         for m in (data.get("data") if isinstance(data, dict) else None) or []:
             mid = m.get("id") if isinstance(m, dict) else None

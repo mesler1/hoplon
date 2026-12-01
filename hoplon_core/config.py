@@ -21,6 +21,8 @@ STARTER_CONFIG = {
              "max_steps: model steps in a row that run without you deciding anything before the turn pauses "
              "(default 50; a step where you approve or decline something starts the count again). "
              "alerts: false keeps the notify hook quiet (:alerts on|off switches it for a session). "
+             "live_timeout: seconds a command may run live, outside the sandbox, before it is stopped (default 300; "
+             "0: no limit; a profile's live_timeout overrides it). "
              "Endpoints, profiles, skills and command sets must be blessed: hoplon --bless PATH",
     "default_profile": None,
     "default_endpoint": None,
@@ -33,6 +35,7 @@ STARTER_CONFIG = {
     "fixtures_dir": None,
     "max_steps": STEP_LIMIT,
     "alerts": True,
+    "live_timeout": LIVE_TIMEOUT,
 }
 
 
@@ -65,6 +68,7 @@ class Config:
         if type(steps) is not int or not 1 <= steps <= 1000:
             raise HoplonError("config.json: max_steps must be a whole number from 1 to 1000")
         self.max_steps = steps
+        self.live_timeout = live_timeout(data.get("live_timeout", LIVE_TIMEOUT), "config.json", EXIT_ERROR)
         self.default_profile = data.get("default_profile")
         self.default_endpoint = data.get("default_endpoint")
         self.default_skills = list(data.get("default_skills", []))
@@ -278,6 +282,7 @@ class Profile:
         if self.edits not in EDITS_MODES:
             raise HoplonError(f"{path}: 'edits' must be \"ask\" or \"approved-files\"", EXIT_PROFILE)
         self.sandbox = parse_sandbox(data["sandbox"], path) if "sandbox" in data else None
+        self.live_timeout = live_timeout(data["live_timeout"], path) if "live_timeout" in data else None
         self.work = parse_work(data["work"], path) if "work" in data else None
         if self.work and not self.sandbox:
             raise HoplonError(f"{path}: 'work' needs a 'sandbox': a work session tests in it", EXIT_PROFILE)
@@ -348,6 +353,9 @@ class Profile:
             if b["network"]:
                 lines.append("  [!] the sandbox starts with the network ON: code the model writes could send your "
                              "project anywhere, so each run asks first")
+        if self.live_timeout is not None:
+            lines.append(f"  live:     {f'{self.live_timeout} s' if self.live_timeout else 'NO'} time limit for commands "
+                         "that run outside the sandbox (live_timeout)")
         if self.work:
             w = self.work
             test = f"test command {one(w['test'])}" if w["test"] else "no test command"
@@ -953,10 +961,15 @@ def new_endpoint(cfg, ask=input, out=print, client=None):
         return listed[int(v) - 1][0] if v.isdigit() and listed else v
     data["model"] = chosen(question("Model (a number from the list, or its name)" if listed else "Model name", pick))
     found = dict(listed).get(data["model"])
-    limit = question("The model's context size in tokens",
-                     lambda v: None if v.isdigit() and 1000 <= int(v) <= 10_000_000 else "a whole number of tokens",
-                     str(found or 32000))
-    data["context_limit"] = int(limit)
+    # Left unset by default: hoplon then follows the server's model list, and says when it is only guessing.
+    unset = (f"hoplon uses the server's figure, {found} tokens" if found else
+             f"hoplon assumes {DEFAULT_CONTEXT_LIMIT} tokens, a guess, until the server says")
+    limit = question(f"Context size in tokens (Enter leaves it unset: {unset}; a number sets it, for a server that "
+                     "accepts less than its model can)",
+                     lambda v: None if not v or v.isdigit() and 1000 <= int(v) <= 10_000_000
+                     else "a whole number of tokens, or Enter")
+    if limit:
+        data["context_limit"] = int(limit)
     if yes("Give its models short names (aliases such as low, medium, high), for profiles and :model?"):
         aliases = {}
         for alias in ("low", "medium", "high"):

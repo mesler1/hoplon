@@ -134,22 +134,19 @@ cp "$1" "{self.saved}"
         self.engine = types.SimpleNamespace(
             commands=[proposal("echo out")], sandbox=None, audit=G.Audit(self.audit_path), ui=G.PlainUI(),
             share=lambda *a: G.Engine.share(self.engine, *a), run_shell=lambda *a: G.Engine.run_shell(self.engine, *a),
-            user_turn=lambda text, att: self.sent.append((text, att)))
+            user_turn=lambda text, att: self.sent.append((text, att)), live_limit=lambda: 10)
         self.repl = G.Repl(self.engine)
         p = mock.patch.dict(os.environ, {"EDITOR": ed, "VISUAL": ed, "SHELL": "/bin/sh"})
         p.start()
         self.addCleanup(p.stop)
 
     def run_it(self):
-        fake_proc = mock.Mock()
-        fake_proc.stdout.read1.side_effect = [b"out-line-ok\nout-line-secret\n", b""]
-        fake_proc.wait.return_value = 0
-        real_popen = G.subprocess.Popen          # the editor really runs; only the command is stubbed
+        real = G.run_program          # the editor really runs; the command prints fixed lines instead
 
-        def popen(argv, **kw):
-            return fake_proc if "-c" in argv else real_popen(argv, **kw)
+        def program(argv, *a, **kw):
+            return real(argv[:2] + ["printf 'out-line-ok\\nout-line-secret\\n'"], *a, **kw)
 
-        with mock.patch.object(G.subprocess, "Popen", side_effect=popen), \
+        with mock.patch.object(G, "run_program", program), \
                 mock.patch.object(G, "ask_yes", return_value=True), \
                 mock.patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO())):
             self.repl.do_run("")

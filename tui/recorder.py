@@ -375,6 +375,12 @@ class Recorder:
         with self.lock:
             return (self.remote and self.remote.current) or self.current
 
+    def full_screen(self):
+        """The running command has a full-screen program open now (an editor, less, top)."""
+        with self.lock:
+            r = self.remote
+            return bool(r.alt if r and r.current is not None else self.current is not None and self.alt)
+
 
 def printable(text):
     return "".join(ch for ch in text if ch.isprintable()).strip()
