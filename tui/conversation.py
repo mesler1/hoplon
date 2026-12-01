@@ -1100,7 +1100,17 @@ class Model:
             if any(r.get("status") != "blessed" for r in rows):
                 self.note("hoplon --list-skills shows the command that blesses each one")
         elif t == "compacted":
-            self.note(f"compacted: {ev.get('before')} → {ev.get('after')} tokens", D)
+            ctx = ev.get("context") or {}
+            if isinstance(ctx.get("used"), int) and isinstance(ctx.get("limit"), int):
+                self.context = (ctx["used"], ctx["limit"])
+            self.take_context(ctx)
+            pruned, summary, note = ev.get("pruned") or 0, ev.get("summary"), ev.get("note")
+            if not pruned and not summary and note:
+                self.note(f"compact: {clean(str(note))} ({ev.get('after')} tokens)", Q)
+            else:
+                parts = ([f"pruned {pruned}"] if pruned else []) + (["summarized"] if summary else [])
+                tag = f" ({', '.join(parts)})" if parts else ""
+                self.note(f"compacted{tag}: {ev.get('before')} → {ev.get('after')} tokens", D)
         elif t == "cleared":
             self.blocks, self.cards, self.reply = [], {}, None
             ctx = ev.get("context") or {}

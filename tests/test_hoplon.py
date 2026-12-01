@@ -1964,6 +1964,44 @@ class TestEndToEnd(Tmp):
             self.assertEqual([m["role"] for m in sess["messages"]].count("user"), 4)
             self.assertEqual(stat.S_IMODE(os.stat(os.path.join(home, "sessions", "s1.json")).st_mode), 0o600)
 
+    def test_compact_summarizes_below_warning_line_and_reports_context(self):
+        long_reply = "detailed explanation " * 400          # ~2000 tokens, well under 64k limit
+        turns = [reply(long_reply), reply("short follow-up"), reply("compact summary of turn 1")]
+        with FakeAPI(turns) as api:
+            home, path = make_home(self.tmp, api.url, context_limit=64000)
+            bless_path(home, path)
+            wd = self.path("wd")
+            os.makedirs(wd)
+            g = Proc(home, wd, ["-e", "test"])
+            g.send({"type": "user", "text": "explain everything"})
+            g.until("done")
+            g.send({"type": "user", "text": "thanks"})
+            g.until("done")
+            g.send({"type": "compact"})
+            c = g.until("compacted")
+            g.close()
+            self.assertEqual(c["pruned"], 0)
+            self.assertEqual(c["summary"], "compact summary of turn 1")
+            self.assertLess(c["after"], c["before"])
+            self.assertEqual(c["context"]["used"], c["after"])
+
+    def test_compact_on_short_single_turn_explains_why_nothing_changed(self):
+        with FakeAPI([reply("hi")]) as api:
+            home, path = make_home(self.tmp, api.url, context_limit=64000)
+            bless_path(home, path)
+            wd = self.path("wd")
+            os.makedirs(wd)
+            g = Proc(home, wd, ["-e", "test"])
+            g.send({"type": "user", "text": "hello"})
+            g.until("done")
+            g.send({"type": "compact"})
+            c = g.until("compacted")
+            g.close()
+            self.assertEqual(c["pruned"], 0)
+            self.assertIsNone(c["summary"])
+            self.assertIn("nothing to compact", c["note"])
+            self.assertEqual(c["before"], c["after"])
+
     def test_session_resume_closes_pending(self):
         with FakeAPI([call("write_file", path="x", content="y", reason="r"), reply("resumed fine")]) as api:
             g = self.start(api, "-S", "job")

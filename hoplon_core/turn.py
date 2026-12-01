@@ -1214,48 +1214,71 @@ class Engine(Gate):
         return dropped
 
     def compact(self, edit_summary=None):
-        """Prune old bulk, then summarize older turns only if still over the warning line."""
+        """Prune old bulk (including write/edit bodies and long-turn tool outputs), then summarize older turns when
+        pruning didn't drop anything or context is still over the warning line."""
         msgs = self.session.messages
         user_idx = [i for i, m in enumerate(msgs) if m.get("role") == "user"]
-        keep_from = user_idx[-KEEP_TURNS] if len(user_idx) >= KEEP_TURNS else 0
+        keep_from = user_idx[-KEEP_TURNS] if len(user_idx) > KEEP_TURNS else 0
         before = self.used()
-        pruned = 0
-        for i in range(keep_from):
-            m = msgs[i]
-            if m.get("_bulk") and not m.get("_pruned"):
-                if m.get("role") == "tool":
-                    m["content"] = "[contents dropped by compaction; read again if needed]"
-                else:
-                    first = (m.get("content") or "").split("\n\n[", 1)[0]
-                    m["content"] = first + "\n\n[attached contents dropped by compaction; ask for them again if needed]"
-                    m.pop("_images", None)
-                m["_pruned"] = True
-                pruned += 1
-        self.session.usage = None
+        pruned = prune_bulk(msgs, keep_from)
+        if pruned == 0:
+            results = [i for i, m in enumerate(msgs) if m.get("role") == "tool"]
+            if len(results) > WORK_KEEP_OUTPUTS:
+                pruned = prune_bulk(msgs, results[-WORK_KEEP_OUTPUTS])
+        if pruned:
+            self.session.usage = None
         after = self.used()
-        report = {"pruned": pruned, "before": before, "after": after, "summary": None}
-        if after >= WARN_FRACTION * self.limit() and keep_from > 0:
-            older, tail = msgs[:keep_from], msgs[keep_from:]
-            req = wire(older) + [{"role": "user", "content":
-                   f"Summarize the conversation so far in at most {SUMMARY_WORDS} words for your own later use: "
-                   "facts learned, decisions made, files touched, and open questions. Plain text only."}]
-            saved_msgs = self.session.messages
-            self.session.messages = req
-            try:
-                summary = (self.send(max_tokens=SUMMARY_WORDS * 3, tools=False).get("content") or "").strip()
-            finally:
-                self.session.messages = saved_msgs
+        limit = self.limit()
+        if after >= WARN_FRACTION * limit:
+            more = prune_bulk(msgs, len(msgs))
+            if more:
+                pruned += more
                 self.session.usage = None
-            if edit_summary:
-                summary = edit_summary(summary)
-            if summary:
-                first = dict(tail[0])
-                first["content"] = f"[Summary of the earlier conversation]\n{summary}\n\n[Next message]\n{first['content']}"
-                self.session.messages = [first] + tail[1:]
-                self.session.usage = None
-                report["summary"] = summary
-                report["after"] = self.used()
-        self.audit.log("compact", **{k: v for k, v in report.items() if k != "summary"},
+                after = self.used()
+        report = {"pruned": pruned, "before": before, "after": after, "summary": None, "note": None}
+        need_summary = (after >= WARN_FRACTION * limit) or (pruned == 0)
+        if need_summary:
+            cut = keep_from or (user_idx[-1] if len(user_idx) >= 2 else 0)
+            whole_turn = (cut == 0 and len(user_idx) == 1
+                          and (len(msgs) > 2 or after >= WARN_FRACTION * limit)
+                          and msgs[-1].get("role") == "assistant")
+            older = msgs[:cut] if cut > 0 else (msgs if whole_turn else None)
+            if older:
+                req = wire(older) + [{"role": "user", "content":
+                       f"Summarize the conversation so far in at most {SUMMARY_WORDS} words for your own later use: "
+                       "facts learned, decisions made, files touched, and open questions. Plain text only."}]
+                saved_msgs, saved_usage = self.session.messages, self.session.usage
+                self.session.messages = req
+                try:
+                    summary = (self.send(max_tokens=SUMMARY_WORDS * 3, tools=False).get("content") or "").strip()
+                finally:
+                    self.session.messages = saved_msgs
+                    self.session.usage = saved_usage
+                if edit_summary:
+                    summary = edit_summary(summary)
+                if summary:
+                    if cut > 0:
+                        tail = msgs[cut:]
+                        first = dict(tail[0])
+                        first["content"] = (f"[Summary of the earlier conversation]\n{summary}\n\n"
+                                            f"[Next message]\n{first['content']}")
+                        self.session.messages = [first] + tail[1:]
+                    else:
+                        self.session.messages = [
+                            {"role": "user", "content": f"[Summary of the earlier conversation]\n{summary}"},
+                            {"role": "assistant", "content": "Understood — I have the summary and am ready to continue."},
+                        ]
+                    self.session.usage = None
+                    report["summary"] = summary
+                    report["after"] = self.used()
+                elif pruned == 0:
+                    report["note"] = "summary was empty; conversation unchanged"
+            elif pruned == 0:
+                report["note"] = ("nothing to compact yet (conversation is empty)" if not msgs else
+                                  "nothing to compact yet (only 1 short turn and no bulky outputs; use /clear to start over)")
+        if pruned or report["summary"]:
+            self.warned = report["after"] >= WARN_FRACTION * limit
+        self.audit.log("compact", **{k: v for k, v in report.items() if k not in ("summary", "note")},
                        summarized=bool(report["summary"]))
         self.session.save()
         return report
