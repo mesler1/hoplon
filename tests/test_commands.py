@@ -931,9 +931,33 @@ class TestRunning(CommandSetBase):
         started = time.monotonic()
         r = self.eng.run_user("fake", "slow", {})
         self.assertLess(time.monotonic() - started, 10)
-        self.assertEqual((r["exit"], r["note"]), (None, "killed after 1 s"))
+        self.assertEqual((r["exit"], r["note"]), (None, "timed out after 1 s"))
         p, told = self.model("fake__slow")
-        self.assertTrue(told.startswith("killed after 1 s"), told)
+        self.assertTrue(told.startswith("timed out after 1 s"), told)
+        self.assertEqual([(a["source"], a["exit"], a["note"]) for a in self.audit()],
+                         [("user", None, "timed out after 1 s"), ("model", None, "timed out after 1 s")])
+
+    def test_a_command_ignoring_term_is_killed(self):
+        program(os.path.join(self.bin, "slowq"), "trap '' TERM\n/bin/sleep 30\n")
+        self.eng = G.Engine(self.cfg, self.eng.endpoint, G.Session(self.cfg), self.ui, client=object(),
+                            command_sets=["fake"])                   # it reads the changed program
+        started = time.monotonic()
+        self.assertEqual(self.eng.run_user("fake", "slow", {})["note"], "timed out after 1 s")
+        self.assertLess(time.monotonic() - started, 1 + G.LIVE_GRACE + 3)
+
+    def test_the_models_run_stops_on_stop_and_a_per_command_limit_holds(self):
+        self.manifest["commands"]["slow"]["timeout"] = 20             # its own limit, not live_timeout
+        write_json(os.path.join(self.home, "commands", "fake", "commands.json"), self.manifest)
+        bless_set(self.home, os.path.join(self.home, "commands", "fake"))
+        self.eng = G.Engine(self.cfg, self.eng.endpoint, G.Session(self.cfg), self.ui, client=object(),
+                            command_sets=["fake"])
+        timer = G.threading.Timer(0.5, G.Sandbox.stop.set)
+        self.addCleanup(G.Sandbox.stop.clear)
+        timer.start()
+        started = time.monotonic()
+        p, told = self.model("fake__slow")
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertTrue(told.startswith("stopped before it finished"), told)
 
     def test_output_cap_stops_the_program(self):
         r = self.eng.run_user("fake", "big", {})

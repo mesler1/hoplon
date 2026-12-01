@@ -65,6 +65,12 @@ __hoplon_mark() {
 }
 # A command starts: bash prints PS0 after you press Enter and before the command runs.
 [ -n "$__hoplon_nonce" ] && PS0='$(__hoplon_mark)'"${PS0:-}"$'\e]6973;'"$__hoplon_nonce"$';S\a'
+# A step of a plan hoplon-tui runs on its own: nobody answers a pager or a prompt, so it gets no input and PAGER=cat,
+# for this command only. It runs in this shell, so a cd or a variable it sets still holds after it.
+__hoplon_batch() {
+  local -x PAGER=cat GIT_PAGER=cat
+  eval "$1"
+} </dev/null
 # Continuation prompts accept bracketed input too, but must not receive a proposed command.
 [ -n "$__hoplon_nonce" ] && PS2='\['$'\e]6973;'"$__hoplon_nonce"$';P\a''\]'"${PS2:-}"
 # The next prompt: the exit code, whether a new history entry was made, the command line (base64),

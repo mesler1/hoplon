@@ -78,8 +78,8 @@ and a hoplon-ssh session on another host gets none.
 
 A container started any other way, by a command you typed or a script such as `make test`, shows in tmux's status
 line instead: while `podman`, `docker`, `nerdctl`, `apptainer` or `singularity` is among the shell pane's foreground
-processes, it says `⏵ podman in your shell · Ctrl-C there`. Ctrl-C in the shell pane stops it; `/stop` stops only
-the model's own sandboxed runs. This too is only for a shell pane on this host. `/work` goes one step further: a work session changes a copy on its own branch, and you
+processes, it says `⏵ podman in your shell · Ctrl-C there`. Ctrl-C in the shell pane stops it; `/stop` stops
+the model's own sandboxed runs and a command run from a card, not one you typed. This too is only for a shell pane on this host. `/work` goes one step further: a work session changes a copy on its own branch, and you
 review one diff at the end.
 
 
@@ -209,6 +209,28 @@ what you save goes with your next message, and nothing does if you save an empty
 **Viewing.** A file, a whole proposal (`v`) and the raw view open in hoplon-tui's own pager, in a popup: Esc or `q`
 closes it, the arrows, PgUp/PgDn and the wheel scroll, `/` searches and `n`/`N` move between matches. To use
 another, set `HOPLON_TUI_PAGER` (for example `HOPLON_TUI_PAGER=less`).
+
+## Time limit
+
+A command run from a card in the shell pane has a time limit: `live_timeout`, in config.json or the profile
+(default 300 seconds, `0` for none; [Configuration](configuration.md)). While it runs, its card shows the clock
+and the limit: `running 12s · stopped at 300s (/limit off lifts it) · /stop stops it`. `/limit off` lifts the
+limit for that command, and `/limit 900` moves it (seconds from its start).
+
+At the limit, or on `/stop` (or Ctrl-C on an empty input), hoplon-tui stops it in steps, 3 seconds apart: Ctrl-C to
+the shell pane, then TERM, then KILL to the job your shell is waiting on. Never to the shell itself, and only
+while that command is still the one running. A full-screen program you ran by hand (an editor, `less`, `top`) is left
+running at the limit, with a note saying so; `/stop` still stops it. When it ends, the card says
+`exit 130 · stopped at its time limit`, and the output it got so far goes to the model (a plan step's on its own,
+otherwise when you share it) with a line saying it was stopped at its time limit.
+
+A step of a plan you let run on its own is typed as `__hoplon_batch 'COMMAND'`: it runs in your shell as usual (a
+`cd` still holds) but with no input and `PAGER=cat` and `GIT_PAGER=cat`, so a pager or a prompt ends it instead
+of waiting for someone who isn't there. A command you run by hand is typed as it is.
+
+On another host (`hoplon-ssh`, or remote mode's shell pane), hoplon-tui can only send Ctrl-C: its processes
+aren't here. If the command goes on, a note says so and you stop it in the shell pane yourself. Commands you type
+in the shell pane yourself have no time limit.
 
 ## Sending output from the shell pane
 

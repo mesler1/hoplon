@@ -208,21 +208,18 @@ class TestRunColours(unittest.TestCase):
     def test_colour_codes_are_removed_from_run_output(self):
         tmp = tempfile.mkdtemp(prefix="hoplon-test-")
         self.addCleanup(shutil.rmtree, tmp, True)
-        p = G.Proposal("c1", "command", "tc1", command="ls", reason="r")
+        p = G.Proposal("c1", "command", "tc1", command=r"printf '\033[31mred\033[0m plain\r\nbell\007\n'", reason="r")
         bufs = []
         eng = types.SimpleNamespace(commands=[p], sandbox=None, audit=G.Audit(os.path.join(tmp, "audit.log")),
                                     secrets=lambda: [], share=lambda *a: None, user_turn=lambda *a: None,
-                                    ui=G.PlainUI())
+                                    ui=G.PlainUI(), live_limit=lambda: 10)
         eng.run_shell = lambda *a: G.Engine.run_shell(eng, *a)
 
         def edit(text, title, what, cancel):
             bufs.append(text)
             return text
 
-        proc = mock.Mock()
-        proc.stdout.read1.side_effect = [b"\x1b[31mred\x1b[0m plain\r\nbell\x07\n", b""]
-        proc.wait.return_value = 0
-        with mock.patch.object(G, "edit_text", edit), mock.patch.object(G.subprocess, "Popen", return_value=proc), \
+        with mock.patch.object(G, "edit_text", edit), mock.patch.dict(os.environ, {"SHELL": "/bin/sh"}), \
                 mock.patch.object(G, "ask_yes", return_value=True), \
                 mock.patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO())):
             G.Repl(eng).do_run("")

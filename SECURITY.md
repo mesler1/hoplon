@@ -750,7 +750,12 @@ Sessions are plain text on disk.
 
 *LLM10, ASI08.* The step limit, the size caps, a per-request timeout and a context check before
 every send (at the limit, nothing is sent) bound what a looping model can cost. A sandboxed run
-has a time limit, and memory and process limits where the host allows them. A reply from the
+has a time limit, and memory and process limits where the host allows them. A command run live, outside
+the sandbox, has one too (`live_timeout`, 300 seconds by default, `0` for none): `:run` gets TERM and then KILL to
+its own process group, with no input and no terminal, and a command-set command has its own `timeout`. A process
+that leaves the group with the output open can't hold either up. hoplon-tui stops a card's command in its
+shell pane with Ctrl-C, then TERM and KILL to the job the shell waits on, never the shell; on another host it can
+only send Ctrl-C, and says so when that is not enough. A reply from the
 endpoint is capped at 8 MB, as is a single streamed line; past that the request fails and
 nothing is performed. The masking patterns run in linear time, so crafted command output cannot
 stall hoplon.

@@ -16,6 +16,7 @@ NETWORK_MAX = 16             # destinations one command may declare
 DESTINATION_MAX = 100        # characters of one
 USAGE_MAX = 1200            # characters of a scoped command's usage section, all lines together
 USAGE_LINES = 20
+LIVE_GRACE = 2              # seconds from TERM to KILL, and that output is still read after a program ends
 GUIDE_MAX = 6000            # characters of a command set's GUIDE.md, sent to the model while the set is on
 PARAM_KEYS = {"pattern", "enum", "int", "path", "host", "describe"}
 PATH_RULE_KEYS = {"under", "files", "new"}
@@ -702,45 +703,58 @@ def panel_rows(cfg):
     return rows
 
 
-def run_program(argv, env, cwd, timeout, cap):
-    """Run argv with no shell, no stdin and its own process group. Returns (exit code, stdout, stderr, note); the
-    exit code is None when the program was killed. Output past cap bytes (both streams together) is dropped and
-    ends the run."""
-    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd,
-                            env=env, start_new_session=True)
-    bufs, size, over = [bytearray(), bytearray()], [0], threading.Event()
+def run_program(argv, env, cwd, timeout, cap, stop=None, show=None):
+    """Run argv with no stdin, in a session and process group of its own. Returns (exit code, stdout, stderr, note);
+    the exit code is None when it was stopped (the group gets TERM, then KILL): at timeout seconds (None: no limit),
+    when stop (an Event) is set, or at cap bytes of output (both streams; the rest is dropped). With show, stderr is in
+    stdout, each chunk goes to show, the cap only limits what is kept, and Ctrl-C stops it. Output is read for at most
+    LIVE_GRACE s after it ends, so a process that left the group with the output open can't hold the run up."""
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, cwd=cwd, env=env,
+                            stderr=subprocess.STDOUT if show else subprocess.PIPE, start_new_session=True)
+    fds = [p.fileno() for p in (proc.stdout, proc.stderr) if p]
+    bufs = {fd: bytearray() for fd in fds}
+    live, size, why, sent, ended = set(fds), 0, "", None, None
+    deadline = None if timeout is None else time.monotonic() + timeout
 
-    def drain(stream, buf):
-        for chunk in iter(lambda: stream.read1(65536), b""):
-            room = max(cap - size[0], 0)
-            buf.extend(chunk[:room])
-            size[0] += min(len(chunk), room)
-            if len(chunk) > room:
-                over.set()
-                return
-
-    readers = [threading.Thread(target=drain, args=(s, b), daemon=True)
-               for s, b in zip((proc.stdout, proc.stderr), bufs)]
-    for r in readers:
-        r.start()
-    deadline, killed = time.monotonic() + timeout, False
-    try:
-        while proc.poll() is None:
-            if over.is_set() or time.monotonic() > deadline:
-                killed = True
-                break
-            over.wait(0.02)
-    finally:
+    def group(sig):
         try:
-            os.killpg(proc.pid, signal.SIGKILL)       # the program, and anything it left running
+            os.killpg(proc.pid, sig)
         except OSError:
             pass
+    try:
+        while ended is None or (live and time.monotonic() - ended < LIVE_GRACE):
+            try:
+                now_ = time.monotonic()
+                if ended is None and proc.poll() is not None:
+                    ended = now_
+                    group(signal.SIGKILL)               # anything it left running in its group
+                if ended is None and not why:
+                    why = ("timeout" if deadline is not None and now_ > deadline else
+                           "stopped" if stop is not None and stop.is_set() else "")
+                if why and ended is None and (sent is None or now_ - sent > LIVE_GRACE):
+                    group(signal.SIGTERM if sent is None else signal.SIGKILL)
+                    sent = sent or now_
+                for fd in select.select(list(live), [], [], 0.05)[0]:
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        live.discard(fd)
+                        continue
+                    room = max(cap - size, 0)
+                    bufs[fd] += chunk[:room]
+                    size += min(len(chunk), room)
+                    if show:
+                        show(chunk)
+                    elif len(chunk) > room:
+                        why = why or "over"
+            except KeyboardInterrupt:
+                if not show:
+                    raise
+                why = why or "stopped"
+    finally:
+        group(signal.SIGKILL)
         proc.wait()
-        for r in readers:
-            r.join(5)
-        proc.stdout.close()
-        proc.stderr.close()
-    note = f"output cut at {cap} bytes" if over.is_set() else ""
-    if killed and not over.is_set():
-        note = f"killed after {timeout} s"
-    return (None if killed else proc.returncode), bytes(bufs[0]), bytes(bufs[1]), note
+        for p in filter(None, (proc.stdout, proc.stderr)):
+            p.close()
+    note = {"over": f"output cut at {cap} bytes", "timeout": f"timed out after {timeout} s",
+            "stopped": "stopped before it finished"}.get(why, "")
+    return (None if why else proc.returncode), bytes(bufs[fds[0]]), bytes(bufs[fds[1]]) if len(fds) > 1 else b"", note
