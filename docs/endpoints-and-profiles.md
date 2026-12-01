@@ -107,7 +107,8 @@ limit comes from, first match:
    part of what you bless.
 3. 64000 tokens, a guess that sits under the 128k most current models take.
 
-hoplon-tui's info panel and `:context` say which of the three it was; for the guess they say so and how to set it.
+`hoplon --new-endpoint` leaves `context_limit` out unless you type a number (Enter leaves it unset, and says which figure
+that means), so a new endpoint follows the server's list. hoplon-tui's info panel and `:context` say which of the three it was; for the guess they say so and how to set it.
 Set `context_limit` when the guess is too small for your model, or too large for your server.
 
 ## Model aliases

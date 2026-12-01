@@ -51,7 +51,7 @@ Unknown fields are an error, so don't invent any.
 
 The quickest way is often not you: `hoplon --new-endpoint`, run by the user in a terminal, asks the same questions, lists the server's models (after asking, as that sends the key to the address typed) and writes the file. Suggest it first; help by hand when they'd rather, or when it can't reach the server.
 
-1. Ask for what you don't know, one question at a time: the base URL, the model id, how the user keeps their key (an environment variable or a file), and the context window if they know it.
+1. Ask for what you don't know, one question at a time: the base URL, the model id, how the user keeps their key (an environment variable or a file), and the context window only if the server accepts less than its model can (otherwise leave `context_limit` out).
 2. If they don't know the model id, propose a command that lists models, with the key referenced by variable, never typed out:
    `curl -sS -H "Authorization: Bearer $HPC_LLM_KEY" "$BASE_URL/models"`, with `BASE_URL` set to the address they gave you
 3. Write the endpoint with `write_file` to `NAME.json` in the working directory. Your file tools can't reach `~/.config/hoplon/`, and that is by design.

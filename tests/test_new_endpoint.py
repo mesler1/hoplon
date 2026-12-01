@@ -37,7 +37,7 @@ class TestNewEndpoint(Tmp):
         self.assertEqual(path, os.path.join(self.home, "endpoints", "work.json"))
         data = json.load(open(path))
         self.assertEqual(data, {"name": "work", "base_url": api.url, "key_env": "TEST_KEY_VAR", "model": "big",
-                                "context_limit": 128000, "aliases": {"low": "small", "high": "big"}})
+                                "aliases": {"low": "small", "high": "big"}})
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         self.assertIn(" 2. big  (128000 tokens)", out)
         self.assertIn("That sends a request with your key ($TEST_KEY_VAR) there now, before you bless", out)
@@ -45,6 +45,20 @@ class TestNewEndpoint(Tmp):
         self.assertNotIn("sk-not-real", out + open(path).read())
         self.assertNotIn(os.path.abspath(path), self.cfg.blessed())           # never blessed for you
         G.Endpoint.load(path)
+
+    def test_enter_leaves_the_context_limit_unset_and_says_which_figure_that_means(self):
+        with FakeAPI([], models=[{"id": "sized", "max_model_len": 40000}, {"id": "plain"}]) as api:
+            path, out = self.run_with(["a", api.url, "", "y", "1", "", "n"])
+            self.assertNotIn("context_limit", json.load(open(path)))
+            self.assertIn("hoplon uses the server's figure, 40000 tokens", out)
+            path, out = self.run_with(["b", api.url, "", "y", "2", "", "n"])
+            self.assertNotIn("context_limit", json.load(open(path)))
+            self.assertIn(f"hoplon assumes {G.DEFAULT_CONTEXT_LIMIT} tokens, a guess", out)
+            self.assertIn("Context size in tokens", out)
+            path, out = self.run_with(["c", api.url, "", "y", "1", "999", "5000", "n"])    # too small: asked again
+            self.assertIn("a whole number of tokens, or Enter", out)
+            self.assertEqual(json.load(open(path))["context_limit"], 5000)
+        self.assertEqual(G.Endpoint.load(path).limit_source, "setting")
 
     def test_answers_are_checked_and_asked_again(self):
         def client(ep):
@@ -59,7 +73,7 @@ class TestNewEndpoint(Tmp):
         self.assertIn("a model name", out)
         self.assertIn("a whole number of tokens", out)
         self.assertEqual(json.load(open(path)), {"name": "ok", "base_url": "https://llm.example/v1",
-                                                 "model": "my-model", "context_limit": 64000})
+                                                 "model": "my-model", "context_limit": 64000})   # a number sets it
 
     def test_an_existing_name_is_refused_and_plain_http_asks(self):
         os.makedirs(os.path.join(self.home, "endpoints"), exist_ok=True)
