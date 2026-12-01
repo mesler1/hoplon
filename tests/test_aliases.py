@@ -81,11 +81,11 @@ class TestAliasesInUse(Tmp):
             g.send({"type": "model", "model": "huge"})
             err = g.until("error")
             g.send({"type": "model", "model": "flash-model"})        # listed with its size
-            limits = [g.until("model")["context"]["limit"]]   # a setting wins over the listed size
-            g.send({"type": "model", "model": "medium"})             # back by alias: still the setting
+            limits = [g.until("model")["context"]["limit"]]   # its listed size is under the setting, so it holds
+            g.send({"type": "model", "model": "medium"})             # back by alias: the setting again
             limits.append(g.until("model")["context"]["limit"])
             g.close()
-        self.assertEqual(limits, [100000, 100000])
+        self.assertEqual(limits, [8000, 100000])
         self.assertEqual(err["code"], "unknown_model")
         self.assertIn('add "aliases": {"huge": "MODEL"}', err["message"])
         self.assertIn("it has: high, low, medium", err["message"])

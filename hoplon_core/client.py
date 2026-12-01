@@ -50,7 +50,7 @@ class Endpoint:
         if self.key_env is not None and not (isinstance(self.key_env, str) and ENV_NAME_RE.fullmatch(self.key_env)):
             raise HoplonError(f"{path}: 'key_env' must be a plain variable name (letters, digits, underscore)",
                              EXIT_PROFILE)
-        self.limit_set = "context_limit" in data       # an explicit setting always wins over the server's list
+        self.limit_set = "context_limit" in data       # a setting is a ceiling: a model's smaller listed size wins
         self.context_limit = data.get("context_limit", DEFAULT_CONTEXT_LIMIT)
         if type(self.context_limit) is not int or not 1 <= self.context_limit <= CONTEXT_LIMIT_MAX:
             raise HoplonError(f"{path}: 'context_limit' must be a whole number of tokens from 1 to "
@@ -204,16 +204,17 @@ class Endpoint:
 
     def use_model(self, model, size, listed=True):
         """Switch to model, whose size the server's list gave as `size` (None: it didn't say; listed False: nobody
-        asked, as for an alias, so Engine.limit may). A setting wins; never the last model's size."""
+        asked, as for an alias, so Engine.limit may). A setting is a ceiling: the smaller of it and the model's size
+        holds, so a setting made for a large model can't overrun a small one. Never the last model's size."""
         self.model = model
-        self.limit_pending = False
-        if self.limit_set:
-            self.context_limit, self.limit_source = self.blessed_limit, "setting"
-        elif size:
+        self.context_limit, self.limit_source = self.blessed_limit, "setting" if self.limit_set else "default"
+        self.limit_pending = not size and not listed
+        self.listed_size(size)
+
+    def listed_size(self, size):
+        """The server's list gives the model this size (None: it didn't say): used unless a setting is smaller."""
+        if size and (not self.limit_set or size < self.blessed_limit):
             self.context_limit, self.limit_source = size, "model list"
-        else:
-            self.context_limit, self.limit_source = self.blessed_limit, "default"
-            self.limit_pending = not listed
 
     def info(self):
         return {"name": self.name, "base_url": self.base_url, "model": self.model, "alias": self.alias_of(),

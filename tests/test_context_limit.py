@@ -1,5 +1,5 @@
-"""The context limit: an endpoint's context_limit wins; else the model's size from the server's model list; else a
-guess. Where it came from is shown by :context, in the JSON, and on hoplon-tui's info panel."""
+"""The context limit: an endpoint's context_limit (a ceiling once you switch models); else the model's size from the
+server's model list; else a guess. Where it came from is shown by :context, in the JSON, and on hoplon-tui's info panel."""
 
 import io
 import json
@@ -145,14 +145,16 @@ class TestSwitchingModels(Base):
         self.assertEqual([(c["limit"], c["source"]) for c in got],
                          [(8000, "model list"), (G.DEFAULT_CONTEXT_LIMIT, "default"), (40000, "model list")])
 
-    def test_a_setting_still_wins_after_a_switch(self):
+    def test_after_a_switch_a_setting_is_a_ceiling_and_a_smaller_listed_size_holds(self):
         with FakeAPI([], models=MODELS) as api:
-            home, _ = self.home(api, explicit=100000)
+            home, _ = self.home(api, explicit=30000, aliases={"low": "small-model", "big": "fake-model"})
             g = Proc(home, self.tmp, ["-e", "test"])
-            g.until("hello")
-            got = [self.switch(g, "small-model"), self.switch(g, "silent-model")]
+            self.assertEqual(g.until("hello")["context"]["limit"], 30000)      # at start the setting, unasked
+            got = [self.switch(g, n) for n in ("small-model", "silent-model", "fake-model", "low", "big")]
             g.close()
-        self.assertEqual([(c["limit"], c["source"]) for c in got], [(100000, "setting")] * 2)
+        self.assertEqual([(c["limit"], c["source"]) for c in got],
+                         [(8000, "model list"), (30000, "setting"), (30000, "setting"), (8000, "model list"),
+                          (30000, "setting")])
 
     def test_an_alias_without_a_setting_gets_the_aliased_models_listed_size(self):
         with FakeAPI([reply("ok")], models=MODELS) as api:
