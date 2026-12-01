@@ -63,7 +63,7 @@ COMMANDS = {
     "/plan": "[clear]: show the approved plan, or drop it so everything asks again",
     "/stop": "stop the sandboxed run going on now, the command a card started in the shell pane, or hoplon's turn "
              "(Ctrl-C on an empty input does the same)",
-    "/limit": "[off|SECONDS]: the time limit of the command a card started in the shell pane (live_timeout sets it)",
+    "/limit": "[off|SECONDS]: the time limit of the card's command in the shell pane (a plan step's is live_timeout)",
     "/compact": "shrink the conversation when the context is getting full",
     "/context": "show how full the context is",
     "/clear": "start over: the model forgets this conversation, and the screen clears (the saved session keeps it)",
@@ -1369,8 +1369,8 @@ class Model:
         elif cmd == "/limit":
             arg = arg.strip()
             if not self.shell_run:
-                self.note("no command from a card is running in the shell pane. Its time limit is live_timeout, in "
-                          "config.json or the profile (0: none).")
+                self.note("no command from a card is running in the shell pane. A plan step's time limit is "
+                          "live_timeout, in config.json or the profile (0: none); one you run has none.")
             elif arg == "off" or (arg.isdigit() and 0 < int(arg) <= 86400):
                 self.actions.append(("limit", None if arg == "off" else int(arg)))
             elif arg:
@@ -2911,7 +2911,9 @@ class App:
         self.shell.show()                                # so the command can be watched as it runs
         self.m.run_started(card)
         card.state, card.detail = "running", "typed into the shell pane"
-        limit = (self.m.hello or {}).get("live_timeout", LIVE_TIMEOUT)
+        # The time limit is for a plan step nobody is watching. One you ran is yours to stop (/stop, Ctrl-C), or to
+        # give a limit with /limit SECONDS.
+        limit = (self.m.hello or {}).get("live_timeout", LIVE_TIMEOUT) if plan else None
         card.started, card.limit = time.monotonic(), limit if type(limit) is int and limit > 0 else None
         self.m.shell_run = card
         self.m.number_commands()

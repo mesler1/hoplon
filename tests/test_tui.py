@@ -3056,6 +3056,18 @@ class TestLiveLimit(unittest.TestCase):
         card.limit = None
         self.assertIn("no time limit · /stop stops it", "\n".join(t for t, _ in card.body()))
 
+    def test_a_plan_step_gets_live_timeout_and_a_card_you_run_has_no_limit(self):
+        for plan, hello, want in (("p0", {}, C.LIVE_TIMEOUT), ("p0", {"live_timeout": 60}, 60),
+                                  ("p0", {"live_timeout": None}, None), (None, {"live_timeout": 60}, None)):
+            typed, card = [], C.Card({"type": "proposal", "id": "p1", "kind": "command", "command": "make test"})
+            m = types.SimpleNamespace(hello=hello, shell_where="here", run_started=lambda c: None,
+                                      number_commands=lambda: None, note=lambda *a: None)
+            shell = types.SimpleNamespace(remote_prompt=None, show=lambda: None, mark=lambda t: None,
+                                          type=lambda t, expected=None: typed.append(t))
+            app = types.SimpleNamespace(rec=types.SimpleNamespace(done=3, serial=5), shell=shell, m=m)
+            C.App.start_run(app, card, "make test", ("123", "/w"), plan=plan)
+            self.assertEqual((card.limit, typed[0].startswith("__hoplon_batch")), (want, bool(plan)), (plan, hello))
+
     def test_stop_limit_and_ctrl_c_reach_the_shell_run(self):
         m = C.Model()
         m.hello = {"type": "hello"}

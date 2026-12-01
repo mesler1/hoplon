@@ -212,15 +212,16 @@ another, set `HOPLON_TUI_PAGER` (for example `HOPLON_TUI_PAGER=less`).
 
 ## Time limit
 
-A command run from a card in the shell pane has a time limit: `live_timeout`, in config.json or the profile
-(default 300 seconds, `0` for none; [Configuration](configuration.md)). While it runs, its card shows the clock
-and the limit: `running 12s · stopped at 300s (/limit off lifts it) · /stop stops it`. `/limit off` lifts the
-limit for that command, and `/limit 900` moves it (seconds from its start).
+A step of a plan you let run on its own has a time limit in the shell pane: `live_timeout`, in config.json or
+the profile (default 300 seconds, `0` for none; [Configuration](configuration.md)). A command you run from a card
+yourself has none: you are watching it, and `/stop` or Ctrl-C stops it. While a card's command runs, its card shows
+the clock and the limit: `running 12s · stopped at 300s (/limit off lifts it) · /stop stops it`, or `no time
+limit`. `/limit off` lifts the limit for that command, and `/limit 900` sets or moves it (seconds from its start).
 
 At the limit, or on `/stop` (or Ctrl-C on an empty input), hoplon-tui stops it in steps, 3 seconds apart: Ctrl-C to
 the shell pane, then TERM, then KILL to the job your shell is waiting on. Never to the shell itself, and only
-while that command is still the one running. A full-screen program you ran by hand (an editor, `less`, `top`) is left
-running at the limit, with a note saying so; `/stop` still stops it. When it ends, the card says
+while that command is still the one running. A full-screen program you ran from a card and gave a `/limit` (an editor,
+`less`, `top`) is left running at the limit, with a note saying so; `/stop` still stops it. When it ends, the card says
 `exit 130 · stopped at its time limit`, and the output it got so far goes to the model (a plan step's on its own,
 otherwise when you share it) with a line saying it was stopped at its time limit.
 
