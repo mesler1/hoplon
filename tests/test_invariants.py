@@ -20,7 +20,8 @@ def proposal(kind, n=1):
     return G.Proposal(f"p{n}", kind, f"c{n}", command="true", path="a.txt", steps=[], tool="t", goal="g",
                       items=["i"], summary="s", reason="r",
                       what="w", files=["f.log"], suggest="", folder="/f", names=["s"], about=[""],
-                      exists=False, lines=1, content="x\n", diff="", size=1, set="s", argv="true", access="read")
+                      exists=False, lines=1, content="x\n", diff="", size=1, set="s", argv="true", access="read",
+                      source="~/.config/hoplon/tools/s")
 
 
 def source(*parts):
@@ -39,6 +40,19 @@ class TestTable(unittest.TestCase):
                                                     G.SAMPLES_TOOL, G.SKILLS_TOOL]]
         self.assertEqual(sorted(set(offered)), sorted(G.INTRINSICS))
         self.assertEqual(sorted(G.BY_TOOL), sorted(G.INTRINSICS))
+
+    def test_every_kind_says_where_its_tool_comes_from(self):
+        for k in G.PROPOSAL_KINDS.values():
+            with self.subTest(kind=k.name):
+                if k.name == "external":                # its registration says: a panel's or another wrapper's
+                    self.assertIsNone(k.origin)
+                    continue
+                self.assertIn(k.origin, G.ORIGINS)
+                ev = proposal(k.name).event()
+                self.assertEqual(ev["origin"], k.origin)
+                if k.origin == "builtin":               # hoplon's own tool, named on its card
+                    self.assertIn(k.tool, G.INTRINSICS)
+                    self.assertEqual(G.Proposal("p1", k.name, "c1").event()["tool"], k.tool)
 
     def test_every_kind_names_methods_that_exist(self):
         for k in G.PROPOSAL_KINDS.values():
@@ -80,7 +94,7 @@ class TestTable(unittest.TestCase):
         grant = re.search(r"\n    def grant\(self, p, rule\):\n(?:        .*\n|\n)+", src).group(0)
         rest = src.replace(grant, "")
         hits = [m.group(0) for m in re.finditer(r"\b(\w+)\.auto\s*(?:,[^=\n]*)?=(?!=)[^\n]*", rest)
-                if m.group(1) not in ("c", "self")]   # TrustedCommand.auto (c, self) is what a set allows, not a grant
+                if m.group(1) not in ("c", "self")]   # SetTool.auto (c, self) is what a set allows, not a grant
         self.assertEqual(hits, [])
         self.assertIn("self.auto = False", src)          # a Proposal starts asking
 
@@ -98,7 +112,7 @@ class TestTable(unittest.TestCase):
 
     def test_a_tool_not_in_the_table_is_invalid(self):
         eng = mock.Mock(external={}, counter=0)
-        eng.trusted_tools.return_value = {}
+        eng.offered_set_tools.return_value = {}
         p = G.Engine.make_proposal(eng, {"id": "c1", "function": {"name": "rm_rf", "arguments": "{}"}})
         self.assertEqual((p.kind, p.error), ("invalid", "unknown tool 'rm_rf'"))
 
@@ -232,7 +246,7 @@ class TestFrontCommands(unittest.TestCase):
     # A form of each command as the REPL takes it. Its fields must be ones the JSON check accepts, so the two
     # front ends can't drift into taking different things.
     FORMS = {"coding": "on", "edits": "reset", "network": "", "fixtures": "add a.txt", "leftovers": "",
-             "skills": "", "skill": "x on", "command_sets": "", "command_set": "x off", "models": "",
+             "skills": "", "skill": "x on", "tool_sets": "", "tool_set": "x off", "models": "",
              "model": "m", "clear": "", "compact": "-e", "not_secret": "a.txt", "panels": "", "profile": "save mine", "merge": "diff"}
 
     def test_each_repl_form_is_a_message_json_accepts(self):

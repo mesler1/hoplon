@@ -19,7 +19,7 @@ recognised agent-security concerns to those choices.
   offline container, on a throwaway copy of the project, with secret files hidden (section 5).
 - **The model has no way out of the machine by itself.** There is no fetch tool, no rendered
   links or images, and one network destination: the endpoint you reviewed. That is the baseline, with
-  no command set on. A command set you enable adds what its scoped commands reach (section 4): each
+  no tool set on. A tool set you enable adds what its tools reach (section 4): each
   declares where it connects, the blessing screen shows it, and a command that uses the network asks
   every time unless you let it run without asking.
 - **What you see is what runs.** Model text is escaped before it reaches the terminal, and an
@@ -88,7 +88,7 @@ advice is to remove one of the three, or put a human in front of it.
   `._:/@+=-` is left out rather than cleaned, the list is capped at 1 MB and 200 names, and
   hoplon-tui checks each name again before it shows it in a tmux menu (whose item names tmux
   expands as formats). Each menu item sends back only its position, never the name.
-- Anything else that leaves the machine goes through a command you chose to run, or a scoped command
+- Anything else that leaves the machine goes through a command you chose to run, or a tool
   of a set you enabled, whose network you saw when you blessed it (section 4).
 - A sandboxed run (section 5) has no network unless you switch it on for the session, and then
   each run asks first. Its output goes to the endpoint, like a file the model reads, after the
@@ -116,7 +116,7 @@ much permission and too much autonomy.
 
 - **Functionality.** Six tools: propose a command, read a file, list a directory, write a
   file, edit a file, propose a plan. No delete, no fetch, no execute on your system. A seventh,
-  `run_in_sandbox`, exists only in coding mode with a profile's sandbox (section 5). Command sets you bless and enable add their scoped commands as tools (below).
+  `run_in_sandbox`, exists only in coding mode with a profile's sandbox (section 5). Tool sets you bless and enable add their tools (below).
 - **Permission.** File tools take relative paths only. `..`, absolute paths and `~` are
   rejected, and each path is walked one component at a time with `O_NOFOLLOW`, so a symlink
   anywhere in it is refused. Reads refuse FIFOs, devices and binary files. New files are
@@ -134,10 +134,10 @@ much permission and too much autonomy.
   Reads are capped at 256 KiB, writes at 1 MiB, overwrite snapshots at 8 MiB, and directory scans at 500 entries plus a truncation check. Without a terminal and
   outside JSON mode, nothing is performed at all.
 
-#### Scoped commands (command sets)
+#### Tool sets
 
-A command set is blessed as a directory, like a skill: its hash covers every file, and a changed command set is refused
-until you bless it again. What you bless is a list of commands, each a fixed argument list with named inputs
+A tool set is blessed as a directory, like a skill: its hash covers every file, and a changed tool set is refused
+until you bless it again. What you bless is a list of tools, each a fixed argument list with named inputs
 and the rules for each input (a path inside named directories or among named files, a host from a list, a
 number range, a list of values, or a regular expression matched against the whole value). Together they are the
 whole of what the model and the user's panes can run.
@@ -147,61 +147,69 @@ whole of what the model and the user's panes can run.
   break the rules (or are over 256 characters, or have a NUL or a newline) are refused, never cleaned.
 - **Paths.** A `path` value is resolved (`..` and symlinks) before it is checked, and the program gets the
   resolved path. Hidden and secret-looking names are refused unless the set lists them as exact files. The check
-  and the program's open are two steps, so a symlink swapped in between can get past it: a command set can't
+  and the program's open are two steps, so a symlink swapped in between can get past it: a tool set can't
   close that race, and only the sandbox does. Don't give a `path` under a directory that others can write to.
-- **Fixed programs.** The program is found only in the command set's `search` directories (or by an absolute path),
+- **Fixed programs.** The program is found only in the tool set's `search` directories (or by an absolute path),
   never through your `PATH`. It must be a regular executable file that neither group nor others can write, as
   must its directory and every directory above it (a sticky one like `/tmp` excepted), owned by you or root. hoplon records the file it found and refuses to run it if it was
   replaced afterwards.
 - **Minimal environment.** The program gets `PATH` (the search directories), `LANG`, `HOME`, `USER`, `LOGNAME`
-  and the variables the command set lists; `PATH` and `LD_*` can't be listed. Standard input is empty.
+  and the variables the tool set lists; `PATH` and `LD_*` can't be listed. Standard input is empty.
 - **Limits.** A time limit (at most 120 s), an output cap (at most 1 MiB, then the program is killed), its own
-  process group (killed whole), at least `min_interval` seconds between real runs of one command, a cache so a
-  repeated question is answered from the last result, and 30 real runs a minute across all command sets.
-- **Auto-run versus asking.** Each command must say `"access": "read"` or `"write"`; there is no default. That
+  process group (killed whole), at least `min_interval` seconds between real runs of one tool, a cache so a
+  repeated question is answered from the last result, and 30 real runs a minute across all tool sets.
+- **Auto-run versus asking.** Each tool must say `"access": "read"` or `"write"`; there is no default. That
   is the set author's claim, and hoplon can't check it: it checks which program runs and with what arguments,
-  never what the program does. A `read` command that changes something still runs without asking, live, as
+  never what the program does. A `read` tool that changes something still runs without asking, live, as
   you, whatever mode the session is in. Blessing is where you check the claim. Read
-  commands run without asking, and the blessing screen lists them apart from the write commands. A write command
+  tools run without asking, and the blessing screen lists them apart from the write tools. A write tool
   asks, in the normal approval flow, each time, unless you let it run without asking: blessing asks about each
   one, after you accept the set, and the answer is kept with the blessing, so it lapses when the set changes. The
-  model never sets this: it can write a command set, but not bless one. Commands that run without asking work only
+  model never sets this: it can write a tool set, but not bless one. Tools that run without asking work only
   where someone can see what runs (not in plain, non-interactive mode), like automatic reads. In remote mode the
   answers go with the set from your machine.
-- **Network.** Each command must also say `"network"`: `"none"`, a list of where it connects (hosts, or a
-  short description such as "the Slurm controller"), or `"any"`; there is no default. A command with a `host`
+- **Network.** Each tool must also say `"network"`: `"none"`, a list of where it connects (hosts, or a
+  short description such as "the Slurm controller"), or `"any"`; there is no default. A tool with a `host`
   parameter can't say `"none"`, and a list must include every host the parameter allows. Like `read`, it is
-  the set author's claim: the command runs on this host with your network, and hoplon doesn't confine it.
-  What it sends goes straight from this machine, not through the endpoint. So a command that uses the
+  the set author's claim: the tool runs on this host with your network, and hoplon doesn't confine it.
+  What it sends goes straight from this machine, not through the endpoint. So a tool that uses the
   network asks every time, reads too, unless you let it run without asking when blessing; the blessing
   screen lists it apart, under NETWORK, with its destinations, and every approval says where it connects.
   Enforcing `"none"` (a network namespace, where the host allows one) is a possible later step.
-- **Commands run as root.** A command whose program is `sudo`, `doas` or `run0` runs as root (or the user `-u`
+- **Tools run as root.** A tool whose program is `sudo`, `doas` or `run0` runs as root (or the user `-u`
   names). It asks every time, reads included, unless you let it run without asking when blessing; the blessing
   screen lists it apart, every approval says AS ROOT, and a hoplon-tui pane never runs it. It must say it never asks for a password (`-n`, or `--no-ask-password`); only `-u` and sudo's
   `-H` are accepted besides, so no option can start a shell, edit a file or keep the environment; and the program
   it runs must follow as an absolute path. `pkexec`, `su` and `sudoedit` are refused. hoplon checks the escalating
   program and the program it runs like any other, by its real path; your sudoers (or doas.conf) rule should
   allow exactly those commands. Placeholders still can't start with `-`, so the model can't add options to sudo.
-- **Audit.** Each run (or refusal) is logged as `trusted_run`: command set, command, the validated values, who asked
-  (`model` or `user`), exit code, time, bytes, whether it was cached or rate limited, and the program's path.
+- **Audit.** Each run (or refusal) is logged as `tool_run`: tool set, tool, where the set was found (`source`,
+  as listings show it, and `dir`, its full path), the validated values, who asked (`by`: `model` or `user`), exit
+  code, time, bytes, whether it was cached or rate limited, and the program's path.
+- **Shown with where it comes from.** Every call on screen names the tool and its source: `slurm › queue (tool
+  set)`, `todo › add (panel)`, `read_file (built-in)`, `command (open)`; a tool set's or panel's card also says
+  where it was found (`from ~/.config/hoplon/tools/slurm`). hoplon uses the first set of a name it finds, and when
+  a later directory holds one of the same name, listings say it is hidden, so a copy you didn't mean to use doesn't
+  pass for the one you blessed unnoticed. A panel's function names its panel only if its tool name matches.
+  A proposed command whose program an enabled set has a tool for says so on its card (`the slurm tool set has
+  squeue: slurm › queue`), escaped like the rest; the note only shows, and changes nothing about the command.
   Output is masked for the endpoint key and secret patterns, cut, and escaped wherever it is shown.
 - **No options.** No parameter value may start with `-`, whatever its pattern says, so the model can't pass the program an option
   (another cluster, an output file, a format). A pattern, enum value or number range that would allow one is
-  refused when the command set loads.
+  refused when the tool set loads.
 
-What remains: a read-only command's output goes to the endpoint like any file the model reads, and cluster
-data can be sensitive (other users' names, job names, node names, paths in job details). Read the commands
-before you bless them: a broad pattern still lets the model choose freely within it. Command sets are not available
+What remains: a read-only tool's output goes to the endpoint like any file the model reads, and cluster
+data can be sensitive (other users' names, job names, node names, paths in job details). Read the tools
+before you bless them: a broad pattern still lets the model choose freely within it. Tool sets are not available
 through `--config-stdin` yet.
 
-A command set's pane (hoplon-tui) is third-party code too, blessed with the command set's directory and run as you. It runs
+A tool set's pane (hoplon-tui) is third-party code too, blessed with the tool set's directory and run as you. It runs
 out of process, in a tmux pane of its own: never inside the conversation pane, which holds the answers to hoplon
-(and, in remote mode, the ssh control socket and the key proxy's token). Its socket role, `commands:NAME`, may only
-run its own command set's read-only commands through hoplon (with hoplon's checks, cache and rate limits), put text in
+(and, in remote mode, the ssh control socket and the key proxy's token). Its socket role, `tools:NAME`, may only
+run its own tool set's read-only tools through hoplon (with hoplon's checks, cache and rate limits), put text in
 the input box, where you see it before anything is sent, and offer text that opens in your editor before it can
-go with a message. It can't answer a question or approve anything, and it can't run a write or a command run as another
-user. It can run read-only commands that use the network, which ask when the model calls them: those ask because the
+go with a message. It can't answer a question or approve anything, and it can't run a write or a tool run as another
+user. It can run read-only tools that use the network, which ask when the model calls them: those ask because the
 model would choose the values, and in a pane the pane chooses them, which you blessed. As for every
 pane, the boundary is your user account: another program running as you could connect in that role, as it could
 drive tmux. hoplon-tui starts the pane from the directory hoplon reported; it isn't re-hashed at that moment.
@@ -216,19 +224,19 @@ without reaching the panel. Unlocked (`/panel NAME unlock`), its functions are t
 gate's `external` proposals: one the panel marks read-only is answered without asking, and any other (a panel that
 doesn't say counts as changing) asks you on its card each time. Locking or closing it takes the tools back
 (`unregister_tools`). hoplon masks secrets in each answer and caps it before the model gets it, and logs each one
-(`external_result`); it can't check that a "read-only" function changes nothing: that is the panel's word, which you
+(`external_result`, with the panel, the function and where the panel is); it can't check that a "read-only" function changes nothing: that is the panel's word, which you
 blessed. A panel draws itself, so escaping what it shows is its own job (`tui/panelkit.py` cleans what it draws).
 
 hoplon-tui's `/bless PATH` (and `/panel install DIR`, after copying the panel into place) blesses nothing itself: it
 opens a tmux popup running `hoplon --bless PATH`, a process with its own terminal, so blessing still needs a terminal
-and the same review. For a skill, command set or panel, `--bless` lists every file and its hash, then offers them all
+and the same review. For a skill, tool set or panel, `--bless` lists every file and its hash, then offers them all
 in full in your pager, from the same read it hashes, before it asks; reading them is your call. The model has no tool that blesses, installs or reaches `~/.config/hoplon/`, and no pane's socket
 role can send `/bless`: only what you type in the prompt pane runs it. The model can write a panel in the working
 directory (the `hoplon-panel` skill helps), through the usual proposals; installing and blessing it is your step.
 
 `:profile save` (`/profile save`) blesses the profile it writes without a review screen. It writes only the running
-profile as you blessed it, with its name and the session's skills, command sets, model and coding mode put in:
-choices you made yourself, each skill, command set and endpoint blessed on its own. A changed persona or sandbox is
+profile as you blessed it, with its name and the session's skills, tool sets, model and coding mode put in:
+choices you made yourself, each skill, tool set and endpoint blessed on its own. A changed persona or sandbox is
 never blessed that way: `/profile edit` ends in the `hoplon --bless` popup. Only the prompt pane sends it; the model
 has no tool for it, and no pane's socket role can send a `profile` message.
 
@@ -458,7 +466,7 @@ safe and prompts are rare enough to be read.
 - Every kind of proposal is one row of a table (`PROPOSAL_KINDS`), and `perform` runs a kind's
   handler only after an accept, except for commands (shown, never run) and kinds the wrapper
   answers itself. Each row names the request it makes of the gate (`GATE_REQUESTS`: a sandboxed
-  run, a scoped command, an edit, or what goes to the model), or none, and the only rules that may
+  run, a tool, an edit, or what goes to the model), or none, and the only rules that may
   approve it without asking (`AUTO_RULES`, such as `offline_run` or `approved_file`). One function,
   `Gate.standing`, answers whether a proposal is already approved and by which rule, every
   standing approval included (an approved plan, approved files, a blessing, a work session); it
@@ -607,13 +615,13 @@ The config is trusted because it arrived over the user's own ssh channel: hoplon
 files before sending, and hoplon blesses nothing on the remote host for it. It logs a `remote_config` event with
 the hashes of what it received, never the token.
 
-Skills and command sets follow the same rule. The ones in use go in the config line with every file of their
+Skills and tool sets follow the same rule. The ones in use go in the config line with every file of their
 directories, and only if they are blessed on the user's machine. hoplon on the host hashes those bytes again and
-refuses the whole config if a hash differs from the one blessed there. It builds the skill or command set from those
+refuses the whole config if a hash differs from the one blessed there. It builds the skill or tool set from those
 bytes in memory and never reads or writes this host's copies. Nothing blessed only on the remote host can be
-turned on, so whoever controls that host's `~/.config/hoplon` can't add a skill to the prompt or a scoped command
-to the model's tools. A command set's programs are looked for on the host, with the usual checks (its fixed search
-path, never `PATH`; owned by the user or root, not writable by others), so the Slurm command set's commands run on the
+turned on, so whoever controls that host's `~/.config/hoplon` can't add a skill to the prompt or a tool
+to the model's tools. A tool set's programs are looked for on the host, with the usual checks (its fixed search
+path, never `PATH`; owned by the user or root, not writable by others), so the Slurm tool set's tools run on the
 cluster. The program that runs is whatever is installed there, and a command whose program is missing there is
 left out. Root on the remote host can use the session's token while the
 tunnel is up, and can read that session's prompts, replies and files, which are on that host anyway. It cannot
@@ -625,7 +633,7 @@ runs as. As root, the REPL banner warns that proposed commands would run as root
 
 How hoplon-tui sets it up (`hoplon-tui --remote`), and what each part is for:
 
-- The launcher runs `hoplon --remote-config` here: the endpoint, profile, skills and command sets are checked and blessed on your machine,
+- The launcher runs `hoplon --remote-config` here: the endpoint, profile, skills and tool sets are checked and blessed on your machine,
   and exported without `key_env`, `key_file`, `proxy`, `headers` or `ca_bundle`, so neither the key nor a secret in a
   header goes over the connection. Only the remote half of the config lacks them: `tui/keyproxy.py`, here, uses the
   endpoint's own proxy and headers.
@@ -647,6 +655,8 @@ How hoplon-tui sets it up (`hoplon-tui --remote`), and what each part is for:
   `PYTHONPATH` or your site packages can run first; hoplon there names that sha256 in its `hello` and in its audit log's `start`,
   and hoplon-tui ends it unless the hash is that of exactly what it sent. Every `start` record carries `bundle`, the
   hash of the hoplon that ran, so it can be checked against the source you audited (`hoplon --bundle` prints it).
+  The bootstrap's one other argument is the commit hoplon here runs from, so the version reads the same on both
+  hosts; it is display only, and hoplon keeps it only if it looks like a commit (hex, perhaps `.dirty`).
 - The shell pane is `hoplon-ssh` over the same master, with the same handshake and key as always (see 7); with `--as`,
   `sudo -n -H -u USER` starts its bash, and `--dir` is where it starts. `--as` takes only a user that `sudo -n`
   accepts without a password, which the launcher checks first.
@@ -752,7 +762,7 @@ Sessions are plain text on disk.
 every send (at the limit, nothing is sent) bound what a looping model can cost. A sandboxed run
 has a time limit, and memory and process limits where the host allows them. A command run live, outside
 the sandbox, has one too (`live_timeout`, 300 seconds by default, `0` for none): `:run` gets TERM and then KILL to
-its own process group, with no input and no terminal, and a command-set command has its own `timeout`. A process
+its own process group, with no input and no terminal, and a tool from a tool set has its own `timeout`. A process
 that leaves the group with the output open can't hold either up. hoplon-tui holds a plan step it runs on its own in
 its shell pane to the limit (a card you run yourself has none unless you give it one with `/limit`), and stops it
 with Ctrl-C, then TERM and KILL to the job the shell waits on, never the shell; on another host it can
@@ -820,11 +830,11 @@ the sandbox kept its limits.
 | --- | --- | --- | --- |
 | 1 | Medium | **hoplon-tui accepted a card it had cut short.** A card shows 12 lines, each cut to the screen's width, and `y` accepted the rest unseen: the end of a long diff, or the tail of a sandbox command. | Fixed. While a card is cut short, `y` opens it in full instead, and only the next `y` accepts. |
 | 2 | Medium | **Edits `approved-files` applied in hoplon's own config.** After one approved edit to `config.json`, the model's next edit to it applied without asking. | Fixed. An edit to hoplon's config or state, or where coding mode is refused, always asks. |
-| 3 | Low | hoplon-tui escapes fewer hidden characters than hoplon, and a sandbox command or a scoped command's arguments aren't flagged for them. | Open. |
+| 3 | Low | hoplon-tui escapes fewer hidden characters than hoplon, and a sandbox command or a tool's arguments aren't flagged for them. | Open. |
 | 4 | Low | No token or spend budget; `max_steps` counts steps per decision, and `config.json` isn't blessed. | Open. |
 | 5 | Low | Tools a wrapper registers aren't checked against their schema (hoplon-tui registers none). | Open. |
 | 6 | Low | A stop during a reply waits for the next piece of it, up to the endpoint's timeout. | Open. |
-| 7 | Low | Scoped commands have time and output limits, but no CPU, memory or disk limits. | Open. |
+| 7 | Low | Tools have time and output limits, but no CPU, memory or disk limits. | Open. |
 
 The rest are design choices AISVS asks more of: one model context both reads untrusted text and calls tools,
 there is no per-agent identity, and the audit log isn't tamper-evident (already listed above).

@@ -41,7 +41,7 @@ it.
 
 | Command | What it does |
 |---|---|
-| `/panels` | Every panel hoplon found: whether it is blessed, and closed, locked or unlocked. |
+| `/panels` | Every panel hoplon found: whether it is blessed, and closed, locked or unlocked, and where it is (`from ~/.config/hoplon/panels/todo`). An open one lists its functions, read-only or asking. |
 | `/panel NAME` | Opens the panel as a tab, or goes to it if it is open. |
 | `/panel NAME close` | Ends the panel. |
 | `/panel install DIR` | Copies a panel into place and opens `hoplon --bless` on it in a popup. |
@@ -64,8 +64,14 @@ Unlocked, what the panel offers becomes tools the model can call:
 - `panel_NAME_FUNCTION` calls one of the functions it offered. A read-only one is answered at once. Any other asks you
   on its card each time, as a write does; a panel that doesn't say which kind a function is counts as changing.
 
+The context and the read-only functions cost 0 in what the model is told, and the others 1, so it reads a panel's
+context, then its functions, before proposing a command (see "Which route the model takes" in [tools.md](tools.md)).
+
+Each call's card names the panel and its function, `todo › add (panel)`, with a `from SOURCE` line saying where the
+panel is. The info panel shows the same for each open panel, with its functions (`(asks)` on the ones that ask).
+
 Locking or closing the panel takes the tools back. hoplon fences and masks secrets in each answer and caps it before the model
-gets it, and logs each answer in the audit log (`external_result`). hoplon can't check that a "read-only" function
+gets it, and logs each answer in the audit log (`external_result`, with `origin`, `panel`, `function` and `source`). hoplon can't check that a "read-only" function
 changes nothing: that is the panel's word, and you blessed it.
 
 ## Writing one

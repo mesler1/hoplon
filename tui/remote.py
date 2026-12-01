@@ -36,8 +36,9 @@ PYTHON_RE = re.compile(r"python3(?:\.[0-9]+)?")
 # bytes are hashed as received, and hoplon reports that hash (BUNDLE_SHA256) in its hello and its audit log.
 # Python runs with -I: the directory it starts in (--dir, perhaps a project other users can write) is not on its
 # path, nor are PYTHON* variables or the user's site packages, so no file there can stand in for hashlib or any
-# other module before the hash is taken.
-BOOTSTRAP = ('import sys,hashlib;n=int(sys.argv[1]);del sys.argv[1];s=sys.stdin.buffer.read(n);'
+# other module before the hash is taken. The second argument is the commit hoplon here was run from (BUILD, or ''
+# for a release), so its version reads the same on both hosts; hoplon checks its form and drops anything else.
+BOOTSTRAP = ('import sys,hashlib;n=int(sys.argv[1]);BUILD=sys.argv[2];del sys.argv[1:3];s=sys.stdin.buffer.read(n);'
              'BUNDLE_SHA256="sha256:"+hashlib.sha256(s).hexdigest();exec(compile(s,"hoplon","exec"),globals())')
 
 
@@ -56,11 +57,12 @@ def sudo_prefix(as_user):
     return f"sudo -n -H -u {shlex.quote(as_user)} -- " if as_user else ""
 
 
-def bootstrap_command(info, size, hoplon_args):
+def bootstrap_command(info, size, hoplon_args, build=None):
     """The shell command that runs hoplon on the remote host, as one string for ssh (the remote login shell runs
-    it). info is remote.json; size is the length of hoplon's source, which is sent first on stdin."""
+    it). info is remote.json; size is the length of hoplon's source, which is sent first on stdin; build is the
+    commit hoplon here runs from, if any."""
     cmd = f"{sudo_prefix(info.get('as'))}{shlex.quote(info.get('python') or 'python3')} -I -c {shlex.quote(BOOTSTRAP)} " \
-          f"{int(size)} --json --config-stdin " + " ".join(shlex.quote(a) for a in hoplon_args)
+          f"{int(size)} {shlex.quote(build or '')} --json --config-stdin " + " ".join(shlex.quote(a) for a in hoplon_args)
     if info.get("dir"):
         cmd = f"cd {shlex.quote(info['dir'])} && {cmd}"
     return cmd.rstrip()
@@ -83,7 +85,7 @@ def write(state, dest, as_user, directory, port, python, token, ssh_opts):
     info = {"dest": dest, "as": as_user, "dir": directory, "port": int(port), "python": python,
             "destination_id": export.get("destination_id"),
             "config": {"type": "config", "endpoint": endpoint, "profile": export["profile"], "token": token,
-                       "skills": export.get("skills", []), "command_sets": export.get("command_sets", [])},
+                       "skills": export.get("skills", []), "tool_sets": export.get("tool_sets", [])},
             "ssh": ["ssh", "-S", os.path.join(state, "cm"), *ssh_opts, dest]}
     path = os.path.join(state, "remote.json")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

@@ -16,7 +16,7 @@ from test_hoplon import G  # noqa: E402
 ROOT = os.path.join(os.path.dirname(os.path.abspath(G.__file__)), "hoplon_core")
 
 # The handlers: the parts that carry out the four requests (GATE_REQUESTS). Touching the system is their job.
-HANDLERS = {"files", "images", "client", "commands", "sandbox"}
+HANDLERS = {"files", "images", "client", "tools", "sandbox"}
 
 # Everywhere else that touches the system: the function, exactly what it may call, and why. The gate is not here,
 # and must never be: it decides, and the handlers perform.
@@ -172,7 +172,7 @@ class TestParts(unittest.TestCase):
     def test_each_part_uses_only_earlier_parts_and_its_header_says_which(self):
         owner = {n: p for p in G.PARTS for n in defined(self.trees[p])}
         builtin = set(dir(builtins))
-        launcher = {"__name__", "__file__", "BUNDLE_SHA256", "PARTS", "bundle", "bundle_digest"}
+        launcher = {"__name__", "__file__", "BUNDLE_SHA256", "BUILD", "PARTS", "bundle", "bundle_digest", "build"}
         for i, p in enumerate(G.PARTS):
             with self.subTest(part=p):
                 uses = set()

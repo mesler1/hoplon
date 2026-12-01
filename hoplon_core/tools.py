@@ -1,29 +1,29 @@
-# hoplon_core/commands.py: command sets and their scoped commands (a handler: the scoped request).
+# hoplon_core/tools.py: tool sets and their tools (a handler: the tool request).
 #
-# CommandSet, TrustedCommand and TrustedParam: a blessed manifest of programs and the parameters each accepts,
+# ToolSet, SetTool and ToolParam: a blessed manifest of programs and the parameters each accepts,
 # checked value by value; and run_program, which runs one with the environment it is given, a time limit and an
 # output cap.
 #
 # Uses: base, files
 
 # --------------------------------------------------------------------------
-# Command sets and scoped commands: programs you blessed once, with exactly the inputs they may take
+# Tool sets: programs you blessed once, with exactly the inputs they may take
 
-COMMAND_SET_KEYS = {"name", "description", "search", "env", "pane", "commands"}
-COMMAND_KEYS = {"describe", "usage", "argv", "params", "access", "network", "timeout", "max_output", "min_interval",
-                "cache"}
-NETWORK_MAX = 16             # destinations one command may declare
+TOOL_SET_KEYS = {"name", "description", "search", "env", "pane", "tools"}
+TOOL_KEYS = {"describe", "usage", "argv", "params", "access", "network", "timeout", "max_output", "min_interval",
+             "cache"}
+NETWORK_MAX = 16             # destinations one tool may declare
 DESTINATION_MAX = 100        # characters of one
-USAGE_MAX = 1200            # characters of a scoped command's usage section, all lines together
+USAGE_MAX = 1200            # characters of a tool's usage section, all lines together
 USAGE_LINES = 20
 LIVE_GRACE = 2              # seconds from TERM to KILL, and that output is still read after a program ends
-GUIDE_MAX = 6000            # characters of a command set's GUIDE.md, sent to the model while the set is on
+GUIDE_MAX = 6000            # characters of a tool set's GUIDE.md, sent to the model while the set is on
 PARAM_KEYS = {"pattern", "enum", "int", "path", "host", "describe"}
 PATH_RULE_KEYS = {"under", "files", "new"}
 HOST_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}))*")
 SET_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
-COMMAND_NAME = re.compile(r"[a-z][a-z0-9_]{0,30}")
-# Programs that run a command as another user (root unless -u says otherwise). A scoped command that starts with one
+TOOL_NAME = re.compile(r"[a-z][a-z0-9_]{0,30}")
+# Programs that run a command as another user (root unless -u says otherwise). A tool that starts with one
 # is shown as running as that user, asks every time (reads too) unless you let it run without asking when blessing,
 # and must never ask for a password: it runs with no terminal, so sudoers (or doas.conf, or polkit for run0) has to
 # allow exactly that command without one. Only the options below are accepted, so none can start a shell, edit a
@@ -35,9 +35,9 @@ ESCALATE_NO = ("pkexec", "su", "sudoedit", "runuser")      # can't run without a
 
 
 def escalation(argv, where):
-    """Whom a scoped command's argv runs as, through sudo, doas or run0, and the program it runs: ("root", a user
-    name, or "a user given per call" (a placeholder), the program's absolute path); (None, None) for a plain
-    command. ValueError for what can't run safely here."""
+    """Whom a tool's argv runs as, through sudo, doas or run0, and the program it runs: ("root", a user
+    name, or "a user given per call" (a placeholder), the program's absolute path); (None, None) for one
+    that runs as you. ValueError for what can't run safely here."""
     prog = os.path.basename(argv[0])
     if prog in ESCALATE_NO:
         raise ValueError(f"{where}argv[0]: {prog} can't run here; use sudo -n, with a sudoers rule for exactly this "
@@ -62,10 +62,10 @@ def escalation(argv, where):
             user = "a user given per call" if "{" in val else val
         elif a not in opts["other"]:
             allowed = ", ".join(opts["quiet"] + opts["user"] + opts["other"])
-            raise ValueError(f"{where}argv: {prog} {a} is not allowed in a scoped command (only {allowed}, each "
+            raise ValueError(f"{where}argv: {prog} {a} is not allowed in a tool (only {allowed}, each "
                              "written on its own)")
     if not quiet:
-        raise ValueError(f"{where}argv: {prog} needs {opts['quiet'][0]}: scoped commands run with no terminal, so it "
+        raise ValueError(f"{where}argv: {prog} needs {opts['quiet'][0]}: tools run with no terminal, so it "
                          "must never ask for a password (allow exactly this command without one)")
     if i >= len(argv) or not argv[i].startswith("/") or "{" in argv[i]:
         raise ValueError(f"{where}argv: the program {prog} runs must follow its options as an absolute path, such as "
@@ -74,13 +74,63 @@ def escalation(argv, where):
 TEMPLATE = re.compile(r"\{\{|\}\}|\{([A-Za-z0-9_]+)\}|[{}]")
 DEFAULT_SEARCH = ("/usr/local/bin", "/usr/bin", "/bin")
 PARAM_CAP = 256                # characters of one parameter value
-TRUSTED_PER_MINUTE = 30        # real runs across all command sets; more are refused until the minute is up
-TRUSTED_CACHE = 256            # results kept for repeated calls
+TOOL_RUNS_PER_MINUTE = 30        # real runs across all tool sets; more are refused until the minute is up
+TOOL_RESULTS_KEPT = 256            # results kept for repeated calls
 
 
 def show_argv(argv):
     """An argument list as one readable line, quoted where needed. For people: nothing is run through a shell."""
     return " ".join(a if re.fullmatch(r"[A-Za-z0-9_@%+=:,./{}-]+", a) else shlex.quote(a) for a in argv)
+
+
+# What comes before the program a shell command runs (sudo squeue, watch -n 5 squeue, FOO=1 squeue).
+COMMAND_WRAPPERS = {"sudo", "doas", "run0", "env", "exec", "command", "time", "nohup", "nice", "timeout", "watch",
+                    "xargs"}
+SHELL_BEFORE = {"if", "then", "else", "elif", "while", "until", "do", "!", "{"}    # a command follows these
+SHELL_WORDS = {"for", "case", "select", "done", "fi", "esac", "}"}                # these run nothing themselves
+
+
+def command_programs(command):
+    """The programs a shell command line runs, by name (squeue, not /usr/bin/squeue), in order: the first word of
+    each command in it, after variable settings and wrappers such as sudo or watch. For display only (a card says
+    when a tool set has the same program): a best guess from the text, never a check of what will run."""
+    text = command.replace("\\\n", " ").replace("\n", " ; ")
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError:
+        tokens = text.split()
+    out, first, wrapped, redirect = [], True, False, False
+    for t in tokens:
+        if t and all(c in "<>" for c in t):
+            redirect = True                     # the next word is a file
+        elif t and all(c in ";&|()" for c in t):
+            first, wrapped = True, False
+        elif redirect:
+            redirect = False
+        elif not first or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", t) or (t in SHELL_BEFORE and not wrapped):
+            continue
+        elif t in SHELL_WORDS and not wrapped:
+            first = False
+        elif wrapped and (t.startswith("-") or re.fullmatch(r"[0-9][0-9.]*[smhd]?", t)):
+            continue                            # a wrapper's options: sudo -n, watch -n 5, timeout 10
+        elif os.path.basename(t) in COMMAND_WRAPPERS:
+            wrapped = True
+        else:
+            name = os.path.basename(t)
+            if name and name not in out:
+                out.append(name)
+            first = wrapped = False
+    return out
+
+
+def covered(command, tool_sets):
+    """For each program the command runs that a tool set's tools run too: {"set", "program", "tools"}, the tools by
+    name. What a card says beside a command the model proposed (the slurm tool set has squeue: slurm › queue)."""
+    progs = command_programs(command)
+    return [{"set": ts.name, "program": p, "tools": have[p]}
+            for ts in tool_sets for have in [ts.programs()] for p in progs if p in have]
 
 
 def _text(data, key, where, default=""):
@@ -91,8 +141,8 @@ def _text(data, key, where, default=""):
 
 
 def _usage(v, where):
-    """A command's usage section: a list of lines (or one string) of plain text, short enough to send with the
-    command every time. No control characters: it goes to the model, and to the blessing screen."""
+    """A tool's usage section: a list of lines (or one string) of plain text, short enough to send with the
+    tool every time. No control characters: it goes to the model, and to the blessing screen."""
     lines = [v] if isinstance(v, str) else v
     if not isinstance(lines, list) or not all(isinstance(ln, str) for ln in lines):
         raise ValueError(f"{where} must be a list of lines of text")
@@ -143,7 +193,7 @@ def split_template(text, where):
     return parts
 
 
-class TrustedParam:
+class ToolParam:
     """What one placeholder accepts: a path inside the directories or among the files the set names, a host from
     its list, a whole number in a range, a list of values, or, as the last resort, a regular expression the whole
     value must match. A value that doesn't fit is refused, never cleaned. No value may start with '-': one that
@@ -263,7 +313,7 @@ class TrustedParam:
 
 
 def trusted_binary(argv0, search):
-    """Where a scoped command's program is: argv[0] if it is a path, else the first search directory that has it.
+    """Where a tool's program is: argv[0] if it is a path, else the first search directory that has it.
     The user's PATH is never used. The file and its directory must belong to you or root and not be writable
     by group or others, or whoever can write there could swap the program. So must every directory above it, up
     to /, except that one with the sticky bit (/tmp) may be writable: nobody else can rename what is yours or
@@ -291,13 +341,13 @@ def trusted_binary(argv0, search):
     return real, (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-class TrustedCommand:
-    """One command of a command set: a fixed argument list with named placeholders, and what each accepts."""
+class SetTool:
+    """One tool of a tool set: a fixed argument list with named placeholders, and what each accepts."""
 
-    def __init__(self, cset, name, data, search, env):
-        where = f"commands.{name}"
-        _object(data, COMMAND_KEYS, where)
-        self.set, self.name, self.search, self.env_names = cset, name, search, env
+    def __init__(self, tset, name, data, search, env):
+        where = f"tools.{name}"
+        _object(data, TOOL_KEYS, where)
+        self.set, self.name, self.search, self.env_names = tset, name, search, env
         w = where + "."
         self.describe = _text(data, "describe", w)
         self.usage = _usage(data.get("usage", []), w + "usage")
@@ -307,7 +357,7 @@ class TrustedCommand:
             raise ValueError(f'{w}access must be "read" (it only looks) or "write" (it changes something)')
         self.read_only = self.access == "read"
         # Where it reaches over the network: "none", "any", or a list of destinations. Like "read", it is the set's
-        # own claim: hoplon shows it at blessing and asks before a command that uses the network, but can't check it.
+        # own claim: hoplon shows it at blessing and asks before a tool that uses the network, but can't check it.
         self.network = data.get("network")
         if not (self.network in ("none", "any") or (
                 isinstance(self.network, list) and 1 <= len(self.network) <= NETWORK_MAX
@@ -320,9 +370,9 @@ class TrustedCommand:
         self.min_interval = _number(data, "min_interval", w, 2, 0, 3600)
         self.cache = _number(data, "cache", w, 0, 0, 3600)
         params = data.get("params", {})
-        if not isinstance(params, dict) or not all(COMMAND_NAME.fullmatch(k) for k in params):
+        if not isinstance(params, dict) or not all(TOOL_NAME.fullmatch(k) for k in params):
             raise ValueError(f"{w}params must be an object named by parameter names (a-z, 0-9, _)")
-        self.params = {k: TrustedParam(v, f"{w}params.{k}") for k, v in params.items()}
+        self.params = {k: ToolParam(v, f"{w}params.{k}") for k, v in params.items()}
         for k, p in self.params.items():
             if p.kind != "host":
                 continue
@@ -347,12 +397,21 @@ class TrustedCommand:
             raise ValueError(f"{w}argv uses undeclared placeholder(s): {', '.join(sorted(used - set(self.params)))}")
         if set(self.params) - used:
             raise ValueError(f"{w}params not used in argv: {', '.join(sorted(set(self.params) - used))}")
-        self.tool = f"{cset.replace('-', '_')}__{name}"        # at most 31 + 2 + 31 characters
+        self.function = f"{tset.replace('-', '_')}__{name}"        # at most 31 + 2 + 31 characters
         self.binary = self.identity = self.target_identity = None
+        self.source = self.dir = ""     # where its set was found: as shown (source_path), and the directory itself
 
     def plain(self):
         """Does it run without asking unless you choose otherwise: a read, as you, that uses no network?"""
         return self.read_only and not self.as_user and self.network == "none"
+
+    def cost(self):
+        """What the model is told it costs (Gate.tool_cost): 0 for a read that runs without asking, 1 for the rest."""
+        return 0 if self.read_only and self.auto else 1
+
+    def program(self):
+        """The program it runs, by name: what sudo, doas or run0 runs for one that runs as another user."""
+        return os.path.basename(self.target or self.argv[0])
 
     def reaches(self):
         """Where it connects, as shown to people: "", "ANY host", or the destinations."""
@@ -363,7 +422,7 @@ class TrustedCommand:
         self.binary, self.identity = trusted_binary(self.argv[0], self.search)
         real_base, orig_base = os.path.basename(self.binary), os.path.basename(self.argv[0])
         if real_base in ESCALATE_NO:
-            raise HoplonError(f"{self.argv[0]} resolves to {self.binary}, which is not allowed in command sets")
+            raise HoplonError(f"{self.argv[0]} resolves to {self.binary}, which is not allowed in tool sets")
         if real_base in ESCALATE and real_base != orig_base:
             raise HoplonError(f"{self.argv[0]} resolves to {self.binary}: name {real_base} directly so hoplon can "
                               "check its arguments")
@@ -412,7 +471,7 @@ class TrustedCommand:
                                 for parts in self.parts[1:]]
 
     def shown(self, values=None):
-        """The command as shown to people: the program's name, then the values (or the {placeholders})."""
+        """What it runs, as shown to people: the program's name, then the values (or the {placeholders})."""
         if values is None:
             return show_argv(self.argv)
         return show_argv([self.argv[0]] + self.build(values)[1:])
@@ -434,7 +493,7 @@ class TrustedCommand:
         text = f"{self.describe} (runs `{self.shown()}` on {host}; {how})".strip()
         if self.usage:
             text += "\n\nUsage:\n" + "\n".join(self.usage)
-        return _tool(self.tool, text, props, list(props))
+        return _tool(self.function, text, props, list(props))
 
     def info(self):
         return {"name": self.name, "describe": self.describe, "usage": self.usage,
@@ -444,7 +503,7 @@ class TrustedCommand:
 
 
 def read_guide(raw):
-    """A command set's GUIDE.md: when to use which command, for the model. Plain text, short, and covered by the
+    """A tool set's GUIDE.md: when to use which tool, for the model. Plain text, short, and covered by the
     blessing like every file of the set; "" when there is none."""
     if raw is None:
         return ""
@@ -459,16 +518,18 @@ def read_guide(raw):
     return text.strip()
 
 
-class CommandSet:
-    """A command set, read once like a skill: its hash and manifest come from one snapshot of the directory, so editing
+class ToolSet:
+    """A tool set, read once like a skill: its hash and manifest come from one snapshot of the directory, so editing
     the files afterwards changes nothing until the next load. error is set when the manifest is refused."""
 
-    def __init__(self, name, path, files=None):
-        """files: the command set's bytes as sent by hoplon-tui from your own machine (remote mode); path is then only a
-        label, and nothing is read here."""
+    def __init__(self, name, path, files=None, source=None):
+        """files: the tool set's bytes as sent by hoplon-tui from your own machine (remote mode); path is then only a
+        label, and nothing is read here. source: where it was found, as shown, when that isn't path (remote mode)."""
         self.name, self.path = name, path
+        self.source = source or source_path(path)      # where it was found, as shown
+        self.hidden = []           # where a set of the same name was found too, as shown: not used (find_tool_sets)
         self.error = self.hash = self.pane = None
-        self.description, self.commands, self.files, self.guide = "", {}, {}, ""
+        self.description, self.tools, self.files, self.guide = "", {}, {}, ""
         try:
             self.files = snapshot_skill(path) if files is None else files
             self.hash = hash_snapshot(self.files)
@@ -478,15 +539,15 @@ class CommandSet:
         try:
             self.parse(self.files)
         except ValueError as e:
-            self.error, self.commands = f"commands.json: {e}", {}
+            self.error, self.tools = f"tools.json: {e}", {}
             return
         try:
             self.guide = read_guide(self.files.get("GUIDE.md"))
         except ValueError as e:
-            self.error, self.commands = f"GUIDE.md: {e}", {}
+            self.error, self.tools = f"GUIDE.md: {e}", {}
 
     def parse(self, files):
-        data = _object(json.loads(files.get("commands.json", b"").decode("utf-8")), COMMAND_SET_KEYS, "commands.json")
+        data = _object(json.loads(files.get("tools.json", b"").decode("utf-8")), TOOL_SET_KEYS, "tools.json")
         if data.get("name") != self.name or not SET_NAME.fullmatch(data.get("name", "")):
             raise ValueError("name must be lowercase letters, digits and '-', and the same as the directory's name")
         self.description = _text(data, "description", "")
@@ -502,58 +563,68 @@ class CommandSet:
                 raise ValueError(f"env: not allowed: {', '.join(bad)} (PATH and LD_* are never passed on)")
         pane = data.get("pane")
         if pane is not None and not (isinstance(pane, str) and NAME_RE.fullmatch(pane) and pane in files):
-            raise ValueError("pane must be the name of a file in the command set directory")
+            raise ValueError("pane must be the name of a file in the tool set directory")
         self.pane = pane
-        cmds = data.get("commands")
-        if not isinstance(cmds, dict) or not cmds or not all(COMMAND_NAME.fullmatch(k) for k in cmds):
-            raise ValueError("commands must be an object of commands named a-z, 0-9, _")
-        self.commands = {k: TrustedCommand(self.name, k, v, search, env) for k, v in cmds.items()}
+        cmds = data.get("tools")
+        if not isinstance(cmds, dict) or not cmds or not all(TOOL_NAME.fullmatch(k) for k in cmds):
+            raise ValueError("tools must be an object of tools named a-z, 0-9, _")
+        self.tools = {k: SetTool(self.name, k, v, search, env) for k, v in cmds.items()}
+        for c in self.tools.values():
+            c.source, c.dir = self.source, self.path
 
-    def tools(self):
-        return {c.tool: c for c in self.commands.values()}
+    def functions(self):
+        """Its tools by the name the model calls them: SET__TOOL."""
+        return {c.function: c for c in self.tools.values()}
+
+    def programs(self):
+        """The programs its tools run, by name, each with its tools' names: {"squeue": ["queue", ...]}."""
+        out = {}
+        for c in self.tools.values():
+            out.setdefault(c.program(), []).append(c.name)
+        return out
 
     def allow_auto(self, names):
-        """The commands the user chose, when blessing, to run without asking (writes, any that use the network, and any
+        """The tools the user chose, when blessing, to run without asking (writes, any that use the network, and any
         run as another user); reads that run as you with no network always do."""
         names = set(names) if isinstance(names, list) else set()
-        for c in self.commands.values():
+        for c in self.tools.values():
             c.auto = c.plain() or c.name in names
 
     def writes(self):
-        return [c for c in self.commands.values() if not c.read_only and not c.as_user and c.network == "none"]
+        return [c for c in self.tools.values() if not c.read_only and not c.as_user and c.network == "none"]
 
     def networked(self):
-        return [c for c in self.commands.values() if c.network != "none" and not c.as_user]
+        return [c for c in self.tools.values() if c.network != "none" and not c.as_user]
 
     def escalated(self):
-        return [c for c in self.commands.values() if c.as_user]
+        return [c for c in self.tools.values() if c.as_user]
 
     def askers(self):
-        """The commands that ask every time unless the user chooses otherwise when blessing."""
-        return [c for c in self.commands.values() if not c.plain()]
+        """The tools that ask every time unless the user chooses otherwise when blessing."""
+        return [c for c in self.tools.values() if not c.plain()]
 
     def resolve(self):
-        """Find every command's program now, refusing the command set if one can't be trusted. A program that isn't
-        installed here (a cluster without accounting has no sacct) only leaves out its commands; the names of
+        """Find every tool's program now, refusing the tool set if one can't be trusted. A program that isn't
+        installed here (a cluster without accounting has no sacct) only leaves out its tools; the names of
         those are returned."""
         missing = []
-        for c in list(self.commands.values()):
+        for c in list(self.tools.values()):
             try:
                 c.resolve()
             except HoplonError as e:
                 if e.kind != "not_found":
-                    raise HoplonError(f"command set '{self.name}', command {c.name}: {e}", EXIT_USAGE, "bad_commands") from None
+                    raise HoplonError(f"tool set '{self.name}', tool {c.name}: {e}", EXIT_USAGE, "bad_tool_set") from None
                 missing.append(c.name)
-                del self.commands[c.name]
+                del self.tools[c.name]
             except OSError as e:
-                raise HoplonError(f"command set '{self.name}', command {c.name}: {e}", EXIT_USAGE, "bad_commands") from None
-        if not self.commands:
-            raise HoplonError(f"command set '{self.name}': none of its programs is installed here", EXIT_USAGE, "bad_commands")
+                raise HoplonError(f"tool set '{self.name}', tool {c.name}: {e}", EXIT_USAGE, "bad_tool_set") from None
+        if not self.tools:
+            raise HoplonError(f"tool set '{self.name}': none of its programs is installed here", EXIT_USAGE, "bad_tool_set")
         return missing
 
     def summary(self):
-        """The review screen for blessing: every command with what it may run, and the programs it would use."""
-        c0 = next(iter(self.commands.values()))
+        """The review screen for blessing: every tool with what it may run, and the programs it would use."""
+        c0 = next(iter(self.tools.values()))
         lines = [f"  set:      {one_line(self.name)[0]}", f"  about:    {one_line(self.description)[0]}"]
         if self.pane:
             lines.append(f"  pane:     {one_line(self.pane)[0]} (for hoplon-tui; hoplon does not run it)")
@@ -562,7 +633,7 @@ class CommandSet:
                      "and LOGNAME")
         groups = (("read: the set says these only look, and they run without asking (hoplon can't check that: "
                    "make sure each one only looks)",
-                   [c for c in self.commands.values() if c.plain()]),
+                   [c for c in self.tools.values() if c.plain()]),
                   ("write: these change something, and ask every time unless you choose otherwise below",
                    self.writes()),
                   ("[!] NETWORK: these connect to other machines, and ask every time, reads too, unless you choose "
@@ -573,74 +644,101 @@ class CommandSet:
             if not cmds:
                 continue
             lines.append(f"  {title}")
-            lines += self.command_lines(cmds)
+            lines += self.tool_lines(cmds)
         if self.guide:
             lines.append("  guide (GUIDE.md, sent to the model whenever the set is on):")
             lines += [f"    | {one_line(ln)[0]}" for ln in self.guide.splitlines()]
-        lines.append("  [!] these commands run on this host as you, with no shell, and the read ones that use no "
+        lines.append("  [!] these tools run on this host as you, with no shell, and the read ones that use no "
                      "network without asking: their output goes to the model and the endpoint like any file the model reads")
         lines.append("  [!] 'read' and 'write' are the set's own labels: hoplon checks which program runs and with "
-                     "what arguments, not what it does. A 'read' command that changes something runs without "
+                     "what arguments, not what it does. A 'read' tool that changes something runs without "
                      "asking, live, whatever mode you are in")
         if self.networked() or any(c.network != "none" for c in self.escalated()):
-            lines.append("  [!] the network a command declares is the set's own claim too: a command runs on this host "
+            lines.append("  [!] the network a tool declares is the set's own claim too: a tool runs on this host "
                          "with your network, so it can reach anything you can. What it sends there leaves "
                          "this machine without going through the endpoint you blessed")
         if self.escalated():
             lines.append("  [!] the ones marked AS ANOTHER USER run with that user's rights (root can read and change "
-                         "anything); allow exactly these commands, with -n, in sudoers or doas.conf, and nothing more")
+                         "anything); allow exactly what these tools run, with -n, in sudoers or doas.conf, and nothing more")
         return "\n".join(lines)
 
-    def command_lines(self, cmds):
+    def tool_lines(self, cmds):
         lines = []
         for c in cmds:
             flag = (f"[runs as {c.as_user}, {c.access}, asks every time]" if c.as_user else
                     f"[{c.access}, asks every time]" if c.network != "none" else
                     "runs without asking" if c.read_only else "[asks every time]")
-            lines.append(f"  command {one_line(c.name)[0]}: {one_line(c.describe)[0]}  ({flag})")
+            lines.append(f"  tool {one_line(c.name)[0]}: {one_line(c.describe)[0]}  ({flag})")
             lines.append(f"    runs:    {one_line(c.shown())[0]}")
             lines.append(f"    network: {'[!] ' + c.reaches() if c.reaches() else 'none (the set says)'}")
             for k, p in c.params.items():
                 lines.append(f"    {k}: {p.kind} {one_line(json.dumps(p.rule))[0]}  {one_line(p.describe)[0]}".rstrip())
             if c.usage:
-                lines.append("    usage (sent to the model with the command):")
+                lines.append("    usage (sent to the model with the tool):")
                 lines += [f"      | {ln}" for ln in c.usage]
             lines.append(f"    limits:  {c.timeout} s, {c.max_output} bytes of output, at most one run per "
                          f"{c.min_interval} s, results kept {c.cache} s")
             try:
                 lines.append(f"    program: {one_line(trusted_binary(c.argv[0], c.search)[0])[0]}")
             except (HoplonError, OSError) as e:
-                lines.append(f"    program: [!] {one_line(str(e))[0]} (the command set can't be used until this is fixed)")
+                lines.append(f"    program: [!] {one_line(str(e))[0]} (the tool set can't be used until this is fixed)")
         return lines
 
 
-def find_command_sets(cfg):
+def hoplon_dir():
+    """The directory hoplon runs from, whose tools/ and panels/ are the copies shipped with it; None when that isn't
+    known (the bundle read from stdin, as in remote mode)."""
+    f = globals().get("__file__")
+    if not isinstance(f, str):
+        return None
+    d = os.path.dirname(os.path.realpath(f))
+    return d if os.path.isdir(os.path.join(d, "hoplon_core")) else None
+
+
+def source_path(path):
+    """Where a tool set or panel was found, as it is shown: hoplon/tools/NAME for the copy shipped with hoplon,
+    ~/... under your home (never its full path), else the path. One line."""
+    top, real = hoplon_dir(), os.path.realpath(path)
+    if top and real.startswith(top.rstrip("/") + "/"):
+        return one_line("hoplon/" + os.path.relpath(real, top))[0]
+    return short_path(os.path.abspath(path))
+
+
+def find_tool_sets(cfg):
+    """Every tool set in cfg.tool_dirs, by name. The first directory that has a name wins: ~/.config/hoplon/tools,
+    then config.json's tool_dirs in their order. A set of the same name found later is not used; the one in use
+    lists where it is (hidden)."""
     seen = {}
-    for d in cfg.command_dirs:
+    for d in cfg.tool_dirs:
         try:
             names = sorted(os.listdir(d))
         except OSError:
             continue
         for n in names:
             p = os.path.join(d, n)
-            if n not in seen and os.path.isfile(os.path.join(p, "commands.json")):
-                seen[n] = CommandSet(n, os.path.abspath(p))
+            if not os.path.isfile(os.path.join(p, "tools.json")):
+                continue
+            if n not in seen:
+                seen[n] = ToolSet(n, os.path.abspath(p))
+            elif os.path.realpath(p) != os.path.realpath(seen[n].path) and source_path(p) not in seen[n].hidden:
+                seen[n].hidden.append(source_path(p))
     return seen
 
 
-def command_set_status(cfg, cset):
-    return "invalid" if cset.hash is None else bless_status(cfg, "command_set", cset.path, cset.hash)
+def tool_set_status(cfg, tset):
+    return "invalid" if tset.hash is None else bless_status(cfg, "tool_set", tset.path, tset.hash)
 
 
-def command_set_rows(cfg, active=(), found=None):
-    """Every command set found, for listings and the command sets message. found: the command sets your own machine sent (remote
+def tool_set_rows(cfg, active=(), found=None):
+    """Every tool set found, for listings and the tool sets message. found: the tool sets your own machine sent (remote
     mode), which are the only ones there, and blessed by being sent."""
     rows = []
-    for n, pl in sorted((find_command_sets(cfg) if found is None else found).items()):
-        st = command_set_status(cfg, pl) if found is None else ("invalid" if pl.error else "blessed")
-        rows.append({"name": n, "path": pl.path, "dir": pl.path, "description": pl.description or pl.error or "",
+    for n, pl in sorted((find_tool_sets(cfg) if found is None else found).items()):
+        st = tool_set_status(cfg, pl) if found is None else ("invalid" if pl.error else "blessed")
+        rows.append({"name": n, "path": pl.path, "dir": pl.path, "source": pl.source, "hidden": pl.hidden,
+                     "description": pl.description or pl.error or "",
                      "status": st, "blessed": st == "blessed", "enabled": n in active, "active": n in active,
-                     "error": pl.error, "pane": pl.pane, "guide": bool(pl.guide), "commands": [c.info() for c in pl.commands.values()]})
+                     "error": pl.error, "pane": pl.pane, "guide": bool(pl.guide), "tools": [c.info() for c in pl.tools.values()]})
     return rows
 
 
@@ -698,7 +796,8 @@ def panel_rows(cfg):
     rows = []
     for n, p in find_panels(cfg).items():
         st = "invalid" if p.error or p.hash is None else bless_status(cfg, "panel", p.path, p.hash)
-        rows.append({"name": n, "dir": p.path, "program": p.program, "description": p.description or p.error or "",
+        rows.append({"name": n, "dir": p.path, "source": source_path(p.path), "program": p.program,
+                     "description": p.description or p.error or "",
                      "status": st, "blessed": st == "blessed", "error": p.error})
     return rows
 

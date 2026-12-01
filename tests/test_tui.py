@@ -269,14 +269,14 @@ class TestApprovalDisplay(unittest.TestCase):
         for ev in ({"kind": "command", "command": "ls \u0430"},
                    {"kind": "command", "command": "ls x", "non_ascii": ["U+0430 CYRILLIC SMALL LETTER A"]},
                    {"kind": "sandbox", "command": "cat \u0430"},
-                   {"kind": "trusted", "set": "s", "command": "c", "argv": "run \u0430"},
+                   {"kind": "tool", "set": "s", "tool": "c", "argv": "run \u0430"},
                    {"kind": "plan", "steps": [{"n": 1, "kind": "command", "command": "echo \u0430", "why": "w"},
                                               {"n": 2, "kind": "command", "command": "ls \u0430", "why": "w"}]}):
             self.assertIn(warn, C.Card(ev).full_text())
             self.assertEqual(C.Card(ev).full_text().count("U+0430 CYRILLIC SMALL LETTER A"), 1)
         for ev in ({"kind": "command", "command": "ls -la"},
                    {"kind": "sandbox", "command": "pytest"},
-                   {"kind": "trusted", "set": "s", "command": "c", "argv": "squeue"},
+                   {"kind": "tool", "set": "s", "tool": "c", "argv": "squeue"},
                    {"kind": "plan", "steps": [{"n": 1, "kind": "command", "command": "make test", "why": "w"}]}):
             self.assertNotIn("non-ASCII characters:", C.Card(ev).full_text())
 
@@ -292,7 +292,7 @@ class TestApprovalDisplay(unittest.TestCase):
         self.assertFalse(any("non-ASCII characters:" in "".join(t for t, _ in ln) for ln in lines))
         app.m.ask = None
         for ev in ({"id": "p2", "kind": "sandbox", "command": "cat \u0430"},
-                   {"id": "p3", "kind": "trusted", "set": "s", "command": "c", "argv": "run \u0430"},
+                   {"id": "p3", "kind": "tool", "set": "s", "tool": "c", "argv": "run \u0430"},
                    {"id": "p4", "kind": "plan", "steps": [{"n": 1, "kind": "command", "command": "ls \u0430"}]}):
             app.m.pending = [C.Card(ev)]
             lines, _, _ = app.bottom(120)
@@ -727,20 +727,43 @@ class TestModel(unittest.TestCase):
         self.assertIn("Commands you approve run ON ANOTHER HOST, login1, over ssh", banner)
         self.assertNotIn("directly on this host", banner)
 
-    def test_trusted_command_card_shows_what_ran_and_its_output(self):
+    def test_a_tool_card_shows_what_ran_and_its_output(self):
         m = C.Model()
         self.hello(m)
         m.submit("nodes?")
-        m.handle({"type": "proposal", "id": "p1", "kind": "trusted", "auto": True, "set": "slurm",
-                  "command": "down_nodes", "access": "read", "argv": "sinfo -R -h", "reason": "down nodes"})
+        m.handle({"type": "proposal", "id": "p1", "kind": "tool", "auto": True, "set": "slurm", "origin": "tool_set",
+                  "tool": "down_nodes", "access": "read", "argv": "sinfo -R -h", "reason": "down nodes",
+                  "source": "~/.config/hoplon/tools/slurm"})
         card = m.cards["p1"]
         self.assertEqual(card.state, "running")
         m.handle({"type": "result", "id": "p1", "status": "ok", "output": "cn042|down*\x1b[2J", "exit": 0})
         text = text_of(card, 80)
-        self.assertIn("p1 · ▲ runs live · slurm · down_nodes · read-only", text)
+        self.assertIn("p1 · ▲ runs live · slurm › down_nodes (tool set) · read-only", text)
+        self.assertIn("│ from ~/.config/hoplon/tools/slurm", text)
         self.assertIn("$ sinfo -R -h", text)
         self.assertIn("│ cn042|down*\\x1b[2J", text)                     # output escaped, as everywhere
         self.assertNotIn("runs AS", text)
+
+    def test_a_command_a_tool_set_covers_says_so_on_its_card(self):
+        m = C.Model()
+        self.hello(m)
+        m.submit("jobs?")
+        m.handle({"type": "proposal", "id": "p1", "kind": "command", "origin": "open", "command": "squeue -u alice",
+                  "reason": "look", "covered": [
+                      {"set": "slurm", "program": "squeue", "tools": ["queue", "queue_user", "queue_partition"]},
+                      {"set": "x\x1b[2J", "program": "sinfo\u202e", "tools": ["a", "b", "c", "d", "e"]}]})
+        text = text_of(m.cards["p1"], 140)
+        self.assertIn("│ the slurm tool set has squeue: slurm › queue, slurm › queue_user, slurm › queue_partition",
+                      text)
+        self.assertIn("the x\\x1b[2J tool set has sinfo\\u202e: x\\x1b[2J › a, x\\x1b[2J › b, x\\x1b[2J › c (and 2 more)",
+                      text)                                      # text from a tool set is shown escaped
+        self.assertNotIn("\x1b", text)
+        m.handle({"type": "proposal", "id": "p2", "kind": "command", "origin": "open", "command": "squeue",
+                  "reason": "again"})                          # no tool set on that has it: no note
+        self.assertNotIn("tool set has", text_of(m.cards["p2"], 100))
+        m.handle({"type": "proposal", "id": "p3", "kind": "command", "origin": "open", "command": "ls",
+                  "reason": "r", "covered": "nonsense"})
+        self.assertNotIn("tool set has", text_of(m.cards["p3"], 100))
 
     def test_a_card_cut_short_is_viewed_in_full_before_it_can_be_accepted(self):
         """Found by an AISVS C9 audit: a diff whose last line was cut off, or a command cut at the card's edge, was
@@ -768,21 +791,21 @@ class TestModel(unittest.TestCase):
         self.assertFalse(m.cards["p3"].cut)
         self.assertTrue(m.decide(True))
 
-    def test_a_scoped_command_run_as_root_says_so_on_its_card(self):
+    def test_a_tool_run_as_root_says_so_on_its_card(self):
         m = C.Model()
         self.hello(m)
         m.submit("nginx?")
-        m.handle({"type": "proposal", "id": "p1", "kind": "trusted", "set": "ops", "command": "status",
+        m.handle({"type": "proposal", "id": "p1", "kind": "tool", "set": "ops", "tool": "status",
                   "access": "read", "argv": "sudo -n /usr/bin/systemctl status nginx", "as_user": "root\x1b[2J"})
         text = text_of(m.cards["p1"], 80)
         self.assertIn("$ sudo -n /usr/bin/systemctl status nginx", text)
         self.assertIn("▲ runs AS ROOT\\X1B[2J, with its rights", text)
 
-    def test_a_scoped_command_that_uses_the_network_says_where_on_its_card(self):
+    def test_a_tool_that_uses_the_network_says_where_on_its_card(self):
         m = C.Model()
         self.hello(m)
         m.submit("queue?")
-        m.handle({"type": "proposal", "id": "p1", "kind": "trusted", "set": "slurm", "command": "queue",
+        m.handle({"type": "proposal", "id": "p1", "kind": "tool", "set": "slurm", "tool": "queue",
                   "access": "read", "argv": "squeue -h", "network": "the Slurm controller\x1b[2J"})
         self.assertIn("▲ connects to the Slurm controller\\x1b[2J", text_of(m.cards["p1"], 80))
 
@@ -849,7 +872,7 @@ class TestModel(unittest.TestCase):
         self.assertNotIn("‮", shown)
         self.assertIn("\\x1b", shown)
 
-    def test_commands(self):
+    def test_tools(self):
         m = C.Model()
         m.submit("/coding on")
         m.submit("/skill my skill on")
@@ -932,6 +955,16 @@ class TestModel(unittest.TestCase):
         with self.assertRaises(SystemExit):
             C.parse_args(["--json"])                              # hoplon's own wrapper flags aren't options here
 
+    def test_a_call_that_needs_no_approval_names_its_tool_while_it_runs(self):
+        m = C.Model()
+        m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m"}, "features": []})
+        m.handle({"type": "proposal", "id": "p1", "kind": "read", "path": "notes.txt", "auto": True,
+                  "origin": "builtin", "tool": "read_file"})
+        self.assertEqual(text_of(m.cards["p1"], 100),
+                         "  ↳ read_file (built-in) · notes.txt  (coding mode: no approval needed)")
+        m.handle({"type": "result", "id": "p1", "status": "ok", "detail": "3 bytes"})
+        self.assertIn("─ p1 · read_file (built-in) · notes.txt ─", text_of(m.cards["p1"], 100))
+
     def test_panel_snapshot_and_requests(self):
         m = C.Model()
         m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m"}, "sandbox": {"name": "podman"},
@@ -939,11 +972,12 @@ class TestModel(unittest.TestCase):
         self.assertEqual(m.outbox, [{"type": "skills"}])            # asked for quietly, for the panel
         m.handle({"type": "skills", "skills": [{"name": "slurm", "status": "blessed", "active": False}]})
         self.assertEqual(len(m.blocks), 1)                         # not printed in the conversation
-        m.handle({"type": "proposal", "id": "p1", "kind": "read", "path": "a\x1b[2Jb"})
+        m.handle({"type": "proposal", "id": "p1", "kind": "read", "path": "a\x1b[2Jb", "origin": "builtin",
+                  "tool": "read_file"})
         snap = m.snapshot()
         self.assertEqual(snap["session"]["sandbox"], "podman")
         self.assertEqual(snap["skills"][0]["name"], "slurm")
-        self.assertEqual(snap["proposals"][0]["title"], "read a\\x1b[2Jb")
+        self.assertEqual(snap["proposals"][0]["title"], "read_file (built-in) · a\\x1b[2Jb")
         m.outbox = []
         for bad in ({"type": "skill", "name": "x"}, {"type": "skill", "name": "a\nb", "on": True},
                     {"type": "decision", "id": "p1", "decision": "accept"}, {"type": "coding", "on": "yes"}, "junk"):
@@ -1089,10 +1123,10 @@ class TestSandboxRuns(unittest.TestCase):
         m = self.model()
         m.submit("test it")
         m.handle({"type": "proposal", "id": "p1", "kind": "sandbox", "command": "make test\x1b[2J", "reason": "check",
-                  "network": False, "image": "dev:1", "auto": True})
+                  "network": False, "image": "dev:1", "auto": True, "origin": "builtin", "tool": "run_in_sandbox"})
         card = m.cards["p1"]
         self.assertEqual((card.state, m.pending), ("running", []))
-        self.assertIn("p1 · 📦run · sandbox run ─", text_of(card))          # no 🌐: no network
+        self.assertIn("p1 · 📦run · run_in_sandbox (built-in) ─", text_of(card))          # no 🌐: no network
         self.assertIn("$ make test\\x1b[2J", text_of(card))
         m.handle({"type": "result", "id": "p1", "status": "error", "detail": "exit 1 in 2.0 s", "exit": 1,
                   "output": "".join(f"line {i}\n" for i in range(20)) + "\x1b]0;t\x07"})
@@ -1109,9 +1143,9 @@ class TestSandboxRuns(unittest.TestCase):
         m = self.model(network=True)
         m.submit("go")
         m.handle({"type": "proposal", "id": "p1", "kind": "sandbox", "command": "pip install x", "reason": "r",
-                  "network": True, "image": "dev:1"})
+                  "network": True, "image": "dev:1", "origin": "builtin", "tool": "run_in_sandbox"})
         self.assertEqual([c.id for c in m.pending], ["p1"])
-        self.assertIn("sandbox run · NETWORK ON", text_of(m.cards["p1"]))
+        self.assertIn("📦🌐run · NETWORK ON · run_in_sandbox", text_of(m.cards["p1"]))
         m.decide(True)
         self.assertEqual(m.outbox[-1], {"type": "decision", "id": "p1", "decision": "accept"})
 
@@ -1216,32 +1250,37 @@ class TestSandboxStatus(unittest.TestCase):
 
     def test_cards_name_where_they_act(self):
         m = self.model()
-        for pid, ev, want in (("p1", {"kind": "edit", "path": "a.py"}, "⊡→▲ your files · edit a.py"),
-                              ("p2", {"kind": "edit", "path": "a.py", "work": True}, "⊡ the copy · edit a.py"),
-                              ("p3", {"kind": "command", "command": "ls"}, "─ p3 · cmd · command"),
-                              ("p4", {"kind": "trusted", "set": "slurm", "command": "jobs"}, "▲ runs live · slurm"),
-                              ("p5", {"kind": "read", "path": "a.py"}, "─ p5 · read a.py"),
-                              ("p6", {"kind": "write", "path": "b.py", "in_copy": True}, "⊡ the copy · create b.py"),
-                              ("p7", {"kind": "sandbox", "command": "make"}, "─ p7 · 📦run · sandbox run ─"),
+        tools = {"edit": "edit_file", "read": "read_file", "write": "write_file", "sandbox": "run_in_sandbox"}
+        for pid, ev, want in (("p1", {"kind": "edit", "path": "a.py"}, "⊡→▲ your files · edit_file (built-in) · a.py"),
+                              ("p2", {"kind": "edit", "path": "a.py", "work": True},
+                               "⊡ the copy · edit_file (built-in) · a.py"),
+                              ("p3", {"kind": "command", "command": "ls"}, "─ p3 · cmd · command (open)"),
+                              ("p4", {"kind": "tool", "set": "slurm", "tool": "jobs"},
+                               "▲ runs live · slurm › jobs (tool set)"),
+                              ("p5", {"kind": "read", "path": "a.py"}, "─ p5 · read_file (built-in) · a.py"),
+                              ("p6", {"kind": "write", "path": "b.py", "in_copy": True},
+                               "⊡ the copy · write_file (built-in) · create b.py"),
+                              ("p7", {"kind": "sandbox", "command": "make"}, "─ p7 · 📦run · run_in_sandbox (built-in) ─"),
                               ("p8", {"kind": "sandbox", "command": "pip", "network": True},
-                               "─ p8 · 📦🌐run · sandbox run · NETWORK ON ─")):
-            m.handle(dict(ev, type="proposal", id=pid, reason="r"))
+                               "─ p8 · 📦🌐run · NETWORK ON · run_in_sandbox (built-in) ─")):
+            origin = {"command": "open", "tool": "tool_set"}.get(ev["kind"], "builtin")
+            m.handle(dict({"tool": tools.get(ev["kind"])}, **ev, type="proposal", id=pid, reason="r", origin=origin))
             head = "".join(t for t, _ in m.cards[pid].lines(80)[1])
             self.assertIn(want, head)
         m.cards["p8"].start(True)                         # approved: the 🌐 alone says it
-        self.assertIn("─ p8 · 📦🌐run · sandbox run ─", "".join(t for t, _ in m.cards["p8"].lines(80)[1]))
+        self.assertIn("─ p8 · 📦🌐run · run_in_sandbox (built-in) ─", "".join(t for t, _ in m.cards["p8"].lines(80)[1]))
         m.handle({"type": "proposal", "id": "p9", "kind": "sandbox", "command": "make", "reason": "r", "auto": True,
-                  "in_copy": True})
-        self.assertIn("─ p9 · 📦work/📦run · sandbox run ─", text_of(m.cards["p9"]))      # a work session's test run
+                  "in_copy": True, "origin": "builtin", "tool": "run_in_sandbox"})
+        self.assertIn("─ p9 · 📦work/📦run · run_in_sandbox (built-in) ─", text_of(m.cards["p9"], 100))      # a work session's test run
         with mock.patch.object(C.locale, "getpreferredencoding", return_value="ANSI_X3.4-1968"):
             self.assertIn("─ p8 · (s+net)run", "".join(t for t, _ in m.cards["p8"].lines(80)[1]))
-            self.assertIn("─ p9 · (s)work/(s)run", text_of(m.cards["p9"]))
+            self.assertIn("─ p9 · (s)work/(s)run", text_of(m.cards["p9"], 100))
         shown = []
         app = C.App.__new__(C.App)
         app.m, app.view_text = m, lambda text: shown.append(text) or True
         m.hello["where"] = "📦🌐hoplon"
         app.view(m.cards["p9"])
-        self.assertTrue(shown[0].startswith("p9: 📦🌐hoplon/📦work/📦run · sandbox run\n"))
+        self.assertTrue(shown[0].startswith("p9: 📦🌐hoplon/📦work/📦run · run_in_sandbox (built-in)\n"))
 
     def test_tmux_status_holds_only_fixed_words_and_a_checked_id(self):
         self.assertEqual(C.Model().tmux_status(), "")
@@ -1282,7 +1321,7 @@ class TestSandboxStatus(unittest.TestCase):
         m = self.model(runner=dict(self.RUNNER, network=True))
         m.submit("go")
         m.handle({"type": "proposal", "id": "p1", "kind": "sandbox", "command": "pip install x", "reason": "r",
-                  "network": True, "image": "dev:1"})
+                  "network": True, "image": "dev:1", "origin": "builtin", "tool": "run_in_sandbox"})
         self.assertIsNone(m.running_card())
         m.decide(True)
         self.assertIs(m.running_card(), m.cards["p1"])
@@ -1457,11 +1496,12 @@ class TestWorkFeature(unittest.TestCase):
                   "role": "plan", "planner": {"endpoint": "e", "model": "big"}})
         self.assertIn("work session on branch hoplon/work-1", self.shown(m))
         self.assertIn("plans with big on e", self.shown(m))
-        m.handle({"type": "proposal", "id": "p1", "kind": "work_plan", "goal": "a game",
-                  "reason": "a game", "items": ["Core model", "Curses front end"], "digest": "d"})
+        m.handle({"type": "proposal", "id": "p1", "kind": "work_plan", "goal": "a game", "origin": "builtin",
+                  "tool": "propose_work_plan", "reason": "a game", "items": ["Core model", "Curses front end"],
+                  "digest": "d"})
         card = m.cards["p1"]
         self.assertEqual(m.pending, [card])
-        self.assertEqual(card.title(), "work plan · 2 items")
+        self.assertEqual(card.title(), "propose_work_plan (built-in) · 2 items")
         self.assertIn(" 2. Curses front end", text_of(card, 100))
         self.assertEqual(text_of(card, 100).count("a game"), 1)
         m.decide(True)
@@ -1474,8 +1514,8 @@ class TestWorkFeature(unittest.TestCase):
         self.assertIn("0 of 2 done · on item 1", self.panel(m))
         done = [dict(self.ITEMS[0], status="done", commit="1234567890"), self.ITEMS[1]]
         m.handle({"type": "proposal", "id": "p3", "kind": "finish", "n": 1, "summary": "core", "notes": "n",
-                  "auto": True})
-        self.assertIn("finish item 1: core  (work session)", text_of(m.cards["p3"], 100))
+                  "auto": True, "origin": "builtin", "tool": "finish_item"})
+        self.assertIn("finish_item (built-in) · item 1: core  (work session)", text_of(m.cards["p3"], 100))
         m.handle({"type": "work", "state": "item", "items": done, "current": 2, "role": "item"})
         self.assertRegex(self.shown(m), r"item 1 committed as 1234567 after \d+s: Core model")
         self.assertIn("✓  1. Core model  1234567", self.panel(m))
@@ -1562,8 +1602,8 @@ class TestWorkFeature(unittest.TestCase):
     def test_a_path_with_a_line_break_stays_on_one_row(self):
         m = self.model()
         m.handle({"type": "proposal", "id": "p1", "kind": "write", "path": "a\nb.py", "content": "x", "auto": True,
-                  "work": True})
-        self.assertEqual(m.cards["p1"].title(), "create a⏎b.py")
+                  "work": True, "origin": "builtin", "tool": "write_file"})
+        self.assertEqual(m.cards["p1"].title(), "write_file (built-in) · create a⏎b.py")
         m.handle({"type": "proposal", "id": "p2", "kind": ["odd"], "items": 3, "digest": "d"})
         self.assertEqual(m.cards["p2"].title(), "['odd']")
 
@@ -1759,10 +1799,11 @@ class TestWorkFeature(unittest.TestCase):
         self.assertEqual(shown.count("check:"), 1)
 
 
-class TestCommandsFeature(unittest.TestCase):
+class TestToolsFeature(unittest.TestCase):
     ROWS = [{"name": "slurm", "description": "cluster", "enabled": True, "blessed": True, "status": "blessed",
-             "pane": "slurm.py", "dir": "/opt/hoplon/commands/slurm",
-             "commands": [{"name": "queue", "describe": "the queue", "access": "read", "auto": True, "params": {},
+             "pane": "slurm.py", "dir": "/opt/hoplon/tools/slurm", "source": "hoplon/tools/slurm",
+             "hidden": ["~/more/slurm\x1b[2J"],
+             "tools": [{"name": "queue", "describe": "the queue", "access": "read", "auto": True, "params": {},
                            "network": "none"},
                           {"name": "jobs", "describe": "via ctld", "access": "read", "auto": False, "params": {},
                            "network": ["ctld"]},
@@ -1770,13 +1811,13 @@ class TestCommandsFeature(unittest.TestCase):
                           {"name": "drain", "describe": "nodes, as root", "access": "read", "as": "root",
                            "params": {}}]},
             {"name": "off", "description": "not on", "enabled": False, "blessed": True, "pane": None, "dir": "/x",
-             "commands": [{"name": "x", "access": "read"}]}]
+             "source": "/x", "hidden": [], "tools": [{"name": "x", "access": "read"}]}]
 
     def model(self, remote=False):
         m = C.Model()
         m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m", "base_url": "u"},
-                  "sandbox": None, "features": ["command_sets"], "remote": remote})
-        m.handle({"type": "command_sets", "command_sets": self.ROWS})
+                  "sandbox": None, "features": ["tool_sets"], "remote": remote})
+        m.handle({"type": "tool_sets", "tool_sets": self.ROWS})
         m.outbox.clear()
         return m
 
@@ -1785,51 +1826,58 @@ class TestCommandsFeature(unittest.TestCase):
 
     def test_list_switch_and_pane(self):
         m = self.model()
-        m.submit("/commands")
-        self.assertIn("[on ] slurm: cluster · pane: /commands slurm pane", self.notes(m))
-        self.assertIn("[off] off: not on", self.notes(m))
-        m.submit("/commands off on")
-        self.assertEqual(m.outbox[-1], {"type": "command_set", "name": "off", "on": True})
-        m.submit("/commands slurm pane")
-        self.assertEqual(m.actions[-1], ("set_pane", "slurm", "/opt/hoplon/commands/slurm/slurm.py"))
-        m.submit("/commands off pane")
+        m.submit("/tools")
+        text = self.notes(m, 12)
+        self.assertIn("[on ] slurm: cluster · pane: /tools slurm pane\n"
+                      "        from hoplon/tools/slurm\n"
+                      "        ~/more/slurm\\x1b[2J has a set of this name too, hidden by this one\n"
+                      f"        {'queue':20} read-only\n"
+                      f"        {'jobs':20} read-only, uses the network, asks\n"
+                      f"        {'cancel':20} changes something, asks\n"
+                      f"        {'drain':20} read-only, as root, asks", text)
+        self.assertIn("[off] off: not on\n        from /x\n", text)
+        m.submit("/tools off on")
+        self.assertEqual(m.outbox[-1], {"type": "tool_set", "name": "off", "on": True})
+        m.submit("/tools slurm pane")
+        self.assertEqual(m.actions[-1], ("set_pane", "slurm", "/opt/hoplon/tools/slurm/slurm.py"))
+        m.submit("/tools off pane")
         self.assertIn("switch it on first", self.notes(m, 1))
-        m.submit("/commands nope on")
-        self.assertIn("no command set named nope", self.notes(m, 1))
+        m.submit("/tools nope on")
+        self.assertIn("no tool set named nope", self.notes(m, 1))
         m = self.model(remote=True)
-        m.submit("/commands slurm pane")
+        m.submit("/tools slurm pane")
         self.assertIn("don't run in remote mode yet", self.notes(m, 1))
 
-    def test_a_pane_runs_its_own_read_only_commands_and_hears_the_answer(self):
+    def test_a_pane_runs_its_own_read_only_tools_and_hears_the_answer(self):
         m = self.model()
-        f = m.feature("commands")
-        f.request(m, "commands:slurm", {"type": "run", "id": "s1", "command": "queue", "params": {}})
-        self.assertEqual(m.outbox[-1], {"type": "run", "id": "cs1", "set": "slurm", "command": "queue",
+        f = m.feature("tools")
+        f.request(m, "tools:slurm", {"type": "run", "id": "s1", "tool": "queue", "params": {}})
+        self.assertEqual(m.outbox[-1], {"type": "run", "id": "cs1", "set": "slurm", "tool": "queue",
                                         "params": {}})
         m.handle({"type": "ran", "id": "cs1", "exit": 0, "output": "1|a\n"})
-        self.assertEqual(m.panes[-1], ("commands:slurm", {"type": "ran", "id": "s1", "exit": 0, "output": "1|a\n"}))
+        self.assertEqual(m.panes[-1], ("tools:slurm", {"type": "ran", "id": "s1", "exit": 0, "output": "1|a\n"}))
         m.handle({"type": "ran", "id": "cs1", "exit": 0, "output": "again"})       # answered once only
         self.assertEqual(len(m.panes), 1)
         m.panes.clear()
-        for role, msg, why in (("commands:slurm", {"type": "run", "id": 2, "command": "cancel"}, "only read-only"),
-                               ("commands:slurm", {"type": "run", "id": 6, "command": "drain"}, "run as you"),
-                               ("commands:slurm", {"type": "run", "id": 3, "command": "x"}, "no such command"),
-                               ("commands:slurm", {"type": "run", "id": 4, "command": "queue", "params": {"a": 1}},
-                                "no such command")):
+        for role, msg, why in (("tools:slurm", {"type": "run", "id": 2, "tool": "cancel"}, "only read-only"),
+                               ("tools:slurm", {"type": "run", "id": 6, "tool": "drain"}, "run as you"),
+                               ("tools:slurm", {"type": "run", "id": 3, "tool": "x"}, "no such tool"),
+                               ("tools:slurm", {"type": "run", "id": 4, "tool": "queue", "params": {"a": 1}},
+                                "no such tool")):
             f.request(m, role, msg)
             self.assertIn(why, m.panes[-1][1]["error"])
-        f.request(m, "commands:off", {"type": "run", "id": 5, "command": "x"})
-        self.assertEqual(m.panes[-1], ("commands:off", {"type": "refused", "why": "this command set is not on"}))
+        f.request(m, "tools:off", {"type": "run", "id": 5, "tool": "x"})
+        self.assertEqual(m.panes[-1], ("tools:off", {"type": "refused", "why": "this tool set is not on"}))
         self.assertEqual(len([o for o in m.outbox if o["type"] == "run"]), 1)
 
     def test_insert_and_attach(self):
         m = self.model()
-        f = m.feature("commands")
-        f.request(m, "commands:slurm", {"type": "insert", "text": "12345\x1b[2J"})
+        f = m.feature("tools")
+        f.request(m, "tools:slurm", {"type": "insert", "text": "12345\x1b[2J"})
         self.assertEqual(m.panes[-1], ("prompt", {"type": "insert", "text": C.clean("12345\x1b[2J")}))
-        f.request(m, "commands:slurm", {"type": "attach", "label": "job 7", "text": "JobId=7"})
+        f.request(m, "tools:slurm", {"type": "attach", "label": "job 7", "text": "JobId=7"})
         self.assertEqual(m.actions[-1], ("set_attach", "slurm", "job 7", "JobId=7"))
-        f.request(m, "commands:slurm", {"type": "attach", "text": "x" * 70000})
+        f.request(m, "tools:slurm", {"type": "attach", "text": "x" * 70000})
         self.assertEqual(len(m.actions), 1)
 
     def test_set_and_panel_attach_escape_hidden_characters(self):
@@ -1837,7 +1885,7 @@ class TestCommandsFeature(unittest.TestCase):
         app.m = self.model()
         app.edit.return_value = None
         payload = "a\t\u202e\u200b\x1b[31m\U000e0100\nb"
-        app.m.feature("commands").action(app, ("set_attach", "slurm", "job 7", payload))
+        app.m.feature("tools").action(app, ("set_attach", "slurm", "job 7", payload))
         self.assertIn("a\t\\u202e\\u200b\\x1b[31m\\U000e0100\nb", app.edit.call_args[0][0])
         app.m.feature("panels").action(app, ("panel_attach", "notes", "note 1", payload))
         self.assertIn("a\t\\u202e\\u200b\\x1b[31m\\U000e0100\nb", app.edit.call_args[0][0])
@@ -1846,17 +1894,21 @@ class TestCommandsFeature(unittest.TestCase):
         m = self.model()
         m.submit("/help")
         text = "\n".join(text_of(b, 200) for b in m.blocks)
-        self.assertIn("slurm: queue (read, runs without asking) the queue", text)
-        self.assertIn("slurm: jobs (read, uses the network, asks) via ctld", text)
-        self.assertIn("slurm: cancel (write, asks) cancel a job", text)
-        self.assertIn("slurm: drain (read, as root, asks) nodes, as root", text)
-        self.assertNotIn("off: x", text)
+        self.assertIn("tool set slurm, from hoplon/tools/slurm; ~/more/slurm\\x1b[2J has a set of this name too, "
+                      "hidden by this one", text)
+        self.assertIn("slurm › queue (read-only) the queue", text)
+        self.assertIn("slurm › jobs (read-only, uses the network, asks) via ctld", text)
+        self.assertIn("slurm › cancel (changes something, asks) cancel a job", text)
+        self.assertIn("slurm › drain (read-only, as root, asks) nodes, as root", text)
+        self.assertNotIn("off › x", text)
         PANEL = load("panel", os.path.join(REPO, "tui", "panel.py"))
         lines, _ = PANEL.view(m.snapshot(), 50, None)
         shown = "\n".join("".join(t for t, _ in ln) for ln in lines)
-        self.assertIn("COMMANDS", shown)
-        self.assertIn("slurm · /commands slurm pane", shown)
-        self.assertIn("  queue, jobs, cancel", shown)
+        self.assertIn("TOOLS", shown)
+        self.assertIn("slurm · /tools slurm pane", shown)
+        self.assertIn("  from hoplon/tools/slurm", shown)
+        self.assertIn("  hides a set of the same name · /tools", shown)
+        self.assertIn("  queue, jobs (asks), cancel (asks), drain (asks)", shown)
 
 
 class TestPlan(unittest.TestCase):
@@ -2187,10 +2239,11 @@ class TestSamplesAndLeftovers(unittest.TestCase):
         m = self.model()
         m.submit("plan a job")
         m.handle({"type": "proposal", "id": "p1", "kind": "skills", "names": ["slurm", "c\x1b[2Jsh"],
-                  "about": ["Generic Slurm", "C shell\nrules"], "reason": "a batch job", "digest": "d"})
+                  "about": ["Generic Slurm", "C shell\nrules"], "reason": "a batch job", "digest": "d",
+                  "origin": "builtin", "tool": "suggest_skills"})
         card = m.cards["p1"]
         self.assertEqual(m.pending, [card])
-        self.assertIn("switch on skills: slurm, c\\x1b[2Jsh", card.title())
+        self.assertIn("suggest_skills (built-in) · switch on slurm, c\\x1b[2Jsh", card.title())
         body = text_of(card)
         self.assertIn("slurm: Generic Slurm", body)
         self.assertIn("Only you switch skills on or off", body)
@@ -2452,17 +2505,17 @@ class TestFeatures(unittest.TestCase):
 
     def test_all_built_in_features_load(self):
         on = F.load(core=C.CORE)
-        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
+        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
         m = C.Model()
         self.assertEqual([f.name for f in m.features], [f.name for f in on])
-        self.assertEqual(list(m.commands())[-19:], ["/model", "/copy", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/commands", "/work", "/merge", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile"])
+        self.assertEqual(list(m.commands())[-19:], ["/model", "/copy", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/tools", "/work", "/merge", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile"])
         self.assertEqual(C.feature_requests(on), {"menu": {"model", "models", "copy", "raw", "system"},
                           "files": {"list", "view", "attach", "insert", "not_secret"}, "pipe": {"piped"}})
 
     def test_environment_disables_a_feature(self):
         m, warning = self.model(self.environ(HOPLON_TUI_DISABLE="copy, model"))
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
+        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
         m.submit("/copy")
         self.assertIn("unknown command /copy (/help lists them)", text_of(m.blocks[-1]))
         m.submit("/help")
@@ -2478,7 +2531,7 @@ class TestFeatures(unittest.TestCase):
         self.write_config('{"disable": ["decline", "raw"]}')
         m, warning = self.model(self.environ())
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "commands", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
+        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
         m.submit("/decline")
         self.assertIn("unknown command /decline", text_of(m.blocks[-1]))
 
@@ -2775,18 +2828,18 @@ class TestSocket(unittest.TestCase):
         self.assertEqual(self.received(2), [("hello", "panel"), ("panel", {"type": "coding", "on": True})])
         self.assertEqual(self.received(1, timeout=0.3), [])
 
-    def test_a_command_set_pane_may_only_run_insert_and_attach(self):
-        self.hub.command_sets = True
-        pane = IPC.Client(self.dir, "commands:slurm")
+    def test_a_tool_set_pane_may_only_run_insert_and_attach(self):
+        self.hub.tool_sets = True
+        pane = IPC.Client(self.dir, "tools:slurm")
         self.addCleanup(pane.close)
         for kind in ("input", "key", "decision", "coding", "skill", "share", "run"):
             pane.send({"type": kind})
-        self.assertEqual(self.received(2), [("hello", "commands:slurm"), ("commands:slurm", {"type": "run"})])
+        self.assertEqual(self.received(2), [("hello", "tools:slurm"), ("tools:slurm", {"type": "run"})])
         self.assertEqual(self.received(1, timeout=0.3), [])
 
-    def test_command_set_panes_need_the_command_sets_feature(self):
-        for on, role in ((False, "commands:slurm"), (True, "commands:Bad"), (True, "commands:")):
-            self.hub.command_sets = on
+    def test_tool_set_panes_need_the_tool_sets_feature(self):
+        for on, role in ((False, "tools:slurm"), (True, "tools:Bad"), (True, "tools:")):
+            self.hub.tool_sets = on
             c = IPC.Client(self.dir, role)
             self.addCleanup(c.close)
             c.send({"type": "run"})
@@ -3185,9 +3238,9 @@ class TestInTmux(TmuxCase):
             self.type("hi")
             self.wait_for("● Hello there.")
             self.type("make files")
-            self.wait_for("Allow p1: create new.txt?")
+            self.wait_for("Allow p1: write_file (built-in) · create new.txt?")
             self.tmux("send-keys", "-t", "t", "y")
-            self.wait_for("Allow p2: create other.txt?")
+            self.wait_for("Allow p2: write_file (built-in) · create other.txt?")
             self.tmux("send-keys", "-t", "t", "n")
             self.wait_for("Made one file.")
             self.assertTrue(os.path.exists(os.path.join(self.wd, "new.txt")))
@@ -3835,7 +3888,7 @@ class TestHoplonTui(TmuxCase):
             self.assertEqual([n for n in os.listdir(self.runtime_state()) if n.startswith("raw-")], [])
 
     def slurm_home(self, api):
-        """A config with the Slurm command set on, blessed, over fake sinfo, squeue and scontrol."""
+        """A config with the Slurm tool set on, blessed, over fake sinfo, squeue and scontrol."""
         home = self.config(api)
         fake = os.path.join(self.tmp, "slurm-bin")
         os.mkdir(fake, 0o755)
@@ -3846,23 +3899,23 @@ class TestHoplonTui(TmuxCase):
             with open(os.path.join(fake, prog), "w") as f:
                 f.write("#!/bin/sh\n" + body + "\n")
             os.chmod(os.path.join(fake, prog), 0o755)
-        pdir = os.path.join(home, "commands", "slurm")
-        shutil.copytree(os.path.join(REPO, "commands", "slurm"), pdir)
-        with open(os.path.join(pdir, "commands.json")) as f:
+        pdir = os.path.join(home, "tools", "slurm")
+        shutil.copytree(os.path.join(REPO, "tools", "slurm"), pdir)
+        with open(os.path.join(pdir, "tools.json")) as f:
             manifest = json.load(f)
         manifest["search"] = [fake]
-        with open(os.path.join(pdir, "commands.json"), "w") as f:
+        with open(os.path.join(pdir, "tools.json"), "w") as f:
             json.dump(manifest, f)
-        G.Config(home).set_blessed(pdir, {"kind": "command_set", "name": "slurm", "hash": G.hash_skill(pdir)[0]})
-        G.write_private(os.path.join(home, "config.json"), json.dumps(dict(G.STARTER_CONFIG, default_commands=["slurm"])))
+        G.Config(home).set_blessed(pdir, {"kind": "tool_set", "name": "slurm", "hash": G.hash_skill(pdir)[0]})
+        G.write_private(os.path.join(home, "config.json"), json.dumps(dict(G.STARTER_CONFIG, default_tools=["slurm"])))
         return home
 
-    def test_command_set_panes_are_tabs_in_the_right_column(self):
+    def test_tool_set_panes_are_tabs_in_the_right_column(self):
         with FakeAPI([reply("ok")]) as api:
             self.home = self.slurm_home(api)
             self.start(api, args="-e test", keep_home=True)
             self.wait_beside("info")
-            self.type("/commands slurm pane")
+            self.type("/tools slurm pane")
             self.wait_beside("slurm")
             self.wait_beside("info", shown=False)                      # it gave the slurm pane its place
             strip = self.tmux("show", "-pv", "-t", self.panes()["slurm"], "@hoplon_tabs")
@@ -3879,10 +3932,10 @@ class TestHoplonTui(TmuxCase):
             self.wait_beside("slurm", shown=False)
             self.type("/panel")
             self.wait_beside("slurm")                                   # back with the tab that was on screen
-            self.type("/commands slurm pane")                            # on screen: it leaves the column
+            self.type("/tools slurm pane")                            # on screen: it leaves the column
             self.wait_beside("info")
             self.assertNotIn("@hoplon_tabs", self.tmux("show", "-p", "-t", self.panes()["info"]))
-            self.type("/commands slurm pane")
+            self.type("/tools slurm pane")
             self.wait_beside("slurm")
             left, top = self.tmux("display", "-p", "-t", self.panes()["slurm"], "#{pane_left} #{pane_top}").split()
             x, y = int(left) + 5, int(top) + 1                          # 1-based: its top border, under the header
@@ -3897,7 +3950,7 @@ class TestHoplonTui(TmuxCase):
         with FakeAPI([reply("ok")]) as api:
             self.home = self.slurm_home(api)
             self.start(api, args="-e test --no-panel", keep_home=True)
-            self.type("/commands slurm pane")
+            self.type("/tools slurm pane")
             end = time.time() + 15
             while time.time() < end and "slurm" not in self.panes():
                 time.sleep(0.2)
@@ -3908,6 +3961,65 @@ class TestHoplonTui(TmuxCase):
             self.tmux("send-keys", "-t", self.panes()["slurm"], "Escape")
             self.tmux("send-keys", "-t", self.panes()["slurm"], "i")
             self.wait_for("c002", pane="you")
+
+    def test_each_call_names_its_tool_and_where_it_was_found(self):
+        """#117: /tools says where each set was found and what each tool does; a call's card names the tool and its
+        source; so does the card of one that needed no approval; the audit log records the source."""
+        turns = [call("slurm__down_nodes"), reply("c002 is drained."), call("read_file", path="notes.txt"),
+                 reply("It says hi.")]
+        with FakeAPI(turns) as api:
+            self.home = self.slurm_home(api)
+            with open(os.path.join(self.wd, "notes.txt"), "w") as f:
+                f.write("hi\n")
+            self.start(api, args="-e test --no-panel", keep_home=True)
+            self.type("/tools")
+            self.wait_for("      from ~/cfg/hoplon/tools/slurm")                  # HOME is the test directory
+            self.wait_for(f"      {'down_nodes':20} read-only, uses the network, asks")
+            self.type("which nodes are down?")
+            self.wait_for("▲ runs live · slurm › down_nodes (tool set) · read-only")
+            self.wait_for("│ from ~/cfg/hoplon/tools/slurm")
+            self.key("y")
+            self.wait_for("c002 is drained.")
+            self.type("/coding on")
+            self.wait_for("coding mode is on")
+            self.type("what does it say?")
+            self.wait_for("─ p2 · read_file (built-in) · notes.txt ─")             # it ran without asking
+            self.wait_for("It says hi.")
+        with open(os.path.join(self.home, "audit.log")) as f:
+            runs = [json.loads(x) for x in f if '"tool_run"' in x]
+        self.assertEqual([(r["set"], r["tool"], r["source"], r["dir"], r["by"]) for r in runs],
+                         [("slurm", "down_nodes", "~/cfg/hoplon/tools/slurm",
+                           os.path.join(self.home, "tools", "slurm"), "model")])
+
+    def test_a_command_the_slurm_tool_set_covers_says_so_on_its_card(self):
+        """#117: a raw squeue the model proposes while the slurm tool set is on says the set has it; display only, and
+        no note once the set is off."""
+        turns = [call("propose_command", command="squeue -u alice", reason="look"),
+                 call("propose_command", command="sinfo -R", reason="again")]
+        with FakeAPI(turns) as api:
+            self.home = self.slurm_home(api)
+            self.start(api, args="-e test --no-panel", keep_home=True)
+            self.type("alice's jobs?")
+            self.wait_for("$ squeue -u alice")
+            self.wait_for("│ the slurm tool set has squeue: slurm › queue, slurm › queue_user, slurm › queue_partition")
+            self.type("/tools slurm off")
+            end = time.time() + 10                                      # the reply is the listing, shown on /tools
+            while time.time() < end and "[off] slurm" not in self.screen():
+                self.type("/tools")
+                time.sleep(0.5)
+            self.wait_for("[off] slurm")
+            self.type("down nodes?")
+            self.wait_for("$ sinfo -R")
+            time.sleep(0.5)
+            self.assertNotIn("tool set has sinfo", self.screen())
+        sent = api.requests[0]["body"]
+        system = sent["messages"][0]["content"]
+        self.assertIn("- The programs each set's tools run: slurm: sinfo, squeue, scontrol.", system)  # no sacct here
+        self.assertIn("first a tool set's read-only tools. Use propose_command only", system)
+        tools = {t["function"]["name"]: t["function"]["description"] for t in sent["tools"]}
+        self.assertTrue(tools["slurm__queue"].endswith("the user is asked first) [cost 1]"))     # it uses the network
+        self.assertTrue(tools["propose_command"].endswith(" [cost 2]"))
+        self.assertNotIn("slurm__queue", [t["function"]["name"] for t in api.requests[1]["body"]["tools"]])
 
     def test_the_file_tree_browses_views_attaches_and_inserts(self):
         bindir = tempfile.mkdtemp(prefix="hoplon-tui-bin-")
@@ -3989,7 +4101,7 @@ class TestHoplonTui(TmuxCase):
             self.key("a")
             self.wait_for("output then goes to the model on its own")
             self.key("a")
-            self.wait_for("Allow p3: edit a.txt?")                     # the read didn't ask; the edit does
+            self.wait_for("Allow p3: edit_file (built-in) · a.txt?")                     # the read didn't ask; the edit does
             self.assertIn("step 2 of the plan", self.screen())
             end = time.time() + 5                                       # the header says so too
             while "waiting for you" not in self.tmux("show", "-gv", "@hoplon_header") and time.time() < end:
@@ -4092,7 +4204,7 @@ class TestHoplonTui(TmuxCase):
         with FakeAPI([call("write_file", path="x.txt", content="x\n", reason="r"), reply("done")]) as api:
             self.start(api)
             self.type("go")
-            self.wait_for("Allow p1: create x.txt?")
+            self.wait_for("Allow p1: write_file (built-in) · create x.txt?")
             state = [d for d in os.listdir(self.runtime) if d.startswith("hoplon-tui.")][0]
             c = IPC.Client(os.path.join(self.runtime, state), "prompt")
             self.addCleanup(c.close)
@@ -4108,7 +4220,7 @@ class TestHoplonTui(TmuxCase):
         with FakeAPI([call("write_file", path="x.txt", content="x\n", reason="r"), reply("done")]) as api:
             self.start(api)
             self.type("go")
-            self.wait_for("Allow p1: create x.txt?")
+            self.wait_for("Allow p1: write_file (built-in) · create x.txt?")
             self.tmux("send-keys", "-t", self.panes()["you"], "y")      # at once: typing, not an answer
             time.sleep(0.5)
             self.assertFalse(os.path.exists(os.path.join(self.wd, "x.txt")))

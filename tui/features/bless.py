@@ -1,4 +1,4 @@
-"""/bless PATH: bless an endpoint, profile, skill, command set, panel or the notify hook without leaving hoplon-tui.
+"""/bless PATH: bless an endpoint, profile, skill, tool set, panel or the notify hook without leaving hoplon-tui.
 
 hoplon-tui blesses nothing itself. It opens a tmux popup that runs `hoplon --bless PATH`, the same program you would
 run at a terminal: a process of its own with its own terminal, outside the conversation pane and any sandbox. The
@@ -31,7 +31,7 @@ def popup_command(core, path):
 
 class Bless(Feature):
     name = "bless"
-    commands = {"/bless": "PATH: bless an endpoint, profile, skill, command set, panel or the notify hook, in a popup "
+    commands = {"/bless": "PATH: bless an endpoint, profile, skill, tool set, panel or the notify hook, in a popup "
                           "running hoplon --bless"}
     actions = ("bless",)
 
@@ -39,7 +39,7 @@ class Bless(Feature):
         c = self.core
         text = arg.strip()
         if not text:
-            m.note("usage: /bless PATH (an endpoint or profile file, or a skill, command set or panel directory)", c.R)
+            m.note("usage: /bless PATH (an endpoint or profile file, or a skill, tool set or panel directory)", c.R)
             return
         try:
             words = shlex.split(text)
@@ -65,7 +65,7 @@ class Bless(Feature):
                    ("blessed it: it is used from now on" if code == 0 else
                     f"ended with code {code}: nothing was blessed"), c.D if code == 0 else c.W)
         feats = (app.m.hello or {}).get("features") or []
-        for kind in ("skills", "command_sets", "panels"):          # fresh listings, so the new state shows at once
+        for kind in ("skills", "tool_sets", "panels"):          # fresh listings, so the new state shows at once
             if kind in feats:
                 app.m.send({"type": kind})
         return code

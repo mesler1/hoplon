@@ -122,6 +122,10 @@ class WorkTest(FakePodman):
         self.assertIn("see only the copy of the project", where)
         self.assertIn("throwaway copy of the copy: offline", where)
         self.assertIn("out of reach for the whole session", where)
+        self.assertIn("nothing of this host", where)
+        self.assertIn("Slurm and other cluster commands can't work there.", where)
+        self.assertNotIn("# Cost", system)                        # no cheaper route to steer to in a work session
+        self.assertFalse([t for t in api.requests[0]["body"]["tools"] if "[cost" in t["function"]["description"]])
 
     def test_merge_shows_the_diff_then_merges_the_branch_and_deletes_it(self):
         turns = [call("propose_work_plan", goal="fix a", items=["change hi to fixed"]),

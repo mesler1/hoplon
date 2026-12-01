@@ -20,7 +20,7 @@ Work one step at a time, and keep the audit in a file (`audit/LEDGER.md` outside
    - Text from the model, files or tools shown in a terminal or UI: escape sequences, hidden or look-alike characters, text that imitates the program's own prompts (ASVS output encoding).
    - Paths: `..`, symlinks, hard links, a leading `-`, files that change between review and use (ASVS file handling).
    - Secrets: in files the model reads, in command lines, logs, error messages, the audit log, and what a sandbox can see (ASVS secrets).
-   - Configuration and extensions (plugins, skills, command sets, hooks): who can change them, and whether a change is noticed before it is used.
+   - Configuration and extensions (plugins, skills, tool sets, hooks): who can change them, and whether a change is noticed before it is used.
    - Sandboxes: network, mounts, capabilities, privileges, resource limits, and what survives a run (NIST SP 800-190, CIS).
    - The program's own supply chain: dependencies, how it is installed and updated (SLSA).
 6. **Cross-check.** For each ASI01 to ASI10 risk, list the requirements and tests that cover it. A risk nothing covers is a finding, or a gap the report must name.

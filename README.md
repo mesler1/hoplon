@@ -11,15 +11,15 @@ run it ([AUDIT.md](AUDIT.md) maps each security claim to its code and test). All
 - **Zero defaults.** No endpoint is built in, so nothing is sent anywhere until you name one and
   approve it.
 - **You run the commands.** The model proposes, and you decide. The exceptions are opt-in: an offline
-  container on a throwaway copy of your project, and the commands of a command set you blessed that
+  container on a throwaway copy of your project, and the tools of a tool set you blessed that
   run without asking.
-- **"Read-only" is a claim you check.** A command set marks each command `read` or `write`, and says where
+- **"Read-only" is a claim you check.** A tool set marks each tool `read` or `write`, and says where
   it connects over the network. Reads that use no network run live without asking. hoplon can't tell what a
-  program does, so both are the set author's word: bless a set only when you know its read commands only
+  program does, so both are the set author's word: bless a set only when you know its read tools only
   look and connect only where they say. hoplon checks the program file, not its behavior.
-- **One way out.** No web access and no rendered links or images. With no command set on, the model
-  reaches only the endpoint you approved. A command set you enable adds what its commands reach: each
-  one declares it (`none`, named destinations, or `any`), the blessing screen shows it, and a command that
+- **One way out.** No web access and no rendered links or images. With no tool set on, the model
+  reaches only the endpoint you approved. A tool set you enable adds what its tools reach: each
+  one declares it (`none`, named destinations, or `any`), the blessing screen shows it, and a tool that
   uses the network asks every time unless you let it run without asking.
 - **Secrets stay put.** Files that look like secrets ask first and are hidden from the sandbox, and
   keys are masked in output.
@@ -87,7 +87,7 @@ To let the model run its own builds and tests in an offline container, on this h
 - [Work sessions](docs/work-sessions.md): the model plans, codes, tests and commits on a branch of its own
 - [Benchmark tasks](bench/README.md): fixed work-session tasks, to check a prompt or model change against real runs
 - [Sandbox](docs/sandbox.md): the model's own sandboxed builds and tests, and why running hoplon itself in a container is not supported
-- [Command sets and scoped commands](docs/commands.md): narrow commands you approve once
+- [Tool sets](docs/tools.md): narrow tools you approve once, each a fixed program
 - [Panels](docs/panels.md): your own programs as tabs in hoplon-tui, which the model reaches only while you unlock them
 - [Hooks](docs/hooks.md): your own programs at fixed points ([HOOKS.md](HOOKS.md) has the design)
 - [JSON protocol](docs/json-protocol.md): driving hoplon from a wrapper

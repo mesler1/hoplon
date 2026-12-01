@@ -329,7 +329,7 @@ class TestPlace(unittest.TestCase):
             self.assertEqual(G.place("command", {}), "hoplon/cmd")
             self.assertEqual(G.place("sandbox", {"network": True}), "hoplon/📦🌐run")
             self.assertEqual(G.place("sandbox", {"in_copy": True}), "hoplon/📦work/📦run")
-        self.assertEqual(G.place("trusted", {}), "▲ runs live")
+        self.assertEqual(G.place("tool", {}), "▲ runs live")
         self.assertEqual(G.tagged("read", {}), "")
         for env, sb, want in (("", None, "hoplon"), ("", {"name": "podman"}, "📦🌐hoplon"),
                               ("📦🌐hoplon", {"name": "podman"}, "📦🌐hoplon"),       # sandbox/run said so
@@ -788,8 +788,8 @@ class TestFirstRun(Tmp):
         data = json.load(open(conf))
         self.assertIsNone(data["default_profile"])                    # only the user sets it
         self.assertEqual({k for k in data if not k.startswith("_")},
-                         {"default_profile", "default_endpoint", "default_skills", "default_commands",
-                          "endpoint_dirs", "profile_dirs", "skill_dirs", "command_dirs", "fixtures_dir",
+                         {"default_profile", "default_endpoint", "default_skills", "default_tools",
+                          "endpoint_dirs", "profile_dirs", "skill_dirs", "tool_dirs", "fixtures_dir",
                           "max_steps", "alerts", "live_timeout"})
         self.assertEqual(G.Config(home).default_profile, None)        # the starter file loads cleanly
 
@@ -1353,7 +1353,7 @@ class TestEndToEnd(Tmp):
             self.assertIn(f"commands you propose run there, as the user, on {socket.gethostname()}", where)
             self.assertIn("plan stand-ins before you build", where)
             self.assertIn("call propose_command", sysev["system"])
-            self.assertNotIn("Trusted commands", sysev["system"])
+            self.assertNotIn("# Tool sets", sysev["system"])
             self.assertIn("propose_command", [t["function"]["name"] for t in sysev["tools"]])
             g.send({"type": "user", "text": "make x"})
             p = g.until("proposal")

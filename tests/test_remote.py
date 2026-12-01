@@ -93,14 +93,18 @@ class TestCommand(unittest.TestCase):
         self.assertEqual(words[0], "python3.11")
         self.assertEqual(words[1:3], ["-I", "-c"])
         self.assertEqual(words[3], remote.BOOTSTRAP)
-        self.assertEqual(words[4:], ["123", "--json", "--config-stdin", "--coding"])
+        self.assertEqual(words[4:], ["123", "", "--json", "--config-stdin", "--coding"])
+
+    def test_the_commit_hoplon_runs_from_is_passed_on(self):
+        words = shlex.split(remote.bootstrap_command({}, 7, [], "86272a2.dirty"))
+        self.assertEqual(words[4:7], ["7", "86272a2.dirty", "--json"])
 
     def test_dir_and_user_are_quoted(self):
         info = {"python": "python3", "dir": "/srv/my project; rm -rf ~", "as": "svc"}
         cmd = remote.bootstrap_command(info, 5, [])
         self.assertTrue(cmd.startswith("cd '/srv/my project; rm -rf ~' && sudo -n -H -u svc -- python3 -I -c "), cmd)
         self.assertEqual(shlex.split(cmd)[:2], ["cd", "/srv/my project; rm -rf ~"])
-        self.assertTrue(cmd.endswith(" 5 --json --config-stdin"))
+        self.assertTrue(cmd.endswith(" 5 '' --json --config-stdin"))
 
     def test_destination_checks(self):
         ok = remote.check_destination
@@ -331,6 +335,7 @@ class TestBundle(RemoteCase):
         self.assertEqual(hello["bundle"], "sha256:" + hashlib.sha256(sent).hexdigest())
         self.assertEqual(hello["bundle"], c.sent)
         self.assertEqual(hello["bundle"], G.BUNDLE_SHA256)     # and the same as hoplon runs here
+        self.assertEqual(hello["version"], G.VERSION)           # with the same commit in its version
 
     def test_a_host_that_runs_something_else_is_ended(self):
         lying = remote.BOOTSTRAP.replace('BUNDLE_SHA256="sha256:"+hashlib.sha256(s).hexdigest()',
@@ -382,8 +387,8 @@ class TestBundler(Tmp):
         self.assertEqual(r.stderr.decode().strip(), G.bundle_digest(r.stdout))
 
 
-class TestCommandSetsAndSkills(RemoteCase):
-    """A command set and a skill blessed on this machine are sent in the config line; the command set's commands run on the
+class TestToolSetsAndSkills(RemoteCase):
+    """A tool set and a skill blessed on this machine are sent in the config line; the tool set's tools run on the
     remote host (here: the same machine, with a home of its own), and nothing blessed only there can be used."""
 
     turns = [call("rp__who", user="alice"), reply("done")]
@@ -395,11 +400,11 @@ class TestCommandSetsAndSkills(RemoteCase):
         with open(prog, "w") as f:
             f.write('#!/bin/sh\necho "ran on the remote host for $1 as HOME=$HOME"\n')
         os.chmod(prog, 0o755)
-        pdir = os.path.join(self.home, "commands", "rp")
+        pdir = os.path.join(self.home, "tools", "rp")
         os.makedirs(pdir)
-        with open(os.path.join(pdir, "commands.json"), "w") as f:
-            json.dump({"name": "rp", "description": "remote command set", "search": [self.bin],
-                       "commands": {"who": {"describe": "who", "argv": ["whoq", "{user}"], "access": "read", "network": "none",
+        with open(os.path.join(pdir, "tools.json"), "w") as f:
+            json.dump({"name": "rp", "description": "remote tool set", "search": [self.bin],
+                       "tools": {"who": {"describe": "who", "argv": ["whoq", "{user}"], "access": "read", "network": "none",
                                             "params": {"user": {"pattern": "[a-z]+"}}, "min_interval": 0},
                                     "gone": {"describe": "not installed", "argv": ["nosuchprogq"], "access": "read", "network": "none"}}},
                       f)
@@ -408,14 +413,14 @@ class TestCommandSetsAndSkills(RemoteCase):
         with open(os.path.join(sdir, "SKILL.md"), "w") as f:
             f.write("# Remote skill\n\nSAY-PINEAPPLE\n")
         cfg = test_hoplon.G.Config(self.home)
-        for kind, d in (("command_set", pdir), ("skill", sdir)):
+        for kind, d in (("tool_set", pdir), ("skill", sdir)):
             cfg.set_blessed(d, {"kind": kind, "name": os.path.basename(d), "hash": test_hoplon.G.hash_skill(d)[0]})
-        return ["--commands", "rp", "-k", "rs"]
+        return ["--tools", "rp", "-k", "rs"]
 
-    def test_a_command_set_command_runs_remotely_and_the_skill_is_used(self):
+    def test_a_tool_runs_remotely_and_the_skill_is_used(self):
         c = self.child(self.write_info())
         hello, seen = self.until(c, "hello")
-        self.assertEqual((hello["command_sets"], hello["skills"]), (["rp"], ["rs"]), seen)
+        self.assertEqual((hello["tool_sets"], hello["skills"]), (["rp"], ["rs"]), seen)
         self.assertTrue(any("gone left out" in e.get("message", "") for e in seen if e["type"] == "notice"), seen)
         c.send({"type": "user", "text": "who?"})
         res, seen = self.until(c, "result")
@@ -427,20 +432,20 @@ class TestCommandSetsAndSkills(RemoteCase):
         self.assertIn("SAY-PINEAPPLE", system)
         with open(os.path.join(self.remote_home, "hoplon", "audit.log")) as f:
             rec = next(json.loads(x) for x in f if '"remote_config"' in x)
-        self.assertEqual(set(rec["command_sets"]), {"rp"})
+        self.assertEqual(set(rec["tool_sets"]), {"rp"})
         self.assertTrue(rec["skills"]["rs"].startswith("sha256:"))
 
     def test_only_what_was_sent_can_be_switched_on(self):
         c = self.child(self.write_info())
         self.until(c, "hello")
-        c.send({"type": "command_set", "name": "rp", "on": False})
-        ev, seen = self.until(c, "command_sets")
-        ev, seen = self.until(c, "command_sets")         # the one after hello came first
-        self.assertFalse(ev["command_sets"][0]["enabled"], seen)
-        c.send({"type": "command_set", "name": "rp", "on": True})
-        ev, _ = self.until(c, "command_sets")
-        self.assertEqual([(r["name"], r["enabled"], r["status"]) for r in ev["command_sets"]], [("rp", True, "blessed")])
-        for kind, name in (("command_set", "slurm"), ("skill", "hpc")):
+        c.send({"type": "tool_set", "name": "rp", "on": False})
+        ev, seen = self.until(c, "tool_sets")
+        ev, seen = self.until(c, "tool_sets")         # the one after hello came first
+        self.assertFalse(ev["tool_sets"][0]["enabled"], seen)
+        c.send({"type": "tool_set", "name": "rp", "on": True})
+        ev, _ = self.until(c, "tool_sets")
+        self.assertEqual([(r["name"], r["enabled"], r["status"]) for r in ev["tool_sets"]], [("rp", True, "blessed")])
+        for kind, name in (("tool_set", "slurm"), ("skill", "hpc")):
             c.send({"type": kind, "name": name, "on": True})
             ev, seen = self.until(c, "error")
             self.assertEqual(ev["code"], "remote", seen)
@@ -749,6 +754,51 @@ class TestLauncher(test_tui.TmuxCase):
         r = self.refused("-e", "nope")
         self.assertNotEqual(r.returncode, 0)
         self.assertNotIn("connecting to", r.stderr)
+
+
+class TestVersion(Tmp):
+    """Run from a git checkout, hoplon's version names the commit, so main between releases never claims to be the last
+    release; a clean checkout at a release tag, or no checkout at all, gives the release alone."""
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                       check=True, capture_output=True)
+
+    def setUp(self):
+        super().setUp()
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        self.repo = self.path("checkout")
+        os.mkdir(self.repo)
+        self.git("init", "-q")
+        with open(os.path.join(self.repo, "f"), "w") as f:
+            f.write("one\n")
+        self.git("add", "f")
+        self.git("commit", "-q", "-m", "one")
+        self.head = subprocess.run(["git", "-C", self.repo, "rev-parse", "--short=7", "HEAD"], capture_output=True,
+                                   text=True).stdout.strip()
+
+    def test_a_commit_past_a_release_is_named(self):
+        self.assertEqual(G.build(self.repo), self.head)
+        self.git("tag", "hoplon-v9.9.9")
+        self.assertIsNone(G.build(self.repo))                   # at the release, nothing changed
+        with open(os.path.join(self.repo, "f"), "a") as f:
+            f.write("two\n")
+        self.assertEqual(G.build(self.repo), self.head + ".dirty")
+
+    def test_outside_a_checkout_of_hoplon_itself_there_is_none(self):
+        self.assertIsNone(G.build(self.path()))
+        inner = os.path.join(self.repo, "hoplon")               # hoplon copied into some other repository
+        os.mkdir(inner)
+        self.assertIsNone(G.build(inner))
+
+    def test_the_version_is_the_release_plus_a_well_formed_commit_only(self):
+        self.assertEqual(G.full_version(None), G.RELEASE)
+        self.assertEqual(G.full_version("86272a2"), G.RELEASE + "+86272a2")
+        self.assertEqual(G.full_version("86272a2.dirty"), G.RELEASE + "+86272a2.dirty")
+        for bad in ("", "xyz", "86272a2 (protocol 9)", "86272a2\nfake", 7):
+            self.assertEqual(G.full_version(bad), G.RELEASE, bad)
+        self.assertEqual(G.VERSION, G.full_version(G.build()))
 
 
 if __name__ == "__main__":

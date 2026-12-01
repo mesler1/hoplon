@@ -4,7 +4,7 @@
 # Work is a work session's private repository and its branch in yours. Fixtures are the files a sandbox may read.
 # Also run_in_shell (the REPL's :run, once the user has confirmed it) and coding_refusal.
 #
-# Uses: base, commands
+# Uses: base, tools
 
 # --------------------------------------------------------------------------
 # Sandbox runner: commands the model runs itself, in a container, on a throwaway copy of the project

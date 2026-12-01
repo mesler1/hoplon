@@ -116,11 +116,11 @@ What happens, before tmux starts (so a password or second factor is asked for in
 
 1. `hoplon --remote-config` resolves `-e` and `-p` exactly as a normal start would (default endpoint and profile,
    blessing checks, a changed file is refused) and prints the endpoint and profile *without* `key_env`, `key_file`,
-   `proxy`, `headers` or `ca_bundle`. The skills and command sets in use (the profile's, or `default_skills` and
-   `default_commands`, plus `-k`) go with their files, if they are blessed here; one that isn't is left out, with a
-   message. On the host they are checked against the hashes blessed here, the command sets' programs are looked for there
+   `proxy`, `headers` or `ca_bundle`. The skills and tool sets in use (the profile's, or `default_skills` and
+   `default_tools`, plus `-k`) go with their files, if they are blessed here; one that isn't is left out, with a
+   message. On the host they are checked against the hashes blessed here, the tool sets' programs are looked for there
    (a command whose program is missing there is left out, as locally), and nothing blessed only on the host can be
-   used. So the Slurm command set's commands run on the cluster.
+   used. So the Slurm tool set's tools run on the cluster.
 2. An ssh master connection (`ssh -M -S STATE/cm -fN`, then the host's checks: Python 3.10 or newer as the target user,
    `sudo -n` for `--as`, the directory) whose control socket lives in hoplon-tui's private 0700 state directory.
 3. `tui/keyproxy.py` starts here on a Unix socket, with a random token on its stdin.
@@ -166,10 +166,10 @@ through.
 
 ## The right column
 
-The info panel sits on the right, and `/panel` shows or hides that column. A command set's pane (`/commands NAME pane`)
+The info panel sits on the right, and `/panel` shows or hides that column. A tool set's pane (`/tools NAME pane`)
 opens there too, as a tab: with two or more, the column's top border shows them, the one on screen in bronze. `/tab`
 goes to the next tab, `/tab NAME` to that one, and a click on the border opens a menu of them. A tab that isn't on
-screen keeps running, with its scrollback. `/commands NAME pane` on the tab that is on screen takes it out of the
+screen keeps running, with its scrollback. `/tools NAME pane` on the tab that is on screen takes it out of the
 column (it keeps running; the same command brings it back).
 
 Your own panels open there too: `/panel NAME` opens one as a tab, or goes to it, and `/panel NAME close` ends it.
@@ -178,14 +178,14 @@ sees nothing of it until `/panel NAME unlock`. See [panels](panels.md).
 
 ## Blessing
 
-`/bless PATH` blesses an endpoint, profile, skill, command set, panel or the notify hook without leaving hoplon-tui. It
+`/bless PATH` blesses an endpoint, profile, skill, tool set, panel or the notify hook without leaving hoplon-tui. It
 opens a tmux popup running `hoplon --bless PATH`, the same program and the same review as at a terminal: hoplon-tui
 blesses nothing itself, and the answer is what you type in the popup, which neither the model nor any other pane can
-reach. When the popup closes, the listings (`/panels`, `/commands`, the info panel's skills) are fresh.
+reach. When the popup closes, the listings (`/panels`, `/tools`, the info panel's skills) are fresh.
 
 ## Profiles
 
-Skills, command sets, the model and coding mode that you switch during a session are unsaved changes to the
+Skills, tool sets, the model and coding mode that you switch during a session are unsaved changes to the
 running profile: the header shows `coder*`, the info panel lists them above the skills, and `/profile` says what
 they are. `/profile save` keeps them (blessed at once: they are your own choices), `/profile save NAME` saves a new
 profile from this session, and `/profile edit` opens the profile in your editor, then the bless popup. Quitting with
@@ -277,7 +277,7 @@ remote mode `PATH` is on the remote host.
 
 ## Features
 
-hoplon-tui's `/model`, `/copy`, `/decline`, `/raw`, `/system`, `/files`, `/sandbox`, `/edits`, `/commands`, `/work` (and `/merge`), `/panels`, `/bless` and `/profile`, and the `hoplon-ssh` handshake, are
+hoplon-tui's `/model`, `/copy`, `/decline`, `/raw`, `/system`, `/files`, `/sandbox`, `/edits`, `/tools`, `/work` (and `/merge`), `/panels`, `/bless` and `/profile`, and the `hoplon-ssh` handshake, are
 features, each in its own module under `tui/features/`. To switch some off, list them in
 `~/.config/hoplon/tui.json` (`$XDG_CONFIG_HOME/hoplon/tui.json`):
 
@@ -286,7 +286,7 @@ features, each in its own module under `tui/features/`. To switch some off, list
 ```
 
 or set `HOPLON_TUI_DISABLE=copy,model` for one run. Names are `model`, `copy`, `decline`, `raw`,
-`ssh`, `files`, `sandbox`, `edits`, `commands` (without it, no command set's pane can connect), `work`, `fixtures`, `leftovers`, `alerts` (without it, no bell), `shared` (without it, hoplon-share sends nothing), `images` (`/attach`), `panels` (`/panel NAME`, `/panels`; without it, no panel can connect), `bless` (`/bless`) and `profile` (`/profile`; without it, quitting doesn't ask about unsaved changes). A disabled feature has no command, help line or menu item, and hoplon-tui's socket
+`ssh`, `files`, `sandbox`, `edits`, `tools` (without it, no tool set's pane can connect), `work`, `fixtures`, `leftovers`, `alerts` (without it, no bell), `shared` (without it, hoplon-share sends nothing), `images` (`/attach`), `panels` (`/panel NAME`, `/panels`; without it, no panel can connect), `bless` (`/bless`) and `profile` (`/profile`; without it, quitting doesn't ask about unsaved changes). A disabled feature has no command, help line or menu item, and hoplon-tui's socket
 refuses its requests. Without `ssh`, a hoplon-ssh session isn't followed. No file means
 everything is on; a file that can't be read is ignored, with a note in the conversation.
 

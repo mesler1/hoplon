@@ -41,8 +41,19 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "2.0.0"
-PROTOCOL = 1
+RELEASE = "2.0.0"
+
+
+def full_version(build):
+    """The release, plus the commit when hoplon runs from a checkout (2.0.0+86272a2, or 2.0.0+86272a2.dirty with
+    changes not committed), so a version never claims a release it isn't. build is what the launcher found, or what
+    remote mode's bootstrap was given; anything else is left out."""
+    ok = isinstance(build, str) and re.fullmatch(r"[0-9a-f]{4,40}(\.dirty)?", build)
+    return f"{RELEASE}+{build}" if ok else RELEASE
+
+
+VERSION = full_version(globals().get("BUILD"))   # the launcher and the remote bootstrap set BUILD
+PROTOCOL = 2                   # --json: goes up when a message or field is renamed, removed or changes meaning
 STEP_LIMIT = 50                # model steps in a row nobody decides anything in (max_steps)
 READ_CAP = 256 * 1024          # bytes per read_file
 WRITE_CAP = 1024 * 1024        # bytes per write_file / edit result
@@ -121,7 +132,7 @@ ALIAS_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")   # a name you give one 
 REMOTE_URL = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})((?:/[A-Za-z0-9._~-]+)*)")
 TOKEN_RE = re.compile(r"[0-9A-Fa-f]{32,128}")
 TOKEN_HEADER = "X-Hoplon-Token"
-PROFILE_KEYS = {"name", "description", "endpoint", "model", "persona", "skills", "commands", "params", "coding", "sandbox",
+PROFILE_KEYS = {"name", "description", "endpoint", "model", "persona", "skills", "tools", "params", "coding", "sandbox",
                 "edits", "work", "layout", "live_timeout"}
 LAYOUT_PANES = ("files", "panel", "shell")   # hoplon-tui's panes a profile's "layout" may show or hide
 LAYOUT_PANELS_MAX = 8
@@ -325,6 +336,13 @@ def one_line(text):
             out.append(d)
             flagged = flagged or f
     return "".join(out), flagged
+
+
+def short_path(path):
+    """A path to show, on one line, with your home directory as ~."""
+    home = os.path.expanduser("~")
+    shown = "~" + path[len(home):] if home != "/" and path.startswith(home + "/") else path
+    return one_line(shown)[0]
 
 
 def plain_text(text):
@@ -609,7 +627,7 @@ def bless_status(cfg, kind, path, h=None):
         return "unblessed"
     try:
         if h is None:
-            h = hash_skill(path)[0] if kind in ("skill", "command_set", "panel") else hash_file(path)
+            h = hash_skill(path)[0] if kind in ("skill", "tool_set", "panel") else hash_file(path)
     except (HoplonError, OSError):
         return "invalid"
     return "blessed" if h == entry.get("hash") else "changed"

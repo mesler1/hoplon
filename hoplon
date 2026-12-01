@@ -11,15 +11,18 @@ This script is only the launcher. The program is the parts in hoplon_core/, whic
 joined, in the order PARTS gives, into one script (the bundle), and that is what runs, here and in remote mode alike.
 Read hoplon_core/gate.py first: it alone decides whether anything happens (AUDIT.md maps each claim in SECURITY.md
 to the code that keeps it). `hoplon --bundle` writes the bundle to stdout and its sha256 to stderr; every audit
-log's start record names the sha256 of the bundle that ran.
+log's start record names the sha256 of the bundle that ran. Run from a git checkout, hoplon's version also names the
+commit (build()); that is not in the bundle.
 """
 
 import hashlib
 import os
+import re
+import subprocess
 import sys
 
 # The order the parts are joined in: each is defined before a later part builds on it. It is not the reading order.
-PARTS = ("base", "files", "images", "client", "commands", "sandbox", "config", "leftovers", "gate", "turn", "front")
+PARTS = ("base", "files", "images", "client", "tools", "sandbox", "config", "leftovers", "gate", "turn", "front")
 
 
 def bundle(root=None):
@@ -41,6 +44,30 @@ def bundle_digest(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+def build(root=None):
+    """What hoplon adds to its release version when it runs from a git checkout of itself: the commit, and ".dirty" if
+    tracked files differ from it. None at a release tag with nothing changed, outside a checkout, or without git.
+    Not part of the bundle, so the bundle's hash stays the hash of the code alone."""
+    root = os.path.realpath(root or os.path.dirname(os.path.realpath(__file__)))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}   # this checkout, not one GIT_DIR names
+
+    def git(*args):
+        r = subprocess.run(["git", "-C", root, *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           stdin=subprocess.DEVNULL, env=env, text=True, timeout=5)
+        return r.stdout.strip() if r.returncode == 0 else None
+    try:
+        top = git("rev-parse", "--show-toplevel")
+        if not top or os.path.realpath(top) != root:      # hoplon copied into some other repository
+            return None
+        described = git("describe", "--tags", "--match", "hoplon-v*", "--long", "--dirty", "--always", "--abbrev=7")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.fullmatch(r"(?:hoplon-v.+-(\d+)-g)?([0-9a-f]+)(-dirty)?", described or "")
+    if not m or (m[1] == "0" and not m[3]):
+        return None
+    return m[2] + (".dirty" if m[3] else "")
+
+
 if __name__ == "__main__" and sys.argv[1:] == ["--bundle"]:
     _BUNDLE = bundle()
     sys.stdout.buffer.write(_BUNDLE)
@@ -50,4 +77,5 @@ if __name__ == "__main__" and sys.argv[1:] == ["--bundle"]:
 
 _BUNDLE = bundle()                  # read once: what is hashed is what runs
 BUNDLE_SHA256 = bundle_digest(_BUNDLE)
+BUILD = build()
 exec(compile(_BUNDLE, "hoplon bundle", "exec"), globals())

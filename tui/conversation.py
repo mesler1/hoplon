@@ -57,7 +57,7 @@ COMMANDS = {
     "/history": "list the commands run in the shell pane, numbered for /share N (also in the info panel)",
     "/mark": "shell context starts at the shell's current prompt (or right-click a line in the shell)",
     "/shell": "show the shell and move there (Ctrl-` hides it again)",
-    "/panel": "show or hide the right column (the info panel, command set panes and your panels, as tabs); "
+    "/panel": "show or hide the right column (the info panel, tool set panes and your panels, as tabs); "
               "/panel NAME opens one of your panels",
     "/tab": "[NAME]: the next tab in the right column, or the one named",
     "/plan": "[clear]: show the approved plan, or drop it so everything asks again",
@@ -137,8 +137,49 @@ def non_ascii_chars(text, limit=6):
     return out
 
 
+def tool_label(ev):
+    """The tool a proposal calls and where it comes from, short: slurm › queue (tool set), gpu › stats (panel),
+    read_file (built-in), command (open). hoplon says where in "origin"; without one, the kind."""
+    row = lambda k: one_row(str(ev.get(k, "?")))     # noqa: E731
+    o = ev.get("origin")
+    return (f"{row('set')} › {row('tool')} (tool set)" if o == "tool_set" else
+            f"{row('panel')} › {row('function')} (panel)" if o == "panel" else
+            "command (open)" if o == "open" else
+            f"{row('tool')} (registered)" if o == "registered" else
+            f"{row('tool')} (built-in)" if o == "builtin" else row("kind"))
+
+
+COVERED_SHOWN = 3       # a tool set's tools named beside a command that runs the same program; the rest are counted
+
+
+def covered_lines(ev):
+    """What a command's card says for each program a tool set that is on has tools for (hoplon's "covered"): the
+    slurm tool set has squeue: slurm › queue, slurm › queue_user. Display only: you still decide."""
+    out = []
+    for c in ev.get("covered") if isinstance(ev.get("covered"), list) else []:
+        if not isinstance(c, dict):
+            continue
+        name = one_row(str(c.get("set", "?")))
+        tools = [one_row(str(t)) for t in c.get("tools")] if isinstance(c.get("tools"), list) else []
+        out.append(f"the {name} tool set has {one_row(str(c.get('program', '?')))}: "
+                   + ", ".join(f"{name} › {t}" for t in tools[:COVERED_SHOWN])
+                   + (f" (and {len(tools) - COVERED_SHOWN} more)" if len(tools) > COVERED_SHOWN else ""))
+    return out
+
+
+def tool_flag(t):
+    """A tool set's tool in a listing (one of its tools_sets row's "tools"): read-only or not, as whom, whether it
+    uses the network, and whether it asks you first."""
+    net, read = t.get("network"), t.get("access") == "read"
+    plain = read and net in (None, "none") and not t.get("as")
+    return ("read-only" if read else "changes something") \
+        + (f", as {one_row(str(t['as']))}" if t.get("as") else "") \
+        + ("" if net in (None, "none") else ", uses the network") \
+        + (", asks" if not t.get("auto") else "" if plain else ", runs without asking")
+
+
 def card_non_ascii(ev):
-    """Non-ASCII look-alike character warnings for command, sandbox, trusted, and plan proposals."""
+    """Non-ASCII look-alike character warnings for command, sandbox, tool and plan proposals."""
     k = ev.get("kind")
     if k == "command":
         if isinstance(ev.get("non_ascii"), list) and ev["non_ascii"]:
@@ -146,7 +187,7 @@ def card_non_ascii(ev):
         return non_ascii_chars(ev.get("command", ""))
     if k == "sandbox":
         return non_ascii_chars(ev.get("command", ""))
-    if k == "trusted":
+    if k == "tool":
         return non_ascii_chars(ev.get("argv", ""))
     if k == "plan":
         cmds = [str(st.get("command", "")) for st in (ev.get("steps") or [])
@@ -657,27 +698,26 @@ class Card(Block):
         return self.ev.get("id", "?")
 
     def title(self):
-        """One row: every field in it is shown with line breaks as ⏎."""
+        """One row: the tool and where it comes from (tool_label), then what it is called on. Every field in it is
+        shown with line breaks as ⏎."""
         ev, k = self.ev, self.ev.get("kind")
         row = lambda v: one_row(str(v))     # noqa: E731
         count = lambda v: len(v) if isinstance(v, list) else "?"     # noqa: E731
         path = row(ev.get("path", ""))
-        return {"read": f"read {path}", "list": f"list {path or '.'}", "edit": f"edit {path}",
-                "search": f"search {row(ev.get('pattern', ''))!r} in {path or '.'}"
+        what = {"read": path, "list": path or ".", "edit": path,
+                "search": f"{row(ev.get('pattern', ''))!r} in {path or '.'}"
                           + (f" ({row(ev['glob'])})" if ev.get("glob") else ""),
                 "write": f"{'overwrite' if ev.get('exists') else 'create'} {path}",
-                "command": "command", "external": f"tool {row(ev.get('tool', ''))}",
-                "samples": "samples requested",
-                "skills": "switch on skills: " + ", ".join(row(n) for n in (ev.get("names") or [])[:5]
-                                                           if isinstance(ev.get("names"), list)),
-                "sandbox": "sandbox run" + (" · NETWORK ON" if ev.get("network") and self.state == "waiting" else ""),
-                "trusted": f"{row(ev.get('set', '?'))} · {row(ev.get('command', '?'))}"
-                           + (" · read-only" if ev.get("access") == "read" else ""),
-                "plan": f"plan · {count(ev.get('steps'))} steps",
-                "work_plan": f"work plan · {count(ev.get('items'))} items",
-                "finish": f"finish item {row(ev.get('n', '?'))}: {row(ev.get('summary', ''))}",
-                "retry": f"the planner retries item {row(ev.get('n', '?'))}"}.get(k if isinstance(k, str) else None,
-                                                                                 row(k))
+                "skills": "switch on " + ", ".join(row(n) for n in (ev.get("names") or [])[:5]
+                                                   if isinstance(ev.get("names"), list)),
+                "tool": "read-only" if ev.get("access") == "read" else "",
+                "plan": f"{count(ev.get('steps'))} steps",
+                "work_plan": f"{count(ev.get('items'))} items",
+                "finish": f"item {row(ev.get('n', '?'))}: {row(ev.get('summary', ''))}",
+                "retry": f"item {row(ev.get('n', '?'))}"}.get(k if isinstance(k, str) else None, "")
+        if k == "sandbox" and ev.get("network") and self.state == "waiting":
+            return f"NETWORK ON · {tool_label(ev)}"       # first, so a narrow card can't cut it off
+        return tool_label(ev) + (f" · {what}" if what else "")
 
     def body(self, full=False):
         """(text, role) lines inside the card. A sandboxed run's output is cut to its last lines unless full."""
@@ -715,7 +755,11 @@ class Card(Block):
         if k in ("command", "sandbox"):
             for i, ln in enumerate(command_text(ev.get("command", "")).split("\n")):
                 out.append((("$ " if i == 0 else "  ") + ln, ""))
-        elif k == "trusted":                             # a command set's scoped command: what runs, as hoplon shows it
+        if k == "command":                          # a tool set that is on runs this program too: display only
+            out += [(ln, A) for ln in covered_lines(ev)]
+        if k in ("tool", "external") and ev.get("source"):        # where the tool set or panel was found
+            out.append((f"from {one_row(str(ev['source']))}", Q))
+        if k == "tool":                             # a tool set's tool: what runs, as hoplon shows it
             out.append(("$ " + command_text(str(ev.get("argv", ""))).replace("\n", " "), ""))
             if ev.get("as_user"):                       # sudo, doas or run0: it runs with that user's rights
                 out.append((f"▲ runs AS {one_row(str(ev['as_user'])).upper()}, with its rights", R))
@@ -729,7 +773,7 @@ class Card(Block):
             self.shown_secs = self.elapsed()
             out.append((f"running {self.shown_secs}s · " + ("Ctrl-C (or /stop) stops it" if self.stoppable else
                         "it can't be stopped from here in remote mode yet"), A))
-        if k in ("sandbox", "trusted", "finish") and self.output is not None:
+        if k in ("sandbox", "tool", "finish") and self.output is not None:
             lines = clean(self.output).rstrip("\n").split("\n") if self.output.strip() else ["(no output)"]
             if not full and len(lines) > OUTPUT_LINES:
                 out.append((f"… {len(lines) - OUTPUT_LINES} earlier lines of output (v views it all)", Q))
@@ -775,7 +819,7 @@ class Card(Block):
             for st in ev.get("steps") or []:
                 out.append((f"{st.get('n', '?'):>2}. {step_text(st)}", ""))
                 out.append((f"    {clean(st.get('why', ''))}", Q))
-        if k in ("command", "sandbox", "trusted", "plan") and (found := card_non_ascii(ev)):
+        if k in ("command", "sandbox", "tool", "plan") and (found := card_non_ascii(ev)):
             out.append((f"non-ASCII characters: {', '.join(found)}", W))
         return out
 
@@ -792,9 +836,8 @@ class Card(Block):
             run = "cmd" if k == "command" else run_step(self.ev.get("network"), self.ev.get("in_copy"))
             return mark(f"{base}/{run}" if base else run)
         if k == "external":
-            return ("▲ panel" if isinstance(self.ev.get("tool"), str) and self.ev["tool"].startswith("panel_")
-                    else "▲ runs live")
-        return {"trusted": "▲ runs live", "samples": "▲→⊡ from your side"}.get(k if isinstance(k, str) else None, "")
+            return "▲ panel" if self.ev.get("origin") == "panel" else "▲ runs live"
+        return {"tool": "▲ runs live", "samples": "▲→⊡ from your side"}.get(k if isinstance(k, str) else None, "")
 
     def lines(self, w):
         if self.state == "auto":
@@ -953,7 +996,7 @@ class Model:
             if ev.get("auto") and (ev.get("kind") == "sandbox" or
                                    (ev.get("kind") == "finish" and (ev.get("test") or ev.get("check")))):
                 card.start(self.can_stop())
-            elif ev.get("auto") and ev.get("kind") == "trusted":
+            elif ev.get("auto") and ev.get("kind") == "tool":
                 card.state = "running"
             elif ev.get("auto") and ev.get("approved_file"):
                 card.state = "accepted"                 # shown in full: an edit that didn't ask
@@ -2029,6 +2072,19 @@ def bundle():
     return subprocess.run(cmd + ["--bundle"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
 
 
+def local_build():
+    """The commit hoplon here runs from (what follows the + in `hoplon --version`), or None for a release: remote mode
+    passes it on, so hoplon there gives the same version."""
+    cmd = [HOPLON] if os.environ.get("HOPLON_BIN") else [sys.executable, HOPLON]
+    try:
+        out = subprocess.run(cmd + ["--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                             text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.match(r"hoplon [^\s+]+\+([0-9a-f]{4,40}(?:\.dirty)?) ", out)
+    return m[1] if m else None
+
+
 class Child:
     def __init__(self, args, remote_info=None, keep=None):
         """hoplon --json ARGS, here, or (remote_info is remote.json) on the remote host over the ssh master. Remote,
@@ -2039,7 +2095,7 @@ class Child:
         if remote_info:
             source = bundle()
             self.sent = "sha256:" + hashlib.sha256(source).hexdigest()
-            cmd = remote_info["ssh"] + [remote.bootstrap_command(remote_info, len(source), args)]
+            cmd = remote_info["ssh"] + [remote.bootstrap_command(remote_info, len(source), args, local_build())]
             args = []
             self.writes = queue.Queue()
             self.writes.put(source)
@@ -2166,7 +2222,7 @@ class App:
         # the other panes connect here; a feature that is off has no requests, so the Hub refuses them
         self.hub = Hub(self.state_dir, feature_requests(on)) if self.state_dir else None
         if self.hub:
-            self.hub.command_sets = any(f.name == "commands" for f in on)
+            self.hub.tool_sets = any(f.name == "tools" for f in on)
             self.hub.panels = any(f.name == "panels" for f in on)
         fifo = fifo_path(self.state_dir) if self.state_dir else None
         self.rec = Recorder(fifo if fifo and os.path.exists(fifo) else None)   # each shell command and its output
@@ -2290,7 +2346,7 @@ class App:
             c = self.m.pending[0]
             more = f"  ({len(self.m.pending)} waiting)" if len(self.m.pending) > 1 else ""
             lines = [[(f"Allow {c.id}: {c.title()}?", W), (more, Q)]]
-            if c.ev.get("kind") == "trusted":
+            if c.ev.get("kind") == "tool":
                 lines.append([("  $ ", A), (fit(command_text(str(c.ev.get("argv", ""))).replace("\n", " "), w - 6), "")])
             if c.ev.get("kind") == "sandbox":
                 lines.append([("  $ ", A), (fit(command_text(c.ev.get("command", "")).replace("\n", "⏎"), w - 6), "")])
@@ -2298,7 +2354,7 @@ class App:
             if c.ev.get("kind") == "work_plan":
                 lines.append([("  Once approved, each item is coded, tested and committed on the session's branch "
                                "without asking.", Q)])
-            if c.ev.get("kind") in ("sandbox", "trusted") and (found := card_non_ascii(c.ev)):
+            if c.ev.get("kind") in ("sandbox", "tool") and (found := card_non_ascii(c.ev)):
                 lines.append([(f"  non-ASCII characters: {', '.join(found)}", W)])
             if c.cut and not c.seen:
                 lines.append([("  It doesn't all fit here: ", W), ("y", A), (" or ", ""), ("v", A),
@@ -3263,8 +3319,8 @@ class App:
                 self.from_prompt(msg)
             elif role in ("panel", "files", "pipe"):        # the Hub let through only what the role may send
                 self.m.request(msg, role)
-            elif role.startswith("commands:") and self.m.feature("commands"):
-                self.m.feature("commands").request(self.m, role, msg)
+            elif role.startswith("tools:") and self.m.feature("tools"):
+                self.m.feature("tools").request(self.m, role, msg)
             elif role.startswith("panel:") and self.m.feature("panels"):
                 self.m.feature("panels").request(self.m, role, msg)
             elif role == "menu" and (msg.get("type") in ("share", "mark", "tabs", "tab") or self.m.takes(role, msg.get("type"))):
