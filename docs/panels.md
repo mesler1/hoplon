@@ -64,6 +64,9 @@ Unlocked, what the panel offers becomes tools the model can call:
 - `panel_NAME_FUNCTION` calls one of the functions it offered. A read-only one is answered at once. Any other asks you
   on its card each time, as a write does; a panel that doesn't say which kind a function is counts as changing.
 
+The context and the read-only functions cost 0 in what the model is told, and the others 1, so it reads a panel's
+context, then its functions, before proposing a command (see "Which route the model takes" in [tools.md](tools.md)).
+
 Each call's card names the panel and its function, `todo › add (panel)`, with a `from SOURCE` line saying where the
 panel is. The info panel shows the same for each open panel, with its functions (`(asks)` on the ones that ask).
 

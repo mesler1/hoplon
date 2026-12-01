@@ -149,6 +149,24 @@ def tool_label(ev):
             f"{row('tool')} (built-in)" if o == "builtin" else row("kind"))
 
 
+COVERED_SHOWN = 3       # a tool set's tools named beside a command that runs the same program; the rest are counted
+
+
+def covered_lines(ev):
+    """What a command's card says for each program a tool set that is on has tools for (hoplon's "covered"): the
+    slurm tool set has squeue: slurm › queue, slurm › queue_user. Display only: you still decide."""
+    out = []
+    for c in ev.get("covered") if isinstance(ev.get("covered"), list) else []:
+        if not isinstance(c, dict):
+            continue
+        name = one_row(str(c.get("set", "?")))
+        tools = [one_row(str(t)) for t in c.get("tools")] if isinstance(c.get("tools"), list) else []
+        out.append(f"the {name} tool set has {one_row(str(c.get('program', '?')))}: "
+                   + ", ".join(f"{name} › {t}" for t in tools[:COVERED_SHOWN])
+                   + (f" (and {len(tools) - COVERED_SHOWN} more)" if len(tools) > COVERED_SHOWN else ""))
+    return out
+
+
 def tool_flag(t):
     """A tool set's tool in a listing (one of its tools_sets row's "tools"): read-only or not, as whom, whether it
     uses the network, and whether it asks you first."""
@@ -737,6 +755,8 @@ class Card(Block):
         if k in ("command", "sandbox"):
             for i, ln in enumerate(command_text(ev.get("command", "")).split("\n")):
                 out.append((("$ " if i == 0 else "  ") + ln, ""))
+        if k == "command":                          # a tool set that is on runs this program too: display only
+            out += [(ln, A) for ln in covered_lines(ev)]
         if k in ("tool", "external") and ev.get("source"):        # where the tool set or panel was found
             out.append((f"from {one_row(str(ev['source']))}", Q))
         if k == "tool":                             # a tool set's tool: what runs, as hoplon shows it

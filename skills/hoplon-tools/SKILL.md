@@ -53,6 +53,10 @@ Prefer the narrowest type that fits, in this order, and say why when you can't:
 
 Fix everything that doesn't need to vary: flags, output formats, time windows. A tool the model can point at anything is not narrow.
 
+## Narrow tools, dense output
+
+Write a few narrow tools for the common cases, each with its options fixed, rather than one tool that takes any flags: `queue_user` and `queue_partition`, not `squeue` with free arguments. Choose output flags for the model, not for a person: dense and complete (one line per item, fixed fields, a separator such as `|`, no headers or padding), and not so much that it crowds the context (filter, limit lines or time windows). The model reaches first for a read tool that runs without asking, and the user sees each run, so a narrow read tool is the one it will use instead of proposing the raw command.
+
 ## Read or write
 
 Suggest `access` and `network` for each tool and say why. When in doubt, `access` is `write`, and `network` is not `"none"`: a cluster tool, a database client or anything that talks to a daemon on another machine uses the network. A tool that uses the network asks every time, reads too. Write tools ask the user every time; when blessing, the user may let some of them run without asking. Don't suggest that yourself unless they ask.

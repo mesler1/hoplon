@@ -1223,6 +1223,173 @@ class TestJson(ToolSetBase):
             g.close()
         self.assertEqual(self.calls(), [])
 
+    def test_a_command_a_tool_set_covers_says_so_in_its_proposal(self):
+        turns = [call("propose_command", command="fakeq -u bob | head", reason="look")]
+        with FakeAPI(turns) as api:
+            g = self.start(api)
+            g.send({"type": "user", "text": "bob's jobs?"})
+            p = g.until("proposal")
+            g.close()
+        self.assertEqual((p["kind"], p["origin"]), ("command", "open"))
+        self.assertEqual(p["covered"], [{"set": "fake", "program": "fakeq",
+                                         "tools": ["queue", "job", "kill", "cached", "paced"]}])
+        tools = {t["function"]["name"]: t["function"]["description"] for t in api.requests[0]["body"]["tools"]}
+        self.assertTrue(tools["propose_command"].endswith(" [cost 2]"))
+        self.assertTrue(tools["fake__queue"].endswith(" [cost 0]"))
+        self.assertTrue(tools["fake__kill"].endswith(" [cost 1]"))
+
+
+# ---------------------------------------------------------------- the cheapest route (#117)
+
+class TestRoutes(ToolSetBase):
+    """Each tool the model is offered says what it costs, the prompt says to take the cheapest route that can do the
+    job, it names the programs each tool set's tools run, and a command a tool set covers says so on its card."""
+
+    def setUp(self):
+        super().setUp()
+        self.home, _ = make_home(self.tmp, "http://127.0.0.1:1/v1")
+        self.cfg = G.Config(self.home)
+        self.manifest["tools"]["net"] = {"describe": "the controller's view", "access": "read",
+                                         "network": ["ctl.example:6817"], "argv": ["netq", "view"], "min_interval": 0}
+        program(os.path.join(self.bin, "netq"), "echo view\n")
+        self.dir = self.set_dir(os.path.join(self.home, "tools"))
+
+    def engine(self, names=("fake",), auto=(), performs=True):
+        self.cfg.set_blessed(self.dir, {"kind": "tool_set", "name": "fake", "hash": G.hash_skill(self.dir)[0],
+                                        "auto": list(auto)})
+        self.out = io.StringIO()
+
+        class Ui(G.PlainUI):
+            notice = print
+        ui = Ui(self.out)
+        ui.performs = performs
+        ep = G.Endpoint({"name": "t", "base_url": "http://127.0.0.1:1/v1", "model": "m"}, "t.json")
+        with mock.patch("sys.stdout", io.StringIO()):
+            return G.Engine(self.cfg, ep, G.Session(self.cfg), ui, client=object(), tool_sets=names)
+
+    @staticmethod
+    def costs(eng):
+        """Each offered tool's cost, as its description ends: None for one with none."""
+        out = {}
+        for t in eng.tools():
+            m = re.search(r" \[cost (\d)\]$", t["function"]["description"])
+            out[t["function"]["name"]] = int(m.group(1)) if m else None
+        return out
+
+    def test_each_tool_costs_what_hoplon_knows_of_it(self):
+        eng = self.engine()
+        costs = self.costs(eng)
+        self.assertEqual({n: costs[n] for n in ("propose_command", "read_file", "list_dir", "write_file", "edit_file",
+                                                 "propose_plan")},
+                         {"propose_command": 2, "read_file": 0, "list_dir": 0, "write_file": 1, "edit_file": 1,
+                          "propose_plan": None})        # a plan is not a route to anything
+        self.assertEqual((costs["fake__queue"], costs["fake__kill"], costs["fake__net"]), (0, 1, 1))
+        self.assertEqual(eng.tool_cost("search_files"), 0)
+        self.assertIsNone(eng.tool_cost("suggest_skills"))
+        let = self.costs(self.engine(auto=["kill", "net"]))     # let run without asking when blessing
+        self.assertEqual((let["fake__kill"], let["fake__net"]), (1, 0))  # a write still changes something
+        eng.box = mock.Mock(network=False)
+        self.assertEqual(eng.tool_cost("run_in_sandbox"), 0)
+        eng.box.network = True
+        self.assertEqual(eng.tool_cost("run_in_sandbox"), 1)
+        eng.register([{"name": "panel_todo_context", "panel": "todo", "description": "read it", "asks": False},
+                      {"name": "panel_todo_add", "panel": "todo", "description": "add one", "asks": True},
+                      {"name": "editor_open", "description": "open a file"}])
+        costs = self.costs(eng)
+        self.assertEqual((costs["panel_todo_context"], costs["panel_todo_add"], costs["editor_open"]), (0, 1, 1))
+        eng.unregister(["panel_todo_context"])
+        self.assertNotIn("panel_todo_context", eng.external_cost)
+        with self.assertRaises(G.HoplonError):
+            eng.register([{"name": "other", "description": "d", "asks": "no"}])
+
+    def test_nobody_to_decide_no_costs_and_no_rule(self):
+        eng = self.engine(performs=False)
+        self.assertEqual({c for c in self.costs(eng).values()}, {None})
+        self.assertNotIn("# Cost", eng.system()["content"])
+
+    def test_the_prompt_says_what_cost_means_and_which_route_first(self):
+        eng = self.engine(())
+        system = eng.system()["content"]
+        rules = system.split("\n\n# Cost\n", 1)[1].split("\n\n#", 1)[0]
+        self.assertIn("[cost N]: 0 only reads, or runs in the offline sandbox; 1 changes something, or asks first "
+                      "because it reaches past this machine or runs as another user; 2 is propose_command, which the user runs live, outside any sandbox.", rules)
+        self.assertIn("Use the cheapest route that can do the job. Use propose_command only for what no tool "
+                      "covers, and say so.", rules)
+        self.assertIn("If the cost-0 route isn't getting anywhere after a few tries, stop and ask the user, saying "
+                      "what you tried.", rules)
+        self.assertLess(len(rules), 500)                # it goes with every request: kept short
+        self.assertNotIn("programs each set", system)
+        eng.set_tool_set("fake", True)
+        system = eng.system()["content"]
+        self.assertIn("the job; first a tool set's read-only tools. Use propose_command", system)
+        self.assertIn("- The programs each set's tools run: fake: fakeq, slowq, bigq, leakq, netq.", system)
+        eng.register([{"name": "panel_todo_context", "panel": "todo", "description": "read it", "asks": False}])
+        self.assertIn("first a tool set's read-only tools, then a panel's context, then its functions.",
+                      eng.system()["content"])
+        eng.set_tool_set("fake", False)
+        self.assertIn("the job; first a panel's context, then its functions.", eng.system()["content"])
+
+    def test_the_prompt_says_what_the_sandbox_cant_reach(self):
+        eng = self.engine(())
+        eng.session.coding = True
+        for image, host in ((None, "nothing of this host but /usr and /etc, read-only (not its /opt, /var or /run)"),
+                            ("img:1", "nothing of this host,")):
+            eng.box = G.Sandbox(G.parse_sandbox({"image": image}, "p.json"), self.tmp, print)
+            with mock.patch.object(eng.box, "problem", return_value=None):
+                where = eng.system()["content"].split("# Where things are", 1)[1]
+            self.assertIn(f"no home directory, {host}", where)
+            self.assertIn("Slurm and other cluster commands can't work there.", where)
+
+    def test_what_a_command_runs(self):
+        for cmd, progs in (("squeue -u me", ["squeue"]),
+                           ("/usr/bin/squeue -u me | grep R", ["squeue", "grep"]),
+                           ("FOO=1 sudo -n sinfo -R && watch -n 5 squeue", ["sinfo", "squeue"]),
+                           ("timeout 10 sacct -X > out.txt; cat out.txt", ["sacct", "cat"]),
+                           ("echo $(scontrol show job 4)", ["echo", "scontrol"]),
+                           ("for j in 1 2; do scontrol show job $j; done", ["scontrol"]),
+                           ("if true; then sinfo; fi", ["true", "sinfo"]),
+                           ("squeue 'unbalanced", ["squeue"]),
+                           ("squeue \\\n  -u me\nsinfo", ["squeue", "sinfo"])):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(G.command_programs(cmd), progs)
+
+    def test_a_command_a_tool_set_covers_says_so_and_only_while_it_is_on(self):
+        eng = self.engine()
+        p = eng.build_command("p1", "c1", {"command": "watch -n 5 netq view; fakeq -u alice | head"}, "look",
+                              "propose_command")
+        self.assertEqual(p.fields["covered"],
+                         [{"set": "fake", "program": "netq", "tools": ["net"]},
+                          {"set": "fake", "program": "fakeq", "tools": ["queue", "job", "kill", "cached", "paced"]}])
+        self.assertEqual(p.event()["covered"], p.fields["covered"])
+        eng.ui.show_command(p)
+        shown = self.out.getvalue()
+        self.assertIn("    the fake tool set has netq: fake › net\n", shown)
+        self.assertIn("    the fake tool set has fakeq: fake › queue, fake › job, fake › kill (and 2 more)\n", shown)
+        tty = io.StringIO()
+        G.TtyUI(tty).show_command(p)
+        self.assertIn("    the fake tool set has netq: fake › net\n", tty.getvalue())
+        self.assertNotIn("covered", eng.build_command("p2", "c2", {"command": "ls -l"}, "r", "propose_command").fields)
+        eng.set_tool_set("fake", False)                       # off: no note
+        self.assertNotIn("covered", eng.build_command("p3", "c3", {"command": "fakeq"}, "r", "propose_command").fields)
+        off = self.engine(())
+        self.assertNotIn("covered", off.build_command("p4", "c4", {"command": "fakeq"}, "r", "propose_command").fields)
+        self.out.truncate(0)
+        off.ui.show_command(off.build_command("p5", "c5", {"command": "fakeq"}, "r", "propose_command"))
+        self.assertNotIn("tool set has", self.out.getvalue())
+
+    def test_a_program_name_from_a_tool_set_is_shown_cleaned(self):
+        odd = os.path.join(self.bin, "q\x1b[2J")
+        program(odd, "true\n")
+        self.manifest["tools"]["odd"] = {"describe": "odd", "access": "read", "network": "none", "argv": [odd]}
+        write_json(os.path.join(self.dir, "tools.json"), self.manifest)
+        eng = self.engine()
+        self.assertIn("q\\x1b[2J", eng.system()["content"])
+        self.assertNotIn("\x1b", eng.system()["content"])
+        p = eng.build_command("p1", "c1", {"command": "'q\x1b[2J'"}, "r", "propose_command")
+        eng.ui.show_command(p)
+        self.assertIn("the fake tool set has q\\x1b[2J: fake › odd", self.out.getvalue())
+        self.assertNotIn("\x1b[2J:", self.out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

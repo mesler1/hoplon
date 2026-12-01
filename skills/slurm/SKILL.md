@@ -4,6 +4,12 @@ The user is on a cluster scheduled by Slurm, usually on a login node. This skill
 on every Slurm site. A site skill, if one is on, gives this site's partitions, accounts, QOS and rules,
 and wins where the two disagree.
 
+When the `slurm` tool set is on (its tools are named `slurm__...`), use its tools to look, not commands:
+`slurm__queue_user` rather than `squeue --me`, `slurm__partitions` and `slurm__down_nodes` rather than
+`sinfo`, `slurm__job` and `slurm__node` rather than `scontrol show`, `slurm__jobs_history_user` rather than
+`sacct`. The user sees exactly what ran, and none of them changes anything. The commands below are the
+fallback when the set is off, and the way to do what it has no tool for (submitting, `srun`, `sacctmgr`).
+
 Where things run:
 
 - The login node is for editing, compiling small things and submitting jobs. Propose anything that runs for

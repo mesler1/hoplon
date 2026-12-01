@@ -238,10 +238,13 @@ class Gate:
                 raise HoplonError(f"tool '{name}' collides with an intrinsic or tool set tool")
             if not isinstance(desc, str) or not isinstance(params, dict):
                 raise HoplonError(f"tool '{name}' needs a description and a parameters object")
+            if not isinstance(t.get("asks", True), bool):
+                raise HoplonError(f"tool '{name}': 'asks' must be true or false")
             origin = self.registered_origin(name, t.get("panel"))
             self.external[name] = {"type": "function",
                                    "function": {"name": name, "description": desc, "parameters": params}}
             self.external_origin[name] = origin
+            self.external_cost[name] = 1 if t.get("asks", True) else 0
             added.append(name)
         self.audit.log("register_tools", tools=added)
         return added
@@ -265,6 +268,7 @@ class Gate:
         gone = [n for n in names if self.external.pop(n, None)]
         for n in gone:
             self.external_origin.pop(n, None)
+            self.external_cost.pop(n, None)
         self.audit.log("unregister_tools", tools=gone)
         return gone
 
@@ -376,6 +380,30 @@ class Gate:
         """The tools on offer: only where someone can see what runs, as with run_in_sandbox."""
         return dict(self.set_tools) if self.ui.performs else {}
 
+    def tool_cost(self, name):
+        """What a tool costs, as the model is told it (turn.py's COST_RULES), from what hoplon knows of it: 0 for one
+        that only reads, or runs in the offline sandbox; 1 for one that asks first or changes something (a write, a
+        sandboxed run with network, a tool set's tool that asks, a panel function that changes something, a
+        registered tool not registered with asks false); 2 for propose_command, which the user runs live, outside
+        any sandbox. None for one that is not a route to anything (plans, skills, samples, a work item's steps)."""
+        if name in self.set_tools:
+            return self.set_tools[name].cost()
+        if name in self.external:
+            return self.external_cost.get(name, 1)
+        if name == "run_in_sandbox":
+            return 1 if self.box and self.box.network else 0
+        return {"propose_command": 2, "read_file": 0, "list_dir": 0, "search_files": 0, "write_file": 1,
+                "edit_file": 1}.get(name)
+
+    def shows_cost(self):
+        """Is the model told each tool's cost, and which route to prefer? Where someone decides what runs, outside a
+        work session (which has no live routes: everything happens in the copy)."""
+        return bool(self.ui.performs and not self.work)
+
+    def covered_by(self, command):
+        """What the enabled tool sets cover of a command the model proposed (tools.covered), while they are offered."""
+        return covered(command, self.tool_sets) if self.offered_set_tools() else []
+
     # -- proposals
 
     def make_proposal(self, tc):
@@ -421,6 +449,9 @@ class Gate:
         if not isinstance(cmd, str) or not cmd.strip():
             raise ValueError("command is required")
         p = Proposal(pid, "command", call_id, command=cmd, reason=reason)
+        found = self.covered_by(cmd)
+        if found:               # display only: a tool set's tools run this program too; the user still decides
+            p.fields["covered"] = found
         self.commands.append(p)
         return p
 

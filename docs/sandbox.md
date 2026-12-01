@@ -52,7 +52,8 @@ the model. Ctrl-C stops it and ends the turn. Every run is in the audit log, by 
 
 **What the model is told.** Whenever someone can see what runs, the system prompt has a "Where
 things are" section, built from how this session is set up: what its file tools see, whether
-`run_in_sandbox` is there and what it can't see (the network, your home, secret-looking files),
+`run_in_sandbox` is there and what it can't see (the network, your home, secret-looking files, any of
+this host but `/usr` and `/etc`, or none of it with an image; so Slurm and other cluster commands can't work there),
 that commands it proposes and tools from tool sets run on the live system, and that it sees that
 system only through what you share. So when a task depends on something live, such as logs, a
 server or a cluster's tools, the model plans stand-ins first: a small sample you save into the

@@ -744,6 +744,27 @@ class TestModel(unittest.TestCase):
         self.assertIn("│ cn042|down*\\x1b[2J", text)                     # output escaped, as everywhere
         self.assertNotIn("runs AS", text)
 
+    def test_a_command_a_tool_set_covers_says_so_on_its_card(self):
+        m = C.Model()
+        self.hello(m)
+        m.submit("jobs?")
+        m.handle({"type": "proposal", "id": "p1", "kind": "command", "origin": "open", "command": "squeue -u alice",
+                  "reason": "look", "covered": [
+                      {"set": "slurm", "program": "squeue", "tools": ["queue", "queue_user", "queue_partition"]},
+                      {"set": "x\x1b[2J", "program": "sinfo\u202e", "tools": ["a", "b", "c", "d", "e"]}]})
+        text = text_of(m.cards["p1"], 140)
+        self.assertIn("│ the slurm tool set has squeue: slurm › queue, slurm › queue_user, slurm › queue_partition",
+                      text)
+        self.assertIn("the x\\x1b[2J tool set has sinfo\\u202e: x\\x1b[2J › a, x\\x1b[2J › b, x\\x1b[2J › c (and 2 more)",
+                      text)                                      # text from a tool set is shown escaped
+        self.assertNotIn("\x1b", text)
+        m.handle({"type": "proposal", "id": "p2", "kind": "command", "origin": "open", "command": "squeue",
+                  "reason": "again"})                          # no tool set on that has it: no note
+        self.assertNotIn("tool set has", text_of(m.cards["p2"], 100))
+        m.handle({"type": "proposal", "id": "p3", "kind": "command", "origin": "open", "command": "ls",
+                  "reason": "r", "covered": "nonsense"})
+        self.assertNotIn("tool set has", text_of(m.cards["p3"], 100))
+
     def test_a_card_cut_short_is_viewed_in_full_before_it_can_be_accepted(self):
         """Found by an AISVS C9 audit: a diff whose last line was cut off, or a command cut at the card's edge, was
         accepted by y without being shown."""
@@ -3969,6 +3990,36 @@ class TestHoplonTui(TmuxCase):
         self.assertEqual([(r["set"], r["tool"], r["source"], r["dir"], r["by"]) for r in runs],
                          [("slurm", "down_nodes", "~/cfg/hoplon/tools/slurm",
                            os.path.join(self.home, "tools", "slurm"), "model")])
+
+    def test_a_command_the_slurm_tool_set_covers_says_so_on_its_card(self):
+        """#117: a raw squeue the model proposes while the slurm tool set is on says the set has it; display only, and
+        no note once the set is off."""
+        turns = [call("propose_command", command="squeue -u alice", reason="look"),
+                 call("propose_command", command="sinfo -R", reason="again")]
+        with FakeAPI(turns) as api:
+            self.home = self.slurm_home(api)
+            self.start(api, args="-e test --no-panel", keep_home=True)
+            self.type("alice's jobs?")
+            self.wait_for("$ squeue -u alice")
+            self.wait_for("│ the slurm tool set has squeue: slurm › queue, slurm › queue_user, slurm › queue_partition")
+            self.type("/tools slurm off")
+            end = time.time() + 10                                      # the reply is the listing, shown on /tools
+            while time.time() < end and "[off] slurm" not in self.screen():
+                self.type("/tools")
+                time.sleep(0.5)
+            self.wait_for("[off] slurm")
+            self.type("down nodes?")
+            self.wait_for("$ sinfo -R")
+            time.sleep(0.5)
+            self.assertNotIn("tool set has sinfo", self.screen())
+        sent = api.requests[0]["body"]
+        system = sent["messages"][0]["content"]
+        self.assertIn("- The programs each set's tools run: slurm: sinfo, squeue, scontrol.", system)  # no sacct here
+        self.assertIn("first a tool set's read-only tools. Use propose_command only", system)
+        tools = {t["function"]["name"]: t["function"]["description"] for t in sent["tools"]}
+        self.assertTrue(tools["slurm__queue"].endswith("the user is asked first) [cost 1]"))     # it uses the network
+        self.assertTrue(tools["propose_command"].endswith(" [cost 2]"))
+        self.assertNotIn("slurm__queue", [t["function"]["name"] for t in api.requests[1]["body"]["tools"]])
 
     def test_the_file_tree_browses_views_attaches_and_inserts(self):
         bindir = tempfile.mkdtemp(prefix="hoplon-tui-bin-")

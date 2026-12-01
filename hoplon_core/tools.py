@@ -83,6 +83,56 @@ def show_argv(argv):
     return " ".join(a if re.fullmatch(r"[A-Za-z0-9_@%+=:,./{}-]+", a) else shlex.quote(a) for a in argv)
 
 
+# What comes before the program a shell command runs (sudo squeue, watch -n 5 squeue, FOO=1 squeue).
+COMMAND_WRAPPERS = {"sudo", "doas", "run0", "env", "exec", "command", "time", "nohup", "nice", "timeout", "watch",
+                    "xargs"}
+SHELL_BEFORE = {"if", "then", "else", "elif", "while", "until", "do", "!", "{"}    # a command follows these
+SHELL_WORDS = {"for", "case", "select", "done", "fi", "esac", "}"}                # these run nothing themselves
+
+
+def command_programs(command):
+    """The programs a shell command line runs, by name (squeue, not /usr/bin/squeue), in order: the first word of
+    each command in it, after variable settings and wrappers such as sudo or watch. For display only (a card says
+    when a tool set has the same program): a best guess from the text, never a check of what will run."""
+    text = command.replace("\\\n", " ").replace("\n", " ; ")
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError:
+        tokens = text.split()
+    out, first, wrapped, redirect = [], True, False, False
+    for t in tokens:
+        if t and all(c in "<>" for c in t):
+            redirect = True                     # the next word is a file
+        elif t and all(c in ";&|()" for c in t):
+            first, wrapped = True, False
+        elif redirect:
+            redirect = False
+        elif not first or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", t) or (t in SHELL_BEFORE and not wrapped):
+            continue
+        elif t in SHELL_WORDS and not wrapped:
+            first = False
+        elif wrapped and (t.startswith("-") or re.fullmatch(r"[0-9][0-9.]*[smhd]?", t)):
+            continue                            # a wrapper's options: sudo -n, watch -n 5, timeout 10
+        elif os.path.basename(t) in COMMAND_WRAPPERS:
+            wrapped = True
+        else:
+            name = os.path.basename(t)
+            if name and name not in out:
+                out.append(name)
+            first = wrapped = False
+    return out
+
+
+def covered(command, tool_sets):
+    """For each program the command runs that a tool set's tools run too: {"set", "program", "tools"}, the tools by
+    name. What a card says beside a command the model proposed (the slurm tool set has squeue: slurm › queue)."""
+    progs = command_programs(command)
+    return [{"set": ts.name, "program": p, "tools": have[p]}
+            for ts in tool_sets for have in [ts.programs()] for p in progs if p in have]
+
+
 def _text(data, key, where, default=""):
     v = data.get(key, default)
     if not isinstance(v, str) or len(v) > 1000 or "\0" in v:
@@ -355,6 +405,14 @@ class SetTool:
         """Does it run without asking unless you choose otherwise: a read, as you, that uses no network?"""
         return self.read_only and not self.as_user and self.network == "none"
 
+    def cost(self):
+        """What the model is told it costs (Gate.tool_cost): 0 for a read that runs without asking, 1 for the rest."""
+        return 0 if self.read_only and self.auto else 1
+
+    def program(self):
+        """The program it runs, by name: what sudo, doas or run0 runs for one that runs as another user."""
+        return os.path.basename(self.target or self.argv[0])
+
     def reaches(self):
         """Where it connects, as shown to people: "", "ANY host", or the destinations."""
         return ("" if self.network == "none" else "ANY host" if self.network == "any" else
@@ -517,6 +575,13 @@ class ToolSet:
     def functions(self):
         """Its tools by the name the model calls them: SET__TOOL."""
         return {c.function: c for c in self.tools.values()}
+
+    def programs(self):
+        """The programs its tools run, by name, each with its tools' names: {"squeue": ["queue", ...]}."""
+        out = {}
+        for c in self.tools.values():
+            out.setdefault(c.program(), []).append(c.name)
+        return out
 
     def allow_auto(self, names):
         """The tools the user chose, when blessing, to run without asking (writes, any that use the network, and any

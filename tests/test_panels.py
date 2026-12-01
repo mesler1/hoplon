@@ -85,7 +85,7 @@ class TestFound(Core):
 
     def gate(self):
         gate = G.Gate.__new__(G.Gate)
-        gate.external, gate.external_origin, gate.set_tools = {}, {}, {}
+        gate.external, gate.external_origin, gate.external_cost, gate.set_tools = {}, {}, {}, {}
         gate.cfg, gate.audit = self.cfg, G.Audit(self.path("a.log"))
         return gate
 

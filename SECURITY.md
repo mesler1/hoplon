@@ -191,6 +191,8 @@ whole of what the model and the user's panes can run.
   where it was found (`from ~/.config/hoplon/tools/slurm`). hoplon uses the first set of a name it finds, and when
   a later directory holds one of the same name, listings say it is hidden, so a copy you didn't mean to use doesn't
   pass for the one you blessed unnoticed. A panel's function names its panel only if its tool name matches.
+  A proposed command whose program an enabled set has a tool for says so on its card (`the slurm tool set has
+  squeue: slurm › queue`), escaped like the rest; the note only shows, and changes nothing about the command.
   Output is masked for the endpoint key and secret patterns, cut, and escaped wherever it is shown.
 - **No options.** No parameter value may start with `-`, whatever its pattern says, so the model can't pass the program an option
   (another cluster, an output file, a format). A pattern, enum value or number range that would allow one is

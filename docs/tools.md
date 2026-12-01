@@ -143,6 +143,46 @@ sandbox output, and escaped wherever it is shown. `tools/slurm/` has `sinfo`, `s
 `sacct` tools, all read-only; it is one example, and you can write your own. Over JSON, see the
 `tool_sets`, `tool_set` and `run` messages in the [JSON protocol](json-protocol.md).
 
+## Which route the model takes
+
+Whenever someone can approve what runs (not in a work session), each tool the model is offered ends its
+description with a cost, worked out from what hoplon already knows of it, not from a field the set fills in:
+
+| Cost | Tools |
+| --- | --- |
+| 0 | `read_file`, `list_dir`, `search_files`; an offline `run_in_sandbox`; a tool set's `read` tool that runs without asking (as you, no network, or one you let run when blessing); a panel's `context`, and a function that doesn't change anything |
+| 1 | `write_file`, `edit_file`; `run_in_sandbox` with the network on; any other tool set's tool (a write, or one that uses the network or runs as another user and asks); a panel's function that changes something; any other tool a wrapper registers |
+| 2 | `propose_command`: an open command, which you run live, outside any sandbox |
+
+A description then ends, for example, `... read-only; connects to the Slurm controller, slurmctld; the user
+is asked first) [cost 1]`. The system prompt says what the numbers mean in a few lines, and that the model
+should use the cheapest route that can do the job: first a tool set's read-only tools, then a panel's context,
+then its functions (naming only those that are on), and `propose_command` only for what no tool covers, saying
+so. If the cost-0 route isn't getting anywhere after a few tries, it should stop and ask you, saying what it
+tried. With a set on, it is also told which programs each set's tools run (`slurm: sinfo, squeue, scontrol,
+sacct`, from each tool's fixed `argv`; a tool run through `sudo` counts as the program it runs).
+
+So you can tell when the model chose a command over a tool you have, a command card whose program an enabled
+set covers says so, under the command, in hoplon-tui and the REPL:
+
+```
+$ squeue -u alice
+the slurm tool set has squeue: slurm › queue, slurm › queue_user, slurm › queue_partition
+```
+
+hoplon finds the programs a command runs by a best guess at the shell (the first word of each part of a
+pipeline or list, past `sudo`, `env`, `watch`, `timeout` and the like). It is only a note: the command runs
+exactly as before when you run it, and a set that is off adds none.
+
+## Writing a tool set
+
+A few narrow tools beat one wide one. Write a tool for each common case, with its options fixed in `argv`
+(`queue_user` and `queue_partition`, not `squeue` with free arguments), so each one is easy to bless, and a
+read tool that runs without asking is the route the model takes first. Choose the output for the model, not
+for a person: dense and complete (one line per item, fixed fields with a separator such as `|`, no headers,
+colour or padding), and not so much that it crowds the context (filter, limit lines or a time window, and set
+`max_output`). `tools/slurm/` is written this way. The `hoplon-tools` skill follows the same rules.
+
 ## Tool sets in hoplon-tui
 
 `/tools` lists the tool sets hoplon found, each with where it was found, any copy it hides, and each of its tools:

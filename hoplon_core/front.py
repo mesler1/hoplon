@@ -67,6 +67,8 @@ class PlainUI:
         note = non_ascii_line(p.fields["command"])
         if note:
             self.out.write(note + "\n")
+        for ln in covered_lines(p.fields):
+            self.out.write(f"    {ln}\n")
         self.out.flush()
 
     def show_auto(self, p):
@@ -116,6 +118,9 @@ def place(kind, fields):
     return f"{where_path(sandbox_info())}/{run}" if run else {"tool": "▲ runs live"}.get(kind, "")
 
 
+COVERED_SHOWN = 3       # a tool set's tools named beside a command that runs the same program; the rest are counted
+
+
 def tool_label(ev):
     """A proposal's tool and where it comes from, short, as hoplon-tui's cards say it: slurm › queue (tool set),
     gpu › stats (panel), read_file (built-in), command (open)."""
@@ -125,6 +130,18 @@ def tool_label(ev):
             "open": lambda: "command (open)",
             "registered": lambda: f"{one('tool')} (registered)",
             "builtin": lambda: f"{one('tool')} (built-in)"}.get(ev.get("origin"), lambda: one("kind"))()
+
+
+def covered_lines(fields):
+    """What a command proposal's card says for each program a tool set that is on has tools for (its "covered"):
+    the slurm tool set has squeue: slurm › queue, slurm › queue_user. Display only: the user still decides."""
+    out = []
+    for c in fields.get("covered") or []:
+        name, tools = one_line(str(c.get("set", "?")))[0], [one_line(str(t))[0] for t in c.get("tools") or []]
+        out.append(f"the {name} tool set has {one_line(str(c.get('program', '?')))[0]}: "
+                   + ", ".join(f"{name} › {t}" for t in tools[:COVERED_SHOWN])
+                   + (f" (and {len(tools) - COVERED_SHOWN} more)" if len(tools) > COVERED_SHOWN else ""))
+    return out
 
 
 def tool_flag(t):
@@ -214,7 +231,8 @@ class TtyUI(PlainUI):
         cmd = show_exact(p.fields["command"])
         note = non_ascii_line(p.fields["command"])
         self.out.write(f"\n\033[1m{tagged(p.kind, p.fields)}Proposed command [{p.id}]\033[0m: {one_line(p.fields['reason'])[0]}\n\n    {cmd}\n"
-                       + (note + "\n" if note else "") +
+                       + (note + "\n" if note else "")
+                       + "".join(f"    {ln}\n" for ln in covered_lines(p.fields)) +
                        "\nPaste it into your shell, or type :run to review and run it.\n")
         self.out.flush()
 
