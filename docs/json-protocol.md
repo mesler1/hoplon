@@ -6,8 +6,8 @@ still enforces its own rules: blessing, coding-mode refusals, masking. Text from
 arrives as it is, so the wrapper must escape it before it displays it.
 
 hoplon's first line is `hello`. It has `protocol` (2; it goes up when a message or field is renamed, removed or
-changes meaning, not when one is added, and 2 is the rename of command sets to tool sets), `version` (the release, such as `2.0.0`; run from a git checkout,
-also the commit, such as `2.0.0+86272a2`, with `.dirty` when tracked files have changes), `bundle` (the sha256 of the hoplon that is running,
+changes meaning, not when one is added, and 2 is the rename of command sets to tool sets), `version` (the release, such as `3.0.0`; run from a git checkout,
+also the commit, such as `3.0.0+86272a2`, with `.dirty` when tracked files have changes), `bundle` (the sha256 of the hoplon that is running,
 as `hoplon --bundle` prints it; in remote mode, of the bytes the host received), `features`, `endpoint` (`name`, `base_url`, `model`, and `alias`: the endpoint's name for that model, or `null`),
 `context` (`used`, `limit` and `source`: see below), `profile` (its `name` and `description`, and its `layout` when it sets one), `session`, `resumed`, `coding`, `coding_from`, `coding_override`, `cwd`, `sandbox`,
 `unsupported` (a sentence, or `null`: when hoplon itself is in a container, as `sandbox` says, it says that this is not a supported way to run hoplon and that the model's sandboxed runs and work sessions won't work there; show it once, with the banner; `runner`'s `problem` is the same sentence),
