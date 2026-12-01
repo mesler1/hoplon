@@ -140,7 +140,8 @@ writes the files and stops, and blessing them stays your step.
 
 A tool's output is redacted for your endpoint key and common secret patterns, cut like
 sandbox output, and escaped wherever it is shown. `tools/slurm/` has `sinfo`, `squeue`, `scontrol show` and
-`sacct` tools, all read-only; it is one example, and you can write your own. Over JSON, see the
+`sacct` tools, and `tools/man/` has `man -k`, `man -f` and `man [section] page` tools, all read-only; they are
+examples, and you can write your own. Over JSON, see the
 `tool_sets`, `tool_set` and `run` messages in the [JSON protocol](json-protocol.md).
 
 ## Which route the model takes
