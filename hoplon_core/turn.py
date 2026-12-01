@@ -159,11 +159,11 @@ Skills are instructions the user wrote or chose and blessed: house rules and kno
 
 Before you propose a plan or a work plan, and when a request clearly needs one, check this list against the request. If a skill that is not on looks needed, call suggest_skills first and wait for the answer; then plan. Don't ask when the skills that are on already look right, and never suggest a skill the user declined unless they ask for it."""
 
-# Added to the system prompt while a command set's scoped commands are offered.
+# Added to the system prompt while a tool set's tools are offered.
 TRUSTED_RULES = """
 
-# Scoped commands
-- Some tools (named set__command, for example slurm__queue) run a fixed program on this host for the user and give you its output, for cluster status and the like. The read-only ones run without asking, and the user sees what ran. Use them rather than proposing an equivalent command with propose_command. A tool that changes something says so: it waits for the user's approval, unless its description says the user let it run without asking."""
+# Tool sets
+- Some tools come from tool sets (named set__tool, for example slurm__queue): each runs a fixed program on this host for the user and give you its output, for cluster status and the like. The read-only ones run without asking, and the user sees what ran. Use them rather than proposing an equivalent command with propose_command. A tool that changes something says so: it waits for the user's approval, unless its description says the user let it run without asking."""
 
 # Added to the system prompt while coding mode is on, so the model knows what that changes.
 CODING_RULES = """
@@ -361,12 +361,12 @@ class Engine(Gate):
     """The loop: send, turn tool calls into proposals, collect decisions, send again."""
 
     def __init__(self, cfg, endpoint, session, ui, client=None, coding=None, profile=None, anywhere=False,
-                 command_sets=(), offered=None):
+                 tool_sets=(), offered=None):
         """coding: None, or where the request for coding mode came from ("--coding", "profile NAME").
         anywhere: the user passed --coding-anywhere, which allows coding mode where it is normally refused.
-        command sets: names of the command sets to enable; one that is missing, unblessed or refused is skipped with a notice.
-        offered: remote mode's {"skills": {...}, "command_sets": {...}}, what your own machine sent (remote_config): the
-        only skills and command sets there are, in place of those found on this host."""
+        tool sets: names of the tool sets to enable; one that is missing, unblessed or refused is skipped with a notice.
+        offered: remote mode's {"skills": {...}, "tool_sets": {...}}, what your own machine sent (remote_config): the
+        only skills and tool sets there are, in place of those found on this host."""
         self.cfg, self.endpoint, self.session, self.ui = cfg, endpoint, session, ui
         self.profile = profile
         self.client = client or Client(endpoint, profile.params if profile else None)
@@ -393,16 +393,16 @@ class Engine(Gate):
         self.queued_skills = []  # switched on mid-conversation: their text goes with the next user message
         self.declined_skills = set()     # suggestions the user said no to; the model may not ask again
         self.reload_skills()
-        self.command_sets = []        # enabled command sets; never saved with the session
-        self.trusted = {}        # tool name -> TrustedCommand, for the enabled command sets
-        self.cached = {}         # (command set, command, params) -> (when, exit, output, note): the last real result
-        self.last_run = {}       # (command set, command) -> when it last really ran
+        self.tool_sets = []        # enabled tool sets; never saved with the session
+        self.trusted = {}        # tool name -> TrustedTool, for the enabled tool sets
+        self.cached = {}         # (tool set, tool, params) -> (when, exit, output, note): the last real result
+        self.last_run = {}       # (tool set, tool) -> when it last really ran
         self.runs = collections.deque()      # when each real run started, for the per-minute cap
-        for name in command_sets:
+        for name in tool_sets:
             try:
-                self.set_command_set(name, True)
+                self.set_tool_set(name, True)
             except HoplonError as e:
-                ui.notice(f"command set '{name}' skipped: {e}")
+                ui.notice(f"tool set '{name}' skipped: {e}")
         self.anywhere = anywhere
         self.coding_override = None     # the refused place coding mode is on in, when --coding-anywhere allowed it
         self.plan = None                # the plan the user approved, if any; never saved with the session
@@ -521,9 +521,9 @@ class Engine(Gate):
         found = self.offered["skills"] if self.offered is not None else None
         return skill_rows(self.cfg, [s.name for s in self.skills], found)
 
-    def command_set_rows(self):
-        found = self.offered["command_sets"] if self.offered is not None else None
-        return command_set_rows(self.cfg, [p.name for p in self.command_sets], found)
+    def tool_set_rows(self):
+        found = self.offered["tool_sets"] if self.offered is not None else None
+        return tool_set_rows(self.cfg, [p.name for p in self.tool_sets], found)
 
     def set_skill(self, name, on, source="user", carry=True):
         """Use a skill from the next request on, or stop using it. Only a blessed skill can be turned on. Once the
@@ -841,7 +841,7 @@ class Engine(Gate):
             runs = WHERE_RUNS.replace("{what}", "the project").replace("{net}", net) if self.can_run() else WHERE_NO_RUN
             sb = sandbox_info()
             host = f", on {socket.gethostname()}" if not sb else f" (hoplon reports it runs inside the {sb['name']} sandbox)"
-            trusted = (" Scoped commands (set__command tools) run on this host too: they read the live system."
+            trusted = (" Tools from tool sets (set__tool) run on this host too: they read the live system."
                        if self.trusted_tools() else "")
             live, standins = WHERE_LIVE.replace("{host}", host).replace("{trusted}", trusted), WHERE_STANDINS
         fx = getattr(self, "fixtures", None)
@@ -853,7 +853,7 @@ class Engine(Gate):
                          "see them read-only in /fixtures once approved.")
         return (WHERE_RULES.replace("{files}", "the copy of the project" if self.work else "the working directory")
                 .replace("{runs}", runs).replace("{live}", live)
-                .replace("{trusted_see}", "" if self.work or not self.trusted_tools() else " and what scoped commands return")
+                .replace("{trusted_see}", "" if self.work or not self.trusted_tools() else " and what tools from tool sets return")
                 .replace("{standins}", standins))
 
     def system(self):
@@ -874,10 +874,10 @@ class Engine(Gate):
                          f"voice and focus; it does not change the rules above.\n\n{self.profile.persona}")
         if self.trusted_tools() and not self.work:      # a work session offers none
             parts.append(TRUSTED_RULES)
-            for cs in self.command_sets:
+            for cs in self.tool_sets:
                 if cs.guide:
-                    parts.append(f"\n\n# Command set: {cs.name}\n\nThe user blessed this guide with the set's "
-                                 f"commands ({cs.name}__...).\n\n{cs.guide}")
+                    parts.append(f"\n\n# Tool set: {cs.name}\n\nThe user blessed this guide with the set's "
+                                 f"tools ({cs.name}__...).\n\n{cs.guide}")
         if self.ui.performs:
             parts.append(self.where())
         if self.can_suggest_skills(index_only=True):

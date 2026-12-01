@@ -5,7 +5,7 @@ Each claim names a function or method in a part under `hoplon_core/`, and a test
 truly shows a claim, the row says `none`, and the last section lists those rows.
 
 To audit hoplon, read `hoplon_core/gate.py` first: it alone decides whether anything happens. Then read the
-handlers it calls: `files.py`, `commands.py` and `sandbox.py`. Then read `docs/json-protocol.md`, for what a
+handlers it calls: `files.py`, `tools.py` and `sandbox.py`. Then read `docs/json-protocol.md`, for what a
 wrapper may send. `tests/test_parts.py` holds the structure. The gate touches nothing, only the places it lists
 touch the system, and each part uses only the parts before it.
 
@@ -54,26 +54,26 @@ touch the system, and each part uses only the parts before it.
 | A turn pauses after `max_steps` steps nobody decided | `turn.py: Engine.loop` | `test_steps.TestSteps.test_unattended_steps_pause_at_max_steps` |
 | Without a terminal or JSON mode, nothing is performed | `front.py: PlainUI.decide` | `test_hoplon.TestEndToEnd.test_plain_mode_performs_nothing` |
 
-### Scoped commands (command sets)
+### Tools (tool sets)
 
 | Claim | Kept by | Shown by |
 | --- | --- | --- |
-| A changed command set is refused | `commands.py: CommandSet.__init__`<br>`commands.py: command_set_status` | `test_commands.TestBlessing.test_blessed_is_enabled_and_changes_are_refused` |
-| A value fills one argument; no shell | `commands.py: TrustedCommand.build`<br>`commands.py: run_program` | `test_commands.TestRunning.test_a_loose_value_stays_one_argument` |
-| Values that break the rules are refused, not cleaned | `commands.py: TrustedParam.check` | `test_commands.TestRunning.test_awkward_values_are_refused_and_nothing_runs` |
-| A path is resolved, then checked | `commands.py: TrustedParam.check_path` | `test_commands.TestManifest.test_a_path_is_resolved_then_checked` |
-| No value may start with `-` | `commands.py: TrustedParam.check`<br>`commands.py: TrustedParam.__init__` | `test_commands.TestManifest.test_option_like_values_are_refused_whatever_the_pattern` |
-| The program is found in `search`, never `PATH` | `commands.py: trusted_binary` | `test_commands.TestBinary.test_resolved_from_search_never_from_path` |
-| A program replaced after loading is refused | `commands.py: TrustedCommand.changed`<br>`gate.py: Gate.run_trusted` | `test_commands.TestRunning.test_a_program_that_changed_is_refused` |
-| The environment is minimal | `commands.py: TrustedCommand.env` | `test_commands.TestBinary.test_the_environment_is_minimal` |
-| `PATH` and `LD_*` can't be listed; `access` is required | `commands.py: CommandSet.parse`<br>`commands.py: TrustedCommand.__init__` | `test_commands.TestManifest.test_limits_search_env_and_pane` |
-| A run past its time limit is killed | `commands.py: run_program` | `test_commands.TestRunning.test_timeout_kills_the_program` |
-| A write asks every time | `gate.py: Gate.standing` | `test_commands.TestRunning.test_not_read_only_asks_every_time` |
-| A command that uses the network asks, reads too | `commands.py: TrustedCommand.plain` | `test_commands.TestBlessing.test_a_command_that_uses_the_network_asks_even_to_read` |
-| A command run as root asks, reads too, and is listed apart | `commands.py: TrustedCommand.plain`<br>`commands.py: CommandSet.summary` | `test_commands.TestBlessing.test_a_command_run_as_root_is_listed_apart_and_asks_even_to_read` |
-| A run you ask for won't run a root command that asks | `gate.py: Gate.run_user` | none |
-| Output is masked for the endpoint key | `gate.py: Gate.run_trusted` | `test_commands.TestRunning.test_the_endpoint_key_is_masked` |
-| A panel opens only once blessed, as a whole directory | `commands.py: panel_rows`<br>`config.py: bless` | `test_panels.TestFound.test_listed_with_its_state_and_blessed_as_a_whole` |
+| A changed tool set is refused | `tools.py: ToolSet.__init__`<br>`tools.py: tool_set_status` | `test_tools.TestBlessing.test_blessed_is_enabled_and_changes_are_refused` |
+| A value fills one argument; no shell | `tools.py: TrustedTool.build`<br>`tools.py: run_program` | `test_tools.TestRunning.test_a_loose_value_stays_one_argument` |
+| Values that break the rules are refused, not cleaned | `tools.py: TrustedParam.check` | `test_tools.TestRunning.test_awkward_values_are_refused_and_nothing_runs` |
+| A path is resolved, then checked | `tools.py: TrustedParam.check_path` | `test_tools.TestManifest.test_a_path_is_resolved_then_checked` |
+| No value may start with `-` | `tools.py: TrustedParam.check`<br>`tools.py: TrustedParam.__init__` | `test_tools.TestManifest.test_option_like_values_are_refused_whatever_the_pattern` |
+| The program is found in `search`, never `PATH` | `tools.py: trusted_binary` | `test_tools.TestBinary.test_resolved_from_search_never_from_path` |
+| A program replaced after loading is refused | `tools.py: TrustedTool.changed`<br>`gate.py: Gate.run_trusted` | `test_tools.TestRunning.test_a_program_that_changed_is_refused` |
+| The environment is minimal | `tools.py: TrustedTool.env` | `test_tools.TestBinary.test_the_environment_is_minimal` |
+| `PATH` and `LD_*` can't be listed; `access` is required | `tools.py: ToolSet.parse`<br>`tools.py: TrustedTool.__init__` | `test_tools.TestManifest.test_limits_search_env_and_pane` |
+| A run past its time limit is killed | `tools.py: run_program` | `test_tools.TestRunning.test_timeout_kills_the_program` |
+| A write asks every time | `gate.py: Gate.standing` | `test_tools.TestRunning.test_not_read_only_asks_every_time` |
+| A tool that uses the network asks, reads too | `tools.py: TrustedTool.plain` | `test_tools.TestBlessing.test_a_tool_that_uses_the_network_asks_even_to_read` |
+| A tool run as root asks, reads too, and is listed apart | `tools.py: TrustedTool.plain`<br>`tools.py: ToolSet.summary` | `test_tools.TestBlessing.test_a_tool_run_as_root_is_listed_apart_and_asks_even_to_read` |
+| A run you ask for won't run a root tool that asks | `gate.py: Gate.run_user` | none |
+| Output is masked for the endpoint key | `gate.py: Gate.run_trusted` | `test_tools.TestRunning.test_the_endpoint_key_is_masked` |
+| A panel opens only once blessed, as a whole directory | `tools.py: panel_rows`<br>`config.py: bless` | `test_panels.TestFound.test_listed_with_its_state_and_blessed_as_a_whole` |
 | A locked panel's tools are refused without reaching it | `tui/features/panels.py: Panels.external` | `test_panels.TestFeature.test_the_model_reaches_nothing_while_it_is_locked` |
 | An unlocked panel's changing function asks each time | `tui/features/panels.py: Panels.external`<br>`tui/conversation.py: Model.decide` | `test_panels.TestFeature.test_a_changing_function_asks_and_a_decline_reaches_neither` |
 | Locking a panel takes its tools back | `gate.py: Gate.unregister`<br>`tui/features/panels.py: Panels.sync` | `test_panels.TestFeature.test_locking_takes_the_tools_back` |
@@ -161,8 +161,8 @@ touch the system, and each part uses only the parts before it.
 | --- | --- | --- |
 | `key_env`, `key_file`, `proxy` and other URLs are refused | `config.py: remote_config` | `test_remote_config.TestRemoteConfigLine.test_refusals` |
 | The export carries no key, headers or proxy | `config.py: export_remote` | `test_remote_config.TestRemoteConfigExport.test_exports_without_key_headers_or_proxy` |
-| Skills and command sets are built from the bytes sent | `config.py: remote_items` | `test_remote_config.TestRemoteConfigLine.test_items_are_made_from_the_bytes_sent` |
-| A hash that differs refuses the whole config | `config.py: remote_items` | `test_remote.TestCommandSetsAndSkills.test_a_changed_file_in_the_config_line_is_refused` |
+| Skills and tool sets are built from the bytes sent | `config.py: remote_items` | `test_remote_config.TestRemoteConfigLine.test_items_are_made_from_the_bytes_sent` |
+| A hash that differs refuses the whole config | `config.py: remote_items` | `test_remote.TestToolSetsAndSkills.test_a_changed_file_in_the_config_line_is_refused` |
 | A remote session is not resumed locally | `turn.py: Session.open` | `test_remote_config.TestRemoteConfigLine.test_a_remote_session_is_not_resumed_by_hoplon_here` |
 | `hello` names the bundle that ran | `front.py: running_bundle` | `test_remote.TestBundle.test_hello_names_the_bundle_that_was_sent` |
 | No file in the remote directory runs before the bundle is hashed | `tui/remote.py: bootstrap_command` | `test_remote.TestEndToEnd.test_a_module_in_the_directory_it_starts_in_does_not_run` |
@@ -218,8 +218,8 @@ touch the system, and each part uses only the parts before it.
 | A streamed reply is capped | `client.py: Client._stream` | `test_masking.TestReplyCap.test_oversized_streamed_reply` |
 | Masking runs in linear time | `base.py: redact` | `test_masking.TestSpeed.test_redact_is_fast_on_adversarial_input` |
 | Images are bounded: size, sides, per message, per conversation | `images.py: read_image`<br>`turn.py: Engine.attach_image` | `test_images.TestEngine.test_a_conversation_holds_a_bounded_amount` |
-| A live command past `live_timeout` is stopped: TERM, then KILL | `commands.py: run_program`<br>`sandbox.py: run_in_shell`<br>`gate.py: Gate.live_limit` | `test_live_timeout.TestRunProgram.test_a_program_that_ignores_term_is_killed` |
-| A process holding a live command's output can't hold it up | `commands.py: run_program` | `test_live_timeout.TestRunProgram.test_a_child_that_keeps_the_output_open_does_not_hold_it_up` |
+| A live command past `live_timeout` is stopped: TERM, then KILL | `tools.py: run_program`<br>`sandbox.py: run_in_shell`<br>`gate.py: Gate.live_limit` | `test_live_timeout.TestRunProgram.test_a_program_that_ignores_term_is_killed` |
+| A process holding a live command's output can't hold it up | `tools.py: run_program` | `test_live_timeout.TestRunProgram.test_a_child_that_keeps_the_output_open_does_not_hold_it_up` |
 | A card's command past its limit is stopped, never the shell | `tui/conversation.py: App.limit_run`<br>`tui/conversation.py: foreground_job` | `test_tui.TestHoplonTui.test_a_card_command_given_a_limit_is_stopped_at_it_and_the_shell_goes_on` |
 | A plan step run on its own is held to `live_timeout`; a card you run has no limit unless you give one | `tui/conversation.py: App.start_run` | `test_tui.TestLiveLimit.test_a_plan_step_gets_live_timeout_and_a_card_you_run_has_no_limit` |
 
@@ -258,7 +258,7 @@ touch the system, and each part uses only the parts before it.
 - 1: Each share is logged by size and sha256
 - 2: Odd model names are left out, the list is capped
 - 3: New files get no execute bit
-- 3: A run you ask for won't run a root command that asks
+- 3: A run you ask for won't run a root tool that asks
 - 4: Credentials in `base_url` are refused
 - 7: An edit that can't be previewed is not applied
 - 8: Blessing needs a terminal

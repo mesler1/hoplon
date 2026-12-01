@@ -80,7 +80,7 @@ class TestTable(unittest.TestCase):
         grant = re.search(r"\n    def grant\(self, p, rule\):\n(?:        .*\n|\n)+", src).group(0)
         rest = src.replace(grant, "")
         hits = [m.group(0) for m in re.finditer(r"\b(\w+)\.auto\s*(?:,[^=\n]*)?=(?!=)[^\n]*", rest)
-                if m.group(1) not in ("c", "self")]   # TrustedCommand.auto (c, self) is what a set allows, not a grant
+                if m.group(1) not in ("c", "self")]   # TrustedTool.auto (c, self) is what a set allows, not a grant
         self.assertEqual(hits, [])
         self.assertIn("self.auto = False", src)          # a Proposal starts asking
 
@@ -232,7 +232,7 @@ class TestFrontCommands(unittest.TestCase):
     # A form of each command as the REPL takes it. Its fields must be ones the JSON check accepts, so the two
     # front ends can't drift into taking different things.
     FORMS = {"coding": "on", "edits": "reset", "network": "", "fixtures": "add a.txt", "leftovers": "",
-             "skills": "", "skill": "x on", "command_sets": "", "command_set": "x off", "models": "",
+             "skills": "", "skill": "x on", "tool_sets": "", "tool_set": "x off", "models": "",
              "model": "m", "clear": "", "compact": "-e", "not_secret": "a.txt", "panels": "", "profile": "save mine", "merge": "diff"}
 
     def test_each_repl_form_is_a_message_json_accepts(self):

@@ -16,7 +16,7 @@ from test_hoplon import G  # noqa: E402
 ROOT = os.path.join(os.path.dirname(os.path.abspath(G.__file__)), "hoplon_core")
 
 # The handlers: the parts that carry out the four requests (GATE_REQUESTS). Touching the system is their job.
-HANDLERS = {"files", "images", "client", "commands", "sandbox"}
+HANDLERS = {"files", "images", "client", "tools", "sandbox"}
 
 # Everywhere else that touches the system: the function, exactly what it may call, and why. The gate is not here,
 # and must never be: it decides, and the handlers perform.

@@ -1,6 +1,6 @@
 """/profile: the running profile, what this session changed in it, and saving those changes (hoplon saves).
 
-  /profile              the profile and its unsaved changes: skills, command sets, model and coding mode
+  /profile              the profile and its unsaved changes: skills, tool sets, model and coding mode
   /profile save [NAME]  save them into ~/.config/hoplon/profiles/NAME.json, blessed at once (they are your own choices);
                         with a NAME, a new profile from this session, which then goes on as that profile
   /profile edit         the profile in your editor, then hoplon --bless in a popup, then its persona from your next

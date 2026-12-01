@@ -161,13 +161,13 @@ def view(st, w, sel):
              (" " + ("" if blessed else s.get("status", "")), R if s.get("status") == "changed" else Q)], i)
         if i == sel and not blessed:
             add([(fit(f"  bless: hoplon --bless {clean(s.get('path', ''))}", w), Q)], i)
-    sets = st.get("command_sets") or []
+    sets = st.get("tool_sets") or []
     if sets:
-        head("COMMANDS")
+        head("TOOLS")
         for pl in sets[:8]:
-            add([(fit(clean(pl.get("name", "?")) + (" · /commands %s pane" % clean(pl.get("name", "?"))
+            add([(fit(clean(pl.get("name", "?")) + (" · /tools %s pane" % clean(pl.get("name", "?"))
                                                     if pl.get("pane") else ""), w), D)])
-            add([(fit("  " + ", ".join(clean(c) for c in pl.get("commands") or []), w), Q)])
+            add([(fit("  " + ", ".join(clean(c) for c in pl.get("tools") or []), w), Q)])
     panels = st.get("panels") or []
     if panels:
         head("PANELS")

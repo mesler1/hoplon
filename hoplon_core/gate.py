@@ -3,10 +3,10 @@
 # GATE_REQUESTS (the four things that cross out of hoplon), AUTO_RULES (the only ways one is approved without
 # asking), Proposal, the proposal kinds, and Gate, which turns a tool call into a proposal, decides it (asks, approves
 # by a rule through standing and grant, or refuses) and performs what was accepted through the handlers: files.py,
-# commands.py and sandbox.py. (The fourth request, what goes to the model, is sent by the turn loop through
+# tools.py and sandbox.py. (The fourth request, what goes to the model, is sent by the turn loop through
 # client.py.) This part touches nothing itself; tests/test_parts.py holds it to that.
 #
-# Uses: base, files, commands, sandbox
+# Uses: base, files, tools, sandbox
 
 # --------------------------------------------------------------------------
 # Proposals
@@ -92,7 +92,7 @@ class Proposal:
 # (it is only shown, the front end answers it, or it moves a work session along). See #44.
 GATE_REQUESTS = {
     "run": ("a command in the model's sandbox, on a throwaway copy of the project", "Sandbox.run"),
-    "scoped": ("a command from a blessed command set, on the live system", "Gate.run_trusted"),
+    "tool": ("a tool from a blessed tool set, on the live system", "Gate.run_trusted"),
     "edit": ("a change to a file in the project: an edit or a write", "Workdir.write"),
     "model": ("what goes to the model endpoint, including what the file tools read for it", "Client.chat"),
 }
@@ -103,8 +103,8 @@ AUTO_RULES = {
     "offline_run": "a sandboxed run with the network off",
     "coding_read": "coding mode: a read, listing or search of what isn't hidden or secret-looking",
     "plan_read": "a read or listing the approved plan names",
-    "plain_command": "a scoped command that says read, uses no network and runs as you",
-    "blessed_auto": "a scoped command you let run without asking when you blessed its set",
+    "plain_tool": "a tool that says read, uses no network and runs as you",
+    "blessed_auto": "a tool you let run without asking when you blessed its set",
     "work_copy": "an edit or write to a work session's copy, on its own branch",
     "approved_file": "an edit or write to a file you already approved one for (edits: approved-files)",
     "work_step": "finishing or retrying a work item, which only moves the work session along",
@@ -140,7 +140,7 @@ PROPOSAL_KINDS = {k.name: k for k in (       # every kind of proposal there is; 
     Kind("finish", "finish_item", "build_finish", "perform_finish", rules=("work_step",)),
     Kind("retry", "retry_item", "build_retry", "perform_retry", rules=("work_step",)),
     Kind("external", None, "build_external", "perform_external", bulk=True, answered=True),
-    Kind("trusted", None, "build_trusted", "perform_trusted", "scoped", ("plain_command", "blessed_auto"), bulk=True),
+    Kind("trusted", None, "build_trusted", "perform_trusted", "tool", ("plain_tool", "blessed_auto"), bulk=True),
 )}
 BY_TOOL = {k.tool: k for k in PROPOSAL_KINDS.values() if k.tool}
 
@@ -160,7 +160,7 @@ class Halted(Exception):
 class Gate:
     """The gate's half of Engine: building proposals from tool calls, the policies that decide whether each
     one asks, is approved by a rule or is refused, and performing what was accepted through the handlers
-    (files.py, commands.py, sandbox.py). Engine (turn.py) is a Gate."""
+    (files.py, tools.py, sandbox.py). Engine (turn.py) is a Gate."""
 
     def set_coding(self, on, source=":coding"):
         if self.work and not on:
@@ -182,34 +182,34 @@ class Gate:
         self.coding_from = source if on else None
         self.audit.log("coding", on=on, source=source, cwd=os.getcwd(), override=self.coding_override)
 
-    def set_command_set(self, name, on):
-        """Offer a command set's scoped commands to the model and the user from the next request on, or stop. Only a
-        blessed command set whose programs can be trusted is turned on."""
+    def set_tool_set(self, name, on):
+        """Offer a tool set's tools to the model and the user from the next request on, or stop. Only a
+        blessed tool set whose programs can be trusted is turned on."""
         if on:
-            pl = (find_command_sets(self.cfg) if self.offered is None else self.offered["command_sets"]).get(name)
+            pl = (find_tool_sets(self.cfg) if self.offered is None else self.offered["tool_sets"]).get(name)
             if not pl:
-                raise HoplonError(f"command set '{name}' not found", EXIT_USAGE, "unknown_commands")
-            st = command_set_status(self.cfg, pl) if self.offered is None else "blessed"
+                raise HoplonError(f"tool set '{name}' not found", EXIT_USAGE, "unknown_tool_set")
+            st = tool_set_status(self.cfg, pl) if self.offered is None else "blessed"
             if st != "blessed":
-                raise HoplonError(f"command set '{name}' is {st}; read it, then: hoplon --bless {pl.path}", EXIT_USAGE,
+                raise HoplonError(f"tool set '{name}' is {st}; read it, then: hoplon --bless {pl.path}", EXIT_USAGE,
                                  "not_blessed")
             if pl.error:
-                raise HoplonError(f"command set '{name}': {pl.error}", EXIT_USAGE, "bad_commands")
-            clash = sorted(set(pl.tools()) & set(self.external))
+                raise HoplonError(f"tool set '{name}': {pl.error}", EXIT_USAGE, "bad_tool_set")
+            clash = sorted(set(pl.functions()) & set(self.external))
             if clash:
-                raise HoplonError(f"command set '{name}': a registered tool already has the name {clash[0]}", EXIT_USAGE,
-                                 "bad_commands")
+                raise HoplonError(f"tool set '{name}': a registered tool already has the name {clash[0]}", EXIT_USAGE,
+                                 "bad_tool_set")
             if self.offered is None:
                 pl.allow_auto(self.cfg.blessed().get(pl.path, {}).get("auto", []))
             missing = pl.resolve()
             if missing:
-                self.ui.notice(f"command set '{name}': {', '.join(missing)} left out, as the program isn't installed here")
-            self.command_sets = [p for p in self.command_sets if p.name != name] + [pl]
+                self.ui.notice(f"tool set '{name}': {', '.join(missing)} left out, as the program isn't installed here")
+            self.tool_sets = [p for p in self.tool_sets if p.name != name] + [pl]
         else:
-            self.command_sets = [p for p in self.command_sets if p.name != name]
-        self.trusted = {t: c for p in self.command_sets for t, c in p.tools().items()}
+            self.tool_sets = [p for p in self.tool_sets if p.name != name]
+        self.trusted = {t: c for p in self.tool_sets for t, c in p.functions().items()}
         self.session.usage = None   # the tools changed, so the last measured size no longer holds
-        self.audit.log("command_set", name=name, on=on)
+        self.audit.log("tool_set", name=name, on=on)
 
     def register(self, tools):
         added = []
@@ -220,7 +220,7 @@ class Gate:
             if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
                 raise HoplonError(f"bad tool name {name!r}")
             if name in INTRINSICS or name in self.trusted:
-                raise HoplonError(f"tool '{name}' collides with an intrinsic or command set tool")
+                raise HoplonError(f"tool '{name}' collides with an intrinsic or tool set tool")
             if not isinstance(desc, str) or not isinstance(params, dict):
                 raise HoplonError(f"tool '{name}' needs a description and a parameters object")
             self.external[name] = {"type": "function",
@@ -342,7 +342,7 @@ class Gate:
         return self.read_allowed([])
 
     def trusted_tools(self):
-        """The scoped commands on offer: only where someone can see what runs, as with run_in_sandbox."""
+        """The tools on offer: only where someone can see what runs, as with run_in_sandbox."""
         return dict(self.trusted) if self.ui.performs else {}
 
     # -- proposals
@@ -599,7 +599,7 @@ class Gate:
     def build_trusted(self, pid, call_id, args, reason, name):
         cmd = self.trusted[name]
         values = cmd.check(args)
-        p = Proposal(pid, "trusted", call_id, set=cmd.set, command=cmd.name, params=values,
+        p = Proposal(pid, "trusted", call_id, set=cmd.set, tool=cmd.name, params=values,
                      argv=cmd.shown(values), access=cmd.access, reason=cmd.describe, _cmd=cmd,
                      **({"as_user": cmd.as_user} if cmd.as_user else {}),
                      **({"network": cmd.reaches()} if cmd.reaches() else {}))
@@ -710,8 +710,8 @@ class Gate:
         the proposal to an approved plan. SECURITY.md describes each rule.
 
         offline_run: a sandboxed run with the network off. coding_read: in coding mode, a read, listing or search
-        that isn't hidden. plan_read: a read or listing an approved plan names. plain_command and blessed_auto: a
-        scoped command its set, or your blessing, lets run. work_copy: an edit in a work session's copy.
+        that isn't hidden. plan_read: a read or listing an approved plan names. plain_tool and blessed_auto: a
+        tool its set, or your blessing, lets run. work_copy: an edit in a work session's copy.
         approved_file: with edits approved-files, a further edit to a file you approved one for. work_step: a work
         session's own finish or retry. A read is read now, so a file that looks secret asks even so."""
         k, f = p.kind, p.fields
@@ -723,7 +723,7 @@ class Gate:
             return "work_step"
         if k == "trusted":
             cmd = f["_cmd"]
-            return None if not cmd.auto else "plain_command" if cmd.plain() else "blessed_auto"
+            return None if not cmd.auto else "plain_tool" if cmd.plain() else "blessed_auto"
         if k in ("read", "list"):
             parts = split_rel(f["path"]) if f["path"] not in (".", "./", "") else []
             rule = ("coding_read" if self.read_allowed(parts) else
@@ -1236,7 +1236,7 @@ class Gate:
         return {"let_through": list(let)} if isinstance(let, list) and let else {}
 
     def perform_trusted(self, p):
-        """Run an accepted scoped command for the model: the exit code and the output, redacted and clipped."""
+        """Run an accepted tool for the model: the exit code and the output, redacted and clipped."""
         r = self.run_trusted(p.fields["_cmd"], p.fields["params"], "model")
         if r["error"]:
             self.ui.result(p, "error", f"not run: {r['error']}", output="", exit=None)
@@ -1267,16 +1267,15 @@ class Gate:
         prof = getattr(self.profile, "live_timeout", None)
         return (prof if prof is not None else self.cfg.live_timeout) or None
 
-    def run_user(self, cset, command, params):
-        """A scoped command the user asked for (a wrapper's run message): the same checks and limits as the
+    def run_user(self, tset, tool, params):
+        """A tool the user asked for (a wrapper's run message): the same checks and limits as the
         model's. Raises HoplonError when it can't be asked for; otherwise returns run_trusted's result."""
-        cmd = next((c for p in self.command_sets if p.name == cset for c in p.commands.values() if c.name == command),
-                   None)
+        cmd = next((c for p in self.tool_sets if p.name == tset for c in p.tools.values() if c.name == tool), None)
         if not cmd:
-            raise HoplonError(f"no command {one_line(str(cset))[0]}.{one_line(str(command))[0]} in an enabled command set",
-                             EXIT_USAGE, "unknown_command")
+            raise HoplonError(f"no tool {one_line(str(tset))[0]}.{one_line(str(tool))[0]} in an enabled tool set",
+                             EXIT_USAGE, "unknown_tool")
         if cmd.as_user and not cmd.auto:
-            raise HoplonError(f"{one_line(cset)[0]}.{one_line(command)[0]} runs as {cmd.as_user}, so it asks every time: "
+            raise HoplonError(f"{one_line(tset)[0]}.{one_line(tool)[0]} runs as {cmd.as_user}, so it asks every time: "
                              "it can't be run from here", EXIT_USAGE, "asks")
         try:
             values = cmd.check(params)
@@ -1285,15 +1284,15 @@ class Gate:
         return self.run_trusted(cmd, values, "user")
 
     def run_trusted(self, cmd, values, source):
-        """Run a scoped command whose parameters are already checked. Refused, not run, when the program changed,
-        when the same command ran less than its min_interval ago, or after 30 real runs in a minute; a result
-        younger than the command's cache time is returned again instead. Returns {error, exit, output, note,
+        """Run a tool whose parameters are already checked. Refused, not run, when the program changed,
+        when the same tool ran less than its min_interval ago, or after 30 real runs in a minute; a result
+        younger than the tool's cache time is returned again instead. Returns {error, exit, output, note,
         cached (seconds, or None), ms, redacted}."""
         res = {"error": None, "exit": None, "output": "", "note": "", "cached": None, "ms": 0, "redacted": {}}
         limited = False
 
         def finish():
-            self.audit.log("trusted_run", set=cmd.set, command=cmd.name, params=values, source=source,
+            self.audit.log("trusted_run", set=cmd.set, tool=cmd.name, params=values, source=source,
                            exit=res["exit"], ms=res["ms"], bytes=len(res["output"].encode()),
                            cached=res["cached"] is not None, rate_limited=limited, binary=cmd.binary,
                            error=res["error"], redacted=res["redacted"], **({"note": res["note"]} if res["note"] else {}))

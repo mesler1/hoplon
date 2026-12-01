@@ -121,7 +121,7 @@ ALIAS_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")   # a name you give one 
 REMOTE_URL = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})((?:/[A-Za-z0-9._~-]+)*)")
 TOKEN_RE = re.compile(r"[0-9A-Fa-f]{32,128}")
 TOKEN_HEADER = "X-Hoplon-Token"
-PROFILE_KEYS = {"name", "description", "endpoint", "model", "persona", "skills", "commands", "params", "coding", "sandbox",
+PROFILE_KEYS = {"name", "description", "endpoint", "model", "persona", "skills", "tools", "params", "coding", "sandbox",
                 "edits", "work", "layout", "live_timeout"}
 LAYOUT_PANES = ("files", "panel", "shell")   # hoplon-tui's panes a profile's "layout" may show or hide
 LAYOUT_PANELS_MAX = 8
@@ -609,7 +609,7 @@ def bless_status(cfg, kind, path, h=None):
         return "unblessed"
     try:
         if h is None:
-            h = hash_skill(path)[0] if kind in ("skill", "command_set", "panel") else hash_file(path)
+            h = hash_skill(path)[0] if kind in ("skill", "tool_set", "panel") else hash_file(path)
     except (HoplonError, OSError):
         return "invalid"
     return "blessed" if h == entry.get("hash") else "changed"

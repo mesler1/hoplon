@@ -3,7 +3,7 @@
 # PlainUI, TtyUI and JsonUI present proposals; Repl is the terminal REPL and run_json the JSON Lines protocol;
 # FRONT_COMMANDS is the table of commands both have. Also the editor review, the pager, and main.
 #
-# Uses: base, images, commands, sandbox, config, leftovers, gate, turn
+# Uses: base, images, tools, sandbox, config, leftovers, gate, turn
 
 # --------------------------------------------------------------------------
 # Front ends
@@ -203,7 +203,7 @@ class TtyUI(PlainUI):
             args = ", ".join(f"{k}={v}" for k, v in f["params"].items())
             who = (f" AS {one_line(f['as_user'])[0].upper()}" if f.get("as_user") else "") + \
                 (f", connecting to {one_line(f['network'])[0]}" if f.get("network") else "")
-            eprint(f"  \u21b3 [{p.id}] {tagged(p.kind, f)}{one_line(f['set'])[0]}.{one_line(f['command'])[0]}({show_exact(args)}){who}: "
+            eprint(f"  \u21b3 [{p.id}] {tagged(p.kind, f)}{one_line(f['set'])[0]}.{one_line(f['tool'])[0]}({show_exact(args)}){who}: "
                    f"{show_exact(f['argv'])}")
         elif p.kind == "sandbox":
             eprint(f"  [{p.id}] {tagged(p.kind, p.fields)}sandbox, offline: {one_line(p.fields['reason'])[0]}\n    $ {show_exact(p.fields['command'])}")
@@ -252,7 +252,7 @@ class TtyUI(PlainUI):
                 head = (f"Run in the sandbox, with the network ON:\n    $ {show_exact(f['command'])}\n"
                         "It works on a throwaway copy of the project, but it could send what it reads anywhere.")
             elif p.kind == "trusted":
-                head = (f"Run {one_line(f['set'])[0]}.{one_line(f['command'])[0]} (a scoped command that "
+                head = (f"Run {one_line(f['set'])[0]}.{one_line(f['tool'])[0]} (a tool that "
                         + ("its set says only reads" if f.get("access") == "read" else "changes something")
                         + (f", AS {one_line(f['as_user'])[0].upper()}" if f.get("as_user") else "")
                         + (f", CONNECTING TO {one_line(f['network'])[0]}" if f.get("network") else "")
@@ -952,7 +952,7 @@ def named_on_off(text):
 
 
 def switch(what, key, sent, turn, rows):
-    """Switch a skill or command set on or off, and reply with the listing. In remote mode only what the user's own
+    """Switch a skill or tool set on or off, and reply with the listing. In remote mode only what the user's own
     machine sent can be used: anything else is refused here, before the engine."""
     def act(e, m, front):
         if front.remote and m["name"] not in e.offered[key]:
@@ -972,14 +972,14 @@ def turn_skill(e, name, on):
     e.session.save()
 
 
-def command_set_lines(rows):
+def tool_set_lines(rows):
     out = []
     for r in rows:
         out.append(f"{'*' if r['active'] else ' '} {one_line(r['name'])[0]:20} {r['status']:10} "
                    f"{one_line(r['description'])[0]}")
         path = one_line(shlex.quote(r["path"]))[0]
         out.append("    " + (path if r["blessed"] else f"to bless: hoplon --bless {path}"))
-    return out or ["no command sets found"]
+    return out or ["no tool sets found"]
 
 
 def panel_lines(rows):
@@ -1068,17 +1068,17 @@ FRONT_COMMANDS = {c.name: c for c in [
                  lambda e, m, r: [f"skill {one_line(m['name'])[0]} is {'on' if m['on'] else 'off'} from your next "
                                   "message"],
                  ":skill NAME on|off", "skill needs 'name' and 'on': true or false", reply="skills"),
-    FrontCommand("command_sets", nothing, lambda m: True,
-                 lambda e, m, front: {"command_sets": e.command_set_rows()},
-                 lambda e, m, r: command_set_lines(r["command_sets"]), ":command_sets", ""),
-    FrontCommand("command_set", named_on_off,
+    FrontCommand("tool_sets", nothing, lambda m: True,
+                 lambda e, m, front: {"tool_sets": e.tool_set_rows()},
+                 lambda e, m, r: tool_set_lines(r["tool_sets"]), ":tool_sets", ""),
+    FrontCommand("tool_set", named_on_off,
                  lambda m: isinstance(m.get("name"), str) and isinstance(m.get("on"), bool),
-                 switch("command set", "command_sets", "the profile's and default_commands",
-                        lambda e, name, on: e.set_command_set(name, on), lambda e: e.command_set_rows()),
-                 lambda e, m, r: [f"command set {one_line(m['name'])[0]} is {'on' if m['on'] else 'off'} from your "
+                 switch("tool set", "tool_sets", "the profile's and default_tools",
+                        lambda e, name, on: e.set_tool_set(name, on), lambda e: e.tool_set_rows()),
+                 lambda e, m, r: [f"tool set {one_line(m['name'])[0]} is {'on' if m['on'] else 'off'} from your "
                                   "next message"],
-                 ":command_set NAME on|off", "command_set needs 'name' and 'on': true or false",
-                 reply="command_sets"),
+                 ":tool_set NAME on|off", "tool_set needs 'name' and 'on': true or false",
+                 reply="tool_sets"),
     FrontCommand("profile", profile_words,
                  lambda m: all(m.get(k) is None or isinstance(m[k], bool) for k in ("save", "reload"))
                  and (m.get("name") is None or isinstance(m["name"], str)),
@@ -1172,10 +1172,10 @@ Commands (on an empty buffer):
   :clear          start over: the model forgets this conversation (the saved session keeps it)
   :skills         list skills, marking the ones in use
   :skill NAME on|off  use a blessed skill from the next message on, or stop using it
-  :command_sets   list command sets, marking the ones in use
-  :command_set NAME on|off  offer a blessed command set's scoped commands from the next message on, or stop
+  :tool_sets      list tool sets, marking the ones in use
+  :tool_set NAME on|off  offer a blessed tool set's tools from the next message on, or stop
   :bless PATH     bless a skill, endpoint or profile
-  :profile        the running profile and what this session changed in it (skills, command sets, model, coding)
+  :profile        the running profile and what this session changed in it (skills, tool sets, model, coding)
   :profile save [NAME]  save those into ~/.config/hoplon/profiles/NAME.json, blessed (NAME: a new profile)
   :merge [diff]   merge the last work session's branch into yours, once git finds no conflict; diff: look first
   :profile reload  after you edit and bless the profile: its persona from the next message on
@@ -1628,7 +1628,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                           "fixtures", "leftovers", "not_secret", "images", "panels",
                           "unregister_tools", "profile", "merge",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
-                          "models", "command_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress"],
+                          "models", "tool_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress"],
              "endpoint": engine.endpoint.info(), "context": engine.context_info(),
              "profile": dict({"name": engine.profile.name, "description": engine.profile.description},
                              **({"layout": engine.profile.layout} if engine.profile.layout else {}))
@@ -1642,14 +1642,14 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
              "live_timeout": engine.live_limit(),
              "runner": engine.box.info() if engine.box else None, "edits": engine.edits_info(),
              "skills": [s.name for s in engine.skills],
-             "command_sets": [p.name for p in engine.command_sets],
+             "tool_sets": [p.name for p in engine.tool_sets],
              "tools": list(INTRINSICS)})
     engine.audit.log("start", mode="json", bundle=ran, endpoint=engine.endpoint.info(),
                      profile=engine.profile.name if engine.profile else None, session=engine.session.id,
                      sandbox=engine.sandbox, where=engine.runs_in)
     for n in after_hello:
         ui.notice(n)
-    ui.emit({"type": "command_sets", "command_sets": engine.command_set_rows()})
+    ui.emit({"type": "tool_sets", "tool_sets": engine.tool_set_rows()})
 
     def turn(text, att, start=None):
         first = getattr(engine.client, "exchanges", 0) + 1
@@ -1737,7 +1737,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                 ui.error("run needs 'id': a string or a number, which the answer repeats", "bad_message")
                 continue
             try:
-                r = engine.run_user(msg.get("set"), msg.get("command"), msg.get("params", {}))
+                r = engine.run_user(msg.get("set"), msg.get("tool"), msg.get("params", {}))
             except HoplonError as err:
                 r = {"error": str(err)}
             if r["error"]:
@@ -1798,7 +1798,7 @@ def parse_args(argv):
     ap.add_argument("-S", "--session", help="keep the conversation in a named session (created or resumed)")
     ap.add_argument("--allow-session-endpoint-change", action="store_true",
                     help="allow this invocation to send saved context to a changed or unrecorded destination")
-    ap.add_argument("--commands", action="append", default=[], help="use a blessed command set (repeatable)")
+    ap.add_argument("--tools", action="append", default=[], help="use a blessed tool set (repeatable)")
     ap.add_argument("--coding", action="store_true", help="let the model read and list files here without asking")
     ap.add_argument("--coding-anywhere", action="store_true",
                     help="--coding, also where it is normally refused (your home directory, credential "
@@ -1808,14 +1808,14 @@ def parse_args(argv):
                     help="with --json: read the endpoint, profile and session token from the first line of stdin "
                          "(for hoplon-tui's remote mode)")
     ap.add_argument("--remote-config", action="store_true",
-                    help="print the resolved endpoint, profile, skills and command sets as one JSON line, without any key "
-                         "(for hoplon-tui's remote mode; takes -e, -p, -k and --commands)")
+                    help="print the resolved endpoint, profile, skills and tool sets as one JSON line, without any key "
+                         "(for hoplon-tui's remote mode; takes -e, -p, -k and --tools)")
     ap.add_argument("--bless", metavar="PATH",
-                    help="review and bless a skill or command set directory, endpoint or profile file")
+                    help="review and bless a skill or tool set directory, endpoint or profile file")
     ap.add_argument("--new-endpoint", action="store_true",
                     help="ask for an endpoint's details and write it to your config, for you to bless")
     ap.add_argument("--list-skills", action="store_true", help="list skills (with --json: as JSON)")
-    ap.add_argument("--list-commands", action="store_true", help="list command sets (with --json: as JSON)")
+    ap.add_argument("--list-tools", action="store_true", help="list tool sets (with --json: as JSON)")
     ap.add_argument("--list-endpoints", action="store_true", help="list endpoints (with --json: as JSON)")
     ap.add_argument("--list-profiles", action="store_true", help="list profiles (with --json: as JSON)")
     ap.add_argument("--list-sessions", action="store_true", help="list saved sessions (with --json: as JSON)")
@@ -1853,8 +1853,8 @@ def main(argv=None):
             return EXIT_OK if new_endpoint(cfg) else EXIT_ERROR
         if args.remote_config:
             if args.session:
-                raise HoplonError("--remote-config takes only -e, -p, -k and --commands", EXIT_USAGE)
-            print(json.dumps(export_remote(cfg, args.profile, args.endpoint, args.skill, args.commands)))
+                raise HoplonError("--remote-config takes only -e, -p, -k and --tools", EXIT_USAGE)
+            print(json.dumps(export_remote(cfg, args.profile, args.endpoint, args.skill, args.tools)))
             return EXIT_OK
         if args.list_skills:
             rows = skill_rows(cfg)
@@ -1863,10 +1863,10 @@ def main(argv=None):
             else:
                 print("\n".join(skill_lines(rows)))
             return EXIT_OK
-        if args.list_commands:
-            rows = command_set_rows(cfg)
+        if args.list_tools:
+            rows = tool_set_rows(cfg)
             if args.json:
-                print(json.dumps({"type": "command_sets", "command_sets": rows}))
+                print(json.dumps({"type": "tool_sets", "tool_sets": rows}))
             else:
                 print("\n".join(skill_lines(rows)))
             return EXIT_OK
@@ -1936,12 +1936,12 @@ def main(argv=None):
             if k not in session.skills:
                 session.skills.append(k)
         if args.config_stdin:
-            command_sets = list(offered["command_sets"])
-            if args.commands:
-                notices.append("--commands is ignored in remote mode: the command sets come from your machine")
+            tool_sets = list(offered["tool_sets"])
+            if args.tools:
+                notices.append("--tools is ignored in remote mode: the tool sets come from your machine")
         else:
-            command_sets = list(dict.fromkeys((persona.command_sets if persona and persona.command_sets is not None
-                                          else cfg.default_commands) + args.commands))
+            tool_sets = list(dict.fromkeys((persona.tool_sets if persona and persona.tool_sets is not None
+                                          else cfg.default_tools) + args.tools))
 
         prompt = " ".join(args.prompt) if args.prompt else None
         if args.json:
@@ -1956,7 +1956,7 @@ def main(argv=None):
         coding = ("--coding-anywhere" if args.coding_anywhere else "--coding" if args.coding else
                   f"profile {persona.name}" if persona and persona.coding else None)
         engine = Engine(cfg, endpoint, session, ui, coding=coding, profile=persona, anywhere=args.coding_anywhere,
-                        command_sets=command_sets, offered=offered)
+                        tool_sets=tool_sets, offered=offered)
         if isinstance(ui, TtyUI):       # hooks only run for a person at the terminal, the UI chosen above
             engine.notifier = Notifier.start(engine)
         for n in notices:

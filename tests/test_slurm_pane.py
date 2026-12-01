@@ -1,6 +1,6 @@
-"""Tests for the Slurm console (commands/slurm/slurm.py): parsing what the command set's commands print, what is drawn, and
+"""Tests for the Slurm console (tools/slurm/slurm.py): parsing what the tool set's tools print, what is drawn, and
 what the pane asks the conversation pane for. The commands' output here is what sinfo and squeue print with the
-formats in commands/slurm/commands.json."""
+formats in tools/slurm/tools.json."""
 
 import curses
 import json
@@ -12,7 +12,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(REPO, "tui"))
-sys.path.insert(0, os.path.join(REPO, "commands", "slurm"))
+sys.path.insert(0, os.path.join(REPO, "tools", "slurm"))
 import slurm  # noqa: E402
 
 NODES = """c001|batch*|idle|0/32/0/32|192000|none
@@ -70,7 +70,7 @@ class TestConsole(unittest.TestCase):
 
     def loaded(self):
         self.c.refresh()
-        self.assertEqual([m["command"] for m in self.link.sent], ["nodes", "partitions", "queue"])
+        self.assertEqual([m["tool"] for m in self.link.sent], ["nodes", "partitions", "queue"])
         self.assertTrue(all(m["type"] == "run" and m["params"] == {} for m in self.link.sent))
         self.answer("nodes", NODES)
         self.answer("partitions", PARTS)
@@ -98,7 +98,7 @@ class TestConsole(unittest.TestCase):
         self.link.sent.clear()
         self.c.key(curses.KEY_DOWN, 80)
         self.c.key("\n", 80)
-        self.assertEqual(self.link.sent[-1]["command"], "node")
+        self.assertEqual(self.link.sent[-1]["tool"], "node")
         self.assertEqual(self.link.sent[-1]["params"], {"name": "c003"})
         self.answer(("node", "c003"), "NodeName=c003 State=DOWN\n")
         self.assertIn("NodeName=c003", shown(slurm.view(self.c.st, 80, None, "")[0]))
@@ -117,18 +117,18 @@ class TestConsole(unittest.TestCase):
         self.c.refresh()
         self.answer("nodes", "", exit=None, error="the program changed since hoplon started; restart hoplon")
         self.assertIn("nodes: the program changed", shown(slurm.view(self.c.st, 120, None, "")[0]))
-        self.c.handle({"type": "refused", "why": "this command set is not on"})
-        self.assertEqual(self.c.msg, "this command set is not on")
+        self.c.handle({"type": "refused", "why": "this tool set is not on"})
+        self.assertEqual(self.c.msg, "this tool set is not on")
         self.c.handle({"type": "ran", "id": "unknown", "output": "x"})       # not ours: ignored
 
 
 class TestManifest(unittest.TestCase):
-    def test_the_pane_is_in_the_command_set(self):
-        with open(os.path.join(REPO, "commands", "slurm", "commands.json")) as f:
+    def test_the_pane_is_in_the_tool_set(self):
+        with open(os.path.join(REPO, "tools", "slurm", "tools.json")) as f:
             data = json.load(f)
         self.assertEqual(data["pane"], "slurm.py")
         for name in ("nodes", "partitions", "queue", "node", "job"):
-            self.assertEqual(data["commands"][name]["access"], "read", name)
+            self.assertEqual(data["tools"][name]["access"], "read", name)
 
 
 if __name__ == "__main__":

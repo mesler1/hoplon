@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""The Slurm console: hoplon-tui's pane for the slurm command set. Nodes by state (down and drained in red, with their
+"""The Slurm console: hoplon-tui's pane for the slurm tool set. Nodes by state (down and drained in red, with their
 reasons), partitions, how many jobs are in each state, and your own jobs.
 
-hoplon-tui starts it with /commands slurm pane, in a tmux pane of its own. It runs nothing itself: it asks the
-conversation pane over hoplon-tui's private socket, in the "commands:slurm" role, to run the command set's read-only commands
+hoplon-tui starts it with /tools slurm pane, in a tmux pane of its own. It runs nothing itself: it asks the
+conversation pane over hoplon-tui's private socket, in the "tools:slurm" role, to run the tool set's read-only tools
 through hoplon (the same checks, cache and rate limits as the model's calls), and shows what comes back. It can also
 put a job id or node name in the input box, and offer details for your next message, which you review in your editor
 first. Everything it receives is cleaned before it is drawn.
 
 Keys: ↑↓ choose a node or job · Enter (or a click) its details · i insert its name · a attach what is shown ·
-/ filter · r refresh · Esc back · q hides nothing (use /commands slurm pane).
+/ filter · r refresh · Esc back · q hides nothing (use /tools slurm pane).
 Standard library only; Python 3.10 or newer. hoplon-tui puts its own directory on PYTHONPATH.
 """
 
@@ -24,13 +24,13 @@ from conversation import A, D, Q, R, W, clean, fit, width
 from ipc import Client
 
 STATE = os.environ.get("HOPLON_TUI_STATE", "")
-ROLE = "commands:slurm"
+ROLE = "tools:slurm"
 BAD = ("down", "drain", "fail", "not_responding", "unk", "maint", "reboot", "inval")
 HINT = "↑↓ choose · Enter details · i insert · a attach · / filter · r refresh"
 
 
 def rows(output, n):
-    """The '|'-separated lines of a command's output with n fields each; the rest are skipped."""
+    """The '|'-separated lines of a tool's output with n fields each; the rest are skipped."""
     out = []
     for line in (output or "").splitlines():
         parts = line.split("|")
@@ -141,16 +141,16 @@ class Console:
         self.waiting = {}          # our run id -> what the answer is for
         self.acts = []
 
-    def run(self, command, purpose, **params):
+    def run(self, tool, purpose, **params):
         self.n += 1
         rid = f"s{self.n}"
         self.waiting[rid] = purpose
-        if not self.link.send({"type": "run", "id": rid, "command": command, "params": params}):
+        if not self.link.send({"type": "run", "id": rid, "tool": tool, "params": params}):
             self.msg = "the conversation isn't listening"
 
     def refresh(self):
-        for command in ("nodes", "partitions", "queue"):
-            self.run(command, command)
+        for tool in ("nodes", "partitions", "queue"):
+            self.run(tool, tool)
 
     def handle(self, msg):
         if msg.get("type") == "refused":
@@ -307,7 +307,7 @@ class Screen:
 
 def main():
     if not STATE:
-        print("slurm.py is started by hoplon-tui: /commands slurm pane", file=sys.stderr)
+        print("slurm.py is started by hoplon-tui: /tools slurm pane", file=sys.stderr)
         return 2
     try:
         link = Client(STATE, ROLE)

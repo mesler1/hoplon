@@ -53,7 +53,7 @@ the model. Ctrl-C stops it and ends the turn. Every run is in the audit log, by 
 **What the model is told.** Whenever someone can see what runs, the system prompt has a "Where
 things are" section, built from how this session is set up: what its file tools see, whether
 `run_in_sandbox` is there and what it can't see (the network, your home, secret-looking files),
-that commands it proposes and trusted commands run on the live system, and that it sees that
+that commands it proposes and tools from tool sets run on the live system, and that it sees that
 system only through what you share. So when a task depends on something live, such as logs, a
 server or a cluster's tools, the model plans stand-ins first: a small sample you save into the
 project, invented data, a fake server the test starts on `127.0.0.1`, or a stub command. In a
@@ -76,7 +76,7 @@ changes, marked ⊡ (green) where it is isolated and ▲ where it is live:
 The shell pane's title says the same about your shell: `▲ LIVE: your shell on HOST` (`, over ssh`
 in remote mode), or `⊡ your shell, inside the podman sandbox`.
 A card names where approving it acts: `⊡→▲ your files` for an edit or write (`⊡ the copy` in a work
-session) and `▲ runs live` for a trusted command; the arrow marks a crossing from what the model sees
+session) and `▲ runs live` for a tool from a tool set; the arrow marks a crossing from what the model sees
 to your side. A command or a sandboxed run shows its run-location path below hoplon: `cmd` for a
 command for your shell, `📦run` for the model's sandboxed run, `📦🌐run` for one with network, and
 `📦work/📦run` for one on a work session's copy. A run waiting for you to approve its network also

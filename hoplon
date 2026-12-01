@@ -19,7 +19,7 @@ import os
 import sys
 
 # The order the parts are joined in: each is defined before a later part builds on it. It is not the reading order.
-PARTS = ("base", "files", "images", "client", "commands", "sandbox", "config", "leftovers", "gate", "turn", "front")
+PARTS = ("base", "files", "images", "client", "tools", "sandbox", "config", "leftovers", "gate", "turn", "front")
 
 
 def bundle(root=None):

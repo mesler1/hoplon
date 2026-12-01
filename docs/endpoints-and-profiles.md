@@ -60,12 +60,12 @@ model, default skills, sampling settings and coding mode:
 
 ## Saving a profile from a session
 
-What you switch during a session (skills, command sets, the model, coding mode) counts as unsaved changes to the
+What you switch during a session (skills, tool sets, the model, coding mode) counts as unsaved changes to the
 running profile. `:profile` (`/profile` in hoplon-tui) lists them; hoplon-tui also marks the profile `coder*` in the
 header and lists the changes in the info panel. Quitting with unsaved changes asks: save, discard, or stay.
 
 - `:profile save` writes them into `~/.config/hoplon/profiles/NAME.json` and blesses it. Everything else in the
-  profile stays as you blessed it before, and each skill, command set and endpoint is blessed on its own, so
+  profile stays as you blessed it before, and each skill, tool set and endpoint is blessed on its own, so
   there is nothing new to review. A field the profile left out (to use `default_skills`, say) stays out unless you
   changed it.
 - `:profile save NAME` saves them as a new profile, starting from the running one (or, with none, from the endpoint
@@ -142,7 +142,7 @@ server's name.
 | --- | --- |
 | Attach files | `hoplon -p NAME -f app.log -f app.conf "why is it crashing?"` |
 | Skills | `hoplon -p NAME -k slurm` (skills must be blessed) |
-| Command sets (scoped commands) | `hoplon -p NAME --commands slurm` (command sets must be blessed; [Command sets and scoped commands](commands.md)) |
+| Tool sets | `hoplon -p NAME --tools slurm` (tool sets must be blessed; [Tool sets](tools.md)) |
 | Sessions | `hoplon -p NAME -S nightly "summarize" > out.txt` |
 | Coding mode | `hoplon -e NAME --coding` (reads stop asking, except files that look like secrets; writes still ask; the model can also search the files) |
 | Coding mode where it is refused | `hoplon -e NAME --coding-anywhere` (prints what that exposes) |
@@ -150,7 +150,7 @@ server's name.
 | Start over, keeping the session | `:clear` in the REPL, `/clear` in hoplon-tui (the model forgets the conversation; the saved session keeps it) |
 | See exactly what was sent | `:raw [N\|all]` and `:system` in the REPL, `/raw` and `/system` in hoplon-tui (in `$PAGER`, default `less`; your API key is never shown) |
 | Wrappers | `hoplon -p NAME --json` (JSON Lines over stdio) |
-| Lists | `hoplon --list-endpoints`, `--list-profiles`, `--list-skills`, `--list-commands`, `--list-sessions` (each with `--json`) |
+| Lists | `hoplon --list-endpoints`, `--list-profiles`, `--list-skills`, `--list-tools`, `--list-sessions` (each with `--json`) |
 | What is left over | `hoplon --leftovers` (with `--json`), `:leftovers` in the REPL, `/leftovers` in hoplon-tui: see [Leftovers](sandbox.md#leftovers); `hoplon --clean-stale` removes the stale ones after asking |
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 endpoint or profile (none, unblessed, changed, key missing),

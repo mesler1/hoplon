@@ -3,7 +3,7 @@
 # Config and Profile, finding and loading named items, blessing (a hash of exactly what was approved), what goes to
 # a remote host with a session, and Notifier, which runs the user's own notify hook.
 #
-# Uses: base, client, commands, sandbox
+# Uses: base, client, tools, sandbox
 
 # --------------------------------------------------------------------------
 # Config, blessing, skills, endpoints and profiles
@@ -13,9 +13,9 @@ STARTER_CONFIG = {
     "_help": "default_profile: profile (persona) used when -p is not given. "
              "default_endpoint: endpoint used when neither -e nor the profile names one. "
              "default_skills: skills used when the profile doesn't list its own (-k adds more). "
-             "default_commands: command sets (scoped commands) used when the profile doesn't list its own "
-             "(--commands adds more). "
-             "endpoint_dirs, profile_dirs, skill_dirs, command_dirs: extra directories to search, after the ones here. "
+             "default_tools: tool sets used when the profile doesn't list its own "
+             "(--tools adds more). "
+             "endpoint_dirs, profile_dirs, skill_dirs, tool_dirs: extra directories to search, after the ones here. "
              "fixtures_dir: where /fixtures keeps real samples for the model's test runs (default: "
              "~/.local/state/hoplon/fixtures); outside any project. "
              "max_steps: model steps in a row that run without you deciding anything before the turn pauses "
@@ -23,20 +23,21 @@ STARTER_CONFIG = {
              "alerts: false keeps the notify hook quiet (:alerts on|off switches it for a session). "
              "live_timeout: seconds a command may run live, outside the sandbox, before it is stopped (default 300; "
              "0: no limit; a profile's live_timeout overrides it). "
-             "Endpoints, profiles, skills and command sets must be blessed: hoplon --bless PATH",
+             "Endpoints, profiles, skills and tool sets must be blessed: hoplon --bless PATH",
     "default_profile": None,
     "default_endpoint": None,
     "default_skills": [],
-    "default_commands": [],
+    "default_tools": [],
     "endpoint_dirs": [],
     "profile_dirs": [],
     "skill_dirs": [],
-    "command_dirs": [],
+    "tool_dirs": [],
     "fixtures_dir": None,
     "max_steps": STEP_LIMIT,
     "alerts": True,
     "live_timeout": LIVE_TIMEOUT,
 }
+RENAMED_SETTINGS = {"default_commands": "default_tools", "command_dirs": "tool_dirs"}   # only said, never read
 
 
 class Config:
@@ -49,11 +50,14 @@ class Config:
         if unknown:
             eprint(f"hoplon: warning: config.json: unknown setting(s) ignored: {', '.join(unknown)} "
                    f"(known: {', '.join(k for k in STARTER_CONFIG if not k.startswith('_'))})")
+        for old, new in RENAMED_SETTINGS.items():
+            if old in data:
+                eprint(f"hoplon: warning: config.json: {old} is now {new}; rename it")
         for k in ("default_profile", "default_endpoint"):
             v = data.get(k)
             if v is not None and not (isinstance(v, str) and NAME_RE.fullmatch(v)):
                 raise HoplonError(f"config.json: {k} must be a name or null")
-        for k in ("default_skills", "default_commands", "endpoint_dirs", "profile_dirs", "skill_dirs", "command_dirs"):
+        for k in ("default_skills", "default_tools", "endpoint_dirs", "profile_dirs", "skill_dirs", "tool_dirs"):
             v = data.get(k, [])
             if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
                 raise HoplonError(f"config.json: {k} must be a list of strings")
@@ -72,12 +76,15 @@ class Config:
         self.default_profile = data.get("default_profile")
         self.default_endpoint = data.get("default_endpoint")
         self.default_skills = list(data.get("default_skills", []))
-        self.default_commands = list(data.get("default_commands", []))
+        self.default_tools = list(data.get("default_tools", []))
 
         def dirs(name):
             return [os.path.join(self.home, name)] + [os.path.expanduser(p) for p in data.get(name[:-1] + "_dirs", [])]
         self.endpoint_dirs, self.profile_dirs, self.skill_dirs = dirs("endpoints"), dirs("profiles"), dirs("skills")
-        self.command_dirs = dirs("commands")
+        self.tool_dirs = dirs("tools")
+        if os.path.isdir(os.path.join(self.home, "commands")):
+            eprint(f"hoplon: warning: {os.path.join(self.home, 'commands')} is not read: tool sets live in "
+                   f"{self.tool_dirs[0]} now; rename it")
         self.blessed_path = os.path.join(self.home, "blessed.json")
         self.not_secret_path = os.path.join(self.home, "not-secret.json")
         self.sessions = os.path.join(self.home, "sessions")
@@ -98,7 +105,7 @@ class Config:
             for d in reversed(missing):                       # ~/.config too, whatever the umask
                 os.mkdir(d, 0o700)
             state_directory(self.home)
-            for d in (self.endpoint_dirs[0], self.profile_dirs[0], self.skill_dirs[0], self.command_dirs[0],
+            for d in (self.endpoint_dirs[0], self.profile_dirs[0], self.skill_dirs[0], self.tool_dirs[0],
                       self.sessions):
                 if not os.path.isdir(d):
                     os.mkdir(d, 0o700)
@@ -109,7 +116,7 @@ class Config:
             eprint(f"hoplon: warning: cannot create {self.home}: {e}")
             return
         if fresh:
-            eprint(f"hoplon: created {self.home} (config.json, endpoints/, profiles/, skills/, commands/, sessions/)")
+            eprint(f"hoplon: created {self.home} (config.json, endpoints/, profiles/, skills/, tools/, sessions/)")
 
     def blessed(self):
         b = read_state_json(self.blessed_path, {}) or {}
@@ -245,7 +252,8 @@ class Profile:
             raise HoplonError(f"{path}: a profile must be a JSON object", EXIT_PROFILE)
         unknown = set(data) - PROFILE_KEYS
         if unknown:
-            hint = " (this looks like an endpoint; endpoints go under endpoints/)" if "base_url" in data else ""
+            hint = (" (this looks like an endpoint; endpoints go under endpoints/)" if "base_url" in data else
+                    " ('commands' is now 'tools')" if "commands" in unknown else "")
             raise HoplonError(f"{path}: unknown profile fields: {', '.join(sorted(unknown))}{hint}", EXIT_PROFILE)
         if not isinstance(data.get("name"), str) or not NAME_RE.fullmatch(data["name"]):
             raise HoplonError(f"{path}: 'name' is required (letters, digits, '.', '_', '-')", EXIT_PROFILE)
@@ -257,7 +265,7 @@ class Profile:
             raise HoplonError(f"{path}: 'model' must be a model name or one of the endpoint's aliases", EXIT_PROFILE)
         self.persona = data.get("persona", "")
         self.skills = data.get("skills")          # None: the profile leaves skills to default_skills
-        self.command_sets = data.get("commands")       # likewise for default_commands
+        self.tool_sets = data.get("tools")          # likewise for default_tools
         self.params = data.get("params", {})
         self.coding = data.get("coding", False)
         if self.endpoint is not None and not (isinstance(self.endpoint, str) and NAME_RE.fullmatch(self.endpoint)):
@@ -266,9 +274,9 @@ class Profile:
             raise HoplonError(f"{path}: 'description' and 'persona' must be text", EXIT_PROFILE)
         if self.skills is not None and not (isinstance(self.skills, list) and all(isinstance(x, str) for x in self.skills)):
             raise HoplonError(f"{path}: 'skills' must be a list of skill names", EXIT_PROFILE)
-        if self.command_sets is not None and not (isinstance(self.command_sets, list)
-                                             and all(isinstance(x, str) for x in self.command_sets)):
-            raise HoplonError(f"{path}: 'commands' must be a list of command set names", EXIT_PROFILE)
+        if self.tool_sets is not None and not (isinstance(self.tool_sets, list)
+                                             and all(isinstance(x, str) for x in self.tool_sets)):
+            raise HoplonError(f"{path}: 'tools' must be a list of tool set names", EXIT_PROFILE)
         if not isinstance(self.params, dict):
             raise HoplonError(f"{path}: 'params' must be an object", EXIT_PROFILE)
         for k in ("model", "messages", "tools"):
@@ -332,9 +340,9 @@ class Profile:
             lines.append("  skills:   (not set; default_skills apply)")
         else:
             lines.append(f"  skills:   {', '.join(one(k) for k in self.skills) or 'none'}")
-        if self.command_sets:
-            lines.append(f"  commands: {', '.join(one(k) for k in self.command_sets)} (scoped commands; each command set "
-                         "must be blessed on its own)")
+        if self.tool_sets:
+            lines.append(f"  tools:    {', '.join(one(k) for k in self.tool_sets)} (tool sets; each must be "
+                         "blessed on its own)")
         if self.layout.get("panels"):
             lines.append(f"  panels:   {', '.join(one(k) for k in self.layout['panels'])} "
                          "(open locked at start in hoplon-tui; each panel must be blessed on its own)")
@@ -429,11 +437,11 @@ def select_named(cfg, kind, name):
     return obj
 
 
-REMOTE_ITEM_CAP = 1 << 20      # bytes of one skill or command set sent to a remote hoplon
+REMOTE_ITEM_CAP = 1 << 20      # bytes of one skill or tool set sent to a remote hoplon
 
 
 def remote_items(raw, kind, bad):
-    """The skills or command sets in a config line: {name: Skill or Command set}, made from the bytes your machine sent. Each
+    """The skills or tool sets in a config line: {name: Skill or Tool set}, made from the bytes your machine sent. Each
     one's hash is computed again here from those bytes and must be the one blessed there."""
     if raw is None:
         return {}
@@ -441,12 +449,12 @@ def remote_items(raw, kind, bad):
         raise bad(f"'{kind}s' must be a list")
     out = {}
     for item in raw:
-        keys = {"name", "hash", "files"} | ({"auto"} if kind == "command_set" else set())
+        keys = {"name", "hash", "files"} | ({"auto"} if kind == "tool_set" else set())
         if not isinstance(item, dict) or not {"name", "hash", "files"} <= set(item) <= keys:
             raise bad(f"each {kind} must have exactly 'name', 'hash' and 'files'"
-                      + (" (and optionally 'auto')" if kind == "command_set" else ""))
+                      + (" (and optionally 'auto')" if kind == "tool_set" else ""))
         if not isinstance(item.get("auto", []), list) or not all(isinstance(x, str) for x in item.get("auto", [])):
-            raise bad(f"{kind} '{one_line(str(item['name']))[0]}': 'auto' must be a list of command names")
+            raise bad(f"{kind} '{one_line(str(item['name']))[0]}': 'auto' must be a list of tool names")
         name, files = item["name"], item["files"]
         if (not isinstance(name, str) or not NAME_RE.fullmatch(name) or name in out
                 or (kind == "skill" and not SKILL_NAME.fullmatch(name))):
@@ -474,19 +482,19 @@ def remote_items(raw, kind, bad):
                 raise bad(f"skill '{name}' has no SKILL.md")
             out[name] = Skill(name, label, data)
         else:
-            out[name] = CommandSet(name, label, data)
+            out[name] = ToolSet(name, label, data)
             if out[name].error:
-                raise bad(f"command set '{name}': {out[name].error}")
+                raise bad(f"tool set '{name}': {out[name].error}")
             out[name].allow_auto(item.get("auto", []))
     return out
 
 
 def remote_config(line, audit):
     """Parse the config line hoplon-tui sends first with --config-stdin: an endpoint, a profile (or null), the
-    session token, and the skills and command sets to use. hoplon-tui checked the user's blessed files on their machine,
+    session token, and the skills and tool sets to use. hoplon-tui checked the user's blessed files on their machine,
     so nothing here is looked up or blessed on this host; the audit log records what arrived, with hashes. The key
     stays on the user's machine: the endpoint is a loopback port that ssh forwards to a proxy there, which adds the
-    key when the token matches. Returns the endpoint, the profile and {"skills": {...}, "command_sets": {...}}."""
+    key when the token matches. Returns the endpoint, the profile and {"skills": {...}, "tool_sets": {...}}."""
     def bad(why):
         return HoplonError(f"bad config from the wrapper: {why}. Nothing was sent.", EXIT_PROFILE, "bad_config")
 
@@ -512,14 +520,14 @@ def remote_config(line, audit):
     if not m or not 0 < int(m.group(1)) < 65536:
         raise bad("base_url must be http://127.0.0.1:PORT, optionally with a path")
     offered = {"skills": remote_items(msg.get("skills"), "skill", bad),
-               "command_sets": remote_items(msg.get("command_sets"), "command_set", bad),
+               "tool_sets": remote_items(msg.get("tool_sets"), "tool_set", bad),
                "session": remote_session(msg.get("session"), bad)}
     endpoint.token = token
     digest = lambda o: hash_bytes(json.dumps(o, sort_keys=True).encode())
     audit.log("remote_config", endpoint=endpoint.name, model=endpoint.model, endpoint_sha256=digest(ep),
               profile=persona.name if persona else None, profile_sha256=digest(prof) if persona else None,
               skills={n: s.hash for n, s in offered["skills"].items()},
-              command_sets={n: p.hash for n, p in offered["command_sets"].items()})
+              tool_sets={n: p.hash for n, p in offered["tool_sets"].items()})
     return endpoint, persona, offered
 
 
@@ -556,12 +564,12 @@ REMOTE_STRIP = ("key_env", "key_file", "proxy", "headers", "ca_bundle")
 
 
 def export_items(cfg, kind, names):
-    """The blessed skills or command sets among names, with their bytes (base64) and hash, for a remote hoplon. One that
+    """The blessed skills or tool sets among names, with their bytes (base64) and hash, for a remote hoplon. One that
     is missing, not blessed, refused or too big is left out, and hoplon says so on stderr."""
-    found, out = (find_skills(cfg) if kind == "skill" else find_command_sets(cfg)), []
+    found, out = (find_skills(cfg) if kind == "skill" else find_tool_sets(cfg)), []
     for n in dict.fromkeys(names):
         item = found.get(n)
-        st = None if item is None else (skill_status(cfg, item) if kind == "skill" else command_set_status(cfg, item))
+        st = None if item is None else (skill_status(cfg, item) if kind == "skill" else tool_set_status(cfg, item))
         why = ("not found" if item is None else f"{st} (hoplon --bless {item.path})" if st != "blessed" else
                getattr(item, "error", None) or
                (f"over {REMOTE_ITEM_CAP} bytes" if sum(map(len, item.files.values())) > REMOTE_ITEM_CAP else None))
@@ -570,15 +578,15 @@ def export_items(cfg, kind, names):
             continue
         out.append({"name": n, "hash": item.hash,
                     "files": {rel: base64.b64encode(b).decode() for rel, b in sorted(item.files.items())}})
-        if kind == "command_set":
+        if kind == "tool_set":
             out[-1]["auto"] = cfg.blessed().get(item.path, {}).get("auto", [])
     return out
 
 
-def export_remote(cfg, profile_name, endpoint_name, skills=(), command_sets=()):
+def export_remote(cfg, profile_name, endpoint_name, skills=(), tool_sets=()):
     """What hoplon-tui's remote mode needs from this machine's configuration, resolved and checked exactly as a
-    normal start would (default profile and endpoint, default skills and command sets, blessing, changed files), and
-    nothing secret: the skills and command sets in use go with their bytes, which the remote hoplon checks against the
+    normal start would (default profile and endpoint, default skills and tool sets, blessing, changed files), and
+    nothing secret: the skills and tool sets in use go with their bytes, which the remote hoplon checks against the
     hashes blessed here."""
     pname = profile_name or cfg.default_profile
     persona = select_named(cfg, "profile", pname) if pname else None
@@ -589,14 +597,14 @@ def export_remote(cfg, profile_name, endpoint_name, skills=(), command_sets=()):
                          "(letters, digits and . _ ~ - only)", EXIT_PROFILE)
     skills = export_items(cfg, "skill", (persona.skills if persona and persona.skills is not None
                                          else cfg.default_skills) + list(skills))
-    sets = export_items(cfg, "command_set", (persona.command_sets if persona and persona.command_sets is not None
-                                           else cfg.default_commands) + list(command_sets))
+    sets = export_items(cfg, "tool_set", (persona.tool_sets if persona and persona.tool_sets is not None
+                                           else cfg.default_tools) + list(tool_sets))
     cfg.audit.log("remote_config_export", endpoint=endpoint.name, profile=persona.name if persona else None,
-                  skills={s["name"]: s["hash"] for s in skills}, command_sets={p["name"]: p["hash"] for p in sets})
+                  skills={s["name"]: s["hash"] for s in skills}, tool_sets={p["name"]: p["hash"] for p in sets})
     return {"endpoint": {k: v for k, v in endpoint.data.items() if k not in REMOTE_STRIP},
             "profile": persona.data if persona else None, "endpoint_name": endpoint.name, "base_path": path,
             "destination_id": endpoint.destination_id(),
-            "skills": skills, "command_sets": sets}
+            "skills": skills, "tool_sets": sets}
 
 
 def select_endpoint(cfg, name):
@@ -650,20 +658,20 @@ def bless(cfg, path, ask, view=None):
         return bless_hook(cfg, ask)
     if os.path.isdir(path):
         files = snapshot_skill(path)
-        cset = CommandSet(os.path.basename(path), path, files=files) if "commands.json" in files else None
-        panel = Panel(os.path.basename(path), path, files=files) if "panel.json" in files and not cset else None
-        if cset and cset.error:
-            raise HoplonError(f"{path}: {cset.error}")
+        tset = ToolSet(os.path.basename(path), path, files=files) if "tools.json" in files else None
+        panel = Panel(os.path.basename(path), path, files=files) if "panel.json" in files and not tset else None
+        if tset and tset.error:
+            raise HoplonError(f"{path}: {tset.error}")
         if panel and panel.error:
             raise HoplonError(f"{path}: {panel.error}")
-        if not cset and not panel and "SKILL.md" not in files:
-            raise HoplonError(f"{path}: a skill needs a SKILL.md, a command set a commands.json, and a panel a "
+        if not tset and not panel and "SKILL.md" not in files:
+            raise HoplonError(f"{path}: a skill needs a SKILL.md, a tool set a tools.json, and a panel a "
                               "panel.json")
-        if not cset and not panel and not SKILL_NAME.fullmatch(os.path.basename(path)):
+        if not tset and not panel and not SKILL_NAME.fullmatch(os.path.basename(path)):
             raise HoplonError(f"{one_line(path)[0]}: a skill's name (its directory's) must be {SKILL_NAME_RULE}; "
                              "rename it, then bless it", EXIT_USAGE, "bad_name")
         h = hash_snapshot(files)
-        what = "Command set" if cset else "Panel" if panel else "Skill"
+        what = "Tool set" if tset else "Panel" if panel else "Skill"
         print(f"{what} {one_line(os.path.basename(path))[0]} at {one_line(path)[0]}")
         for f in sorted(files):
             print(f"  {one_line(f)[0]} ({len(files[f])} bytes)")
@@ -679,19 +687,19 @@ def bless(cfg, path, ask, view=None):
                 print(f"  [!] {one_line(f)[0]} has hidden or control characters: {found}")
         if any(one_line(x)[1] for x in [path, *files]):
             print("  [!] the name or a file name above had characters that were escaped; read carefully")
-        if cset:
-            print(cset.summary())
+        if tset:
+            print(tset.summary())
         if panel:
             print(f"  hoplon-tui runs {one_line(panel.program)[0]} as you, outside the sandbox, when you open the "
                   "panel. The model reaches it only while you unlock it.")
-        entry = {"kind": "command_set" if cset else "panel" if panel else "skill", "name": os.path.basename(path),
+        entry = {"kind": "tool_set" if tset else "panel" if panel else "skill", "name": os.path.basename(path),
                  "hash": h}
         name = one_line(os.path.basename(path))[0]
         if view and ask(f"Review its {len(files)} file{'s' if len(files) != 1 else ''} in the pager first?"):
             view("\n".join(f"==== {f} ({len(files[f])} bytes) ====\n" + (text_or_none(files[f]) or
                                                                          "(binary, not UTF-8: not shown)")
                            for f in sorted(files)))
-        question = (f"Bless the command set {name}? The model and you can then run its commands as shown." if cset
+        question = (f"Bless the tool set {name}? The model and you can then run its tools as shown." if tset
                     else f"Bless the panel {name}? hoplon-tui can then run {one_line(panel.program)[0]} as you."
                     if panel else f"Bless the skill {name}?")
     else:
@@ -723,10 +731,10 @@ def bless(cfg, path, ask, view=None):
     if not ask(question):
         print("Not blessed.")
         return False
-    if os.path.isdir(path) and cset and cset.askers():
-        print("Write commands, commands that use the network, and commands that run as another user ask you every "
+    if os.path.isdir(path) and tset and tset.askers():
+        print("Tools that write, tools that use the network, and tools that run as another user ask you every "
               "time. You can let some of them run without asking; every run is still logged as trusted_run.")
-        entry["auto"] = [c.name for c in cset.askers()
+        entry["auto"] = [c.name for c in tset.askers()
                          if ask(f"Let the model run {one_line(c.name)[0]} ({one_line(c.shown())[0]})"
                                 + (f" AS {one_line(c.as_user)[0].upper()}" if c.as_user else "")
                                 + (f", CONNECTING TO {c.reaches()}," if c.reaches() else "") + " without asking you?")]
@@ -997,19 +1005,19 @@ def new_endpoint(cfg, ask=input, out=print, client=None):
 # --------------------------------------------------------------------------
 # Saving a profile from a session (/profile save)
 
-PROFILE_CHOICES = ("model", "skills", "commands", "coding")   # what a session changes, and saving keeps
+PROFILE_CHOICES = ("model", "skills", "tools", "coding")   # what a session changes, and saving keeps
 
 
 def session_choices(e):
     """What the session has chosen that a profile records."""
     return {"model": e.endpoint.alias_of() or e.endpoint.model, "skills": list(e.session.skills),
-            "commands": [c.name for c in e.command_sets], "coding": bool(e.session.coding)}
+            "tools": [c.name for c in e.tool_sets], "coding": bool(e.session.coding)}
 
 
 def choice_changes(base, chosen):
-    """What changed from base to chosen, in a few words each: "+slurm", "-bash", "+commands db", "model big"."""
+    """What changed from base to chosen, in a few words each: "+slurm", "-bash", "+tools db", "model big"."""
     out = []
-    for k, tag in (("skills", ""), ("commands", "commands ")):
+    for k, tag in (("skills", ""), ("tools", "tools ")):
         out += [f"+{tag}{n}" for n in chosen[k] if n not in base[k]] + \
             [f"-{tag}{n}" for n in base[k] if n not in chosen[k]]
     if chosen["model"] != base["model"]:

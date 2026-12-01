@@ -57,7 +57,7 @@ COMMANDS = {
     "/history": "list the commands run in the shell pane, numbered for /share N (also in the info panel)",
     "/mark": "shell context starts at the shell's current prompt (or right-click a line in the shell)",
     "/shell": "show the shell and move there (Ctrl-` hides it again)",
-    "/panel": "show or hide the right column (the info panel, command set panes and your panels, as tabs); "
+    "/panel": "show or hide the right column (the info panel, tool set panes and your panels, as tabs); "
               "/panel NAME opens one of your panels",
     "/tab": "[NAME]: the next tab in the right column, or the one named",
     "/plan": "[clear]: show the approved plan, or drop it so everything asks again",
@@ -671,7 +671,7 @@ class Card(Block):
                 "skills": "switch on skills: " + ", ".join(row(n) for n in (ev.get("names") or [])[:5]
                                                            if isinstance(ev.get("names"), list)),
                 "sandbox": "sandbox run" + (" · NETWORK ON" if ev.get("network") and self.state == "waiting" else ""),
-                "trusted": f"{row(ev.get('set', '?'))} · {row(ev.get('command', '?'))}"
+                "trusted": f"{row(ev.get('set', '?'))} · {row(ev.get('tool', '?'))}"
                            + (" · read-only" if ev.get("access") == "read" else ""),
                 "plan": f"plan · {count(ev.get('steps'))} steps",
                 "work_plan": f"work plan · {count(ev.get('items'))} items",
@@ -715,7 +715,7 @@ class Card(Block):
         if k in ("command", "sandbox"):
             for i, ln in enumerate(command_text(ev.get("command", "")).split("\n")):
                 out.append((("$ " if i == 0 else "  ") + ln, ""))
-        elif k == "trusted":                             # a command set's scoped command: what runs, as hoplon shows it
+        elif k == "trusted":                             # a tool set's tool: what runs, as hoplon shows it
             out.append(("$ " + command_text(str(ev.get("argv", ""))).replace("\n", " "), ""))
             if ev.get("as_user"):                       # sudo, doas or run0: it runs with that user's rights
                 out.append((f"▲ runs AS {one_row(str(ev['as_user'])).upper()}, with its rights", R))
@@ -2166,7 +2166,7 @@ class App:
         # the other panes connect here; a feature that is off has no requests, so the Hub refuses them
         self.hub = Hub(self.state_dir, feature_requests(on)) if self.state_dir else None
         if self.hub:
-            self.hub.command_sets = any(f.name == "commands" for f in on)
+            self.hub.tool_sets = any(f.name == "tools" for f in on)
             self.hub.panels = any(f.name == "panels" for f in on)
         fifo = fifo_path(self.state_dir) if self.state_dir else None
         self.rec = Recorder(fifo if fifo and os.path.exists(fifo) else None)   # each shell command and its output
@@ -3263,8 +3263,8 @@ class App:
                 self.from_prompt(msg)
             elif role in ("panel", "files", "pipe"):        # the Hub let through only what the role may send
                 self.m.request(msg, role)
-            elif role.startswith("commands:") and self.m.feature("commands"):
-                self.m.feature("commands").request(self.m, role, msg)
+            elif role.startswith("tools:") and self.m.feature("tools"):
+                self.m.feature("tools").request(self.m, role, msg)
             elif role.startswith("panel:") and self.m.feature("panels"):
                 self.m.feature("panels").request(self.m, role, msg)
             elif role == "menu" and (msg.get("type") in ("share", "mark", "tabs", "tab") or self.m.takes(role, msg.get("type"))):
