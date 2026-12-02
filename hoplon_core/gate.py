@@ -113,6 +113,7 @@ AUTO_RULES = {
     "work_copy": "an edit or write to a work session's copy, on its own branch",
     "approved_file": "an edit or write to a file you already approved one for (edits: approved-files)",
     "work_step": "finishing or retrying a work item, which only moves the work session along",
+    "log_read": "log access unlocked for this session (:log unlock / /log unlock)",
 }
 
 
@@ -153,6 +154,7 @@ PROPOSAL_KINDS = {k.name: k for k in (       # every kind of proposal there is; 
     Kind("work_plan", "propose_work_plan", "build_work_plan", "perform_work_plan"),
     Kind("finish", "finish_item", "build_finish", "perform_finish", rules=("work_step",)),
     Kind("retry", "retry_item", "build_retry", "perform_retry", rules=("work_step",)),
+    Kind("log", "hoplon_log", "build_log", "perform_log", "model", ("log_read",), bulk=True),
     Kind("external", None, "build_external", "perform_external", bulk=True, answered=True, origin=None),
     Kind("tool", None, "build_tool", "perform_tool", "tool", ("plain_tool", "blessed_auto"), bulk=True,
          origin="tool_set"),
@@ -166,6 +168,7 @@ UNOFFERED = {"search_files": "is only available in coding mode",
              "retry_item": "is only for reviewing an item that used its steps",
              "propose_command": "is not available in a work session: run_in_sandbox runs commands there",
              "propose_plan": "is not available in a work session: propose_work_plan plans one",
+             "hoplon_log": "is locked; the user can unlock it for this session with :log unlock or /log unlock",
              "suggest_skills": "is not available now: no skill is left to suggest (each one is on, or the user "
                                "declined it), or nobody is there to answer"}
 
@@ -402,8 +405,8 @@ class Gate:
             return self.external_cost.get(name, 1)
         if name == "run_in_sandbox":
             return 1 if self.box and self.box.network else 0
-        return {"propose_command": 2, "read_file": 0, "list_dir": 0, "search_files": 0, "write_file": 1,
-                "edit_file": 1}.get(name)
+        return {"propose_command": 2, "read_file": 0, "list_dir": 0, "search_files": 0, "hoplon_log": 0,
+                "write_file": 1, "edit_file": 1}.get(name)
 
     def shows_cost(self):
         """Is the model told each tool's cost, and which route to prefer? Where someone decides what runs, outside a
@@ -665,6 +668,39 @@ class Gate:
         p = Proposal(pid, "retry", call_id, n=n, hint=plain_text(hint).strip()[:WORK_NOTES_MAX], reason=hint)
         return p
 
+    def build_log(self, pid, call_id, args, reason, name):
+        if not getattr(self, "log_unlocked", False):
+            raise ValueError("hoplon_log is locked; the user can unlock it for this session with :log unlock or /log unlock")
+        unknown = set(args) - {"mode", "group_by", "event", "since_hours", "endpoint", "model", "error_only", "limit", "reason"}
+        if unknown:
+            raise ValueError(f"unknown argument(s): {', '.join(sorted(unknown))}")
+        mode = args.get("mode", "summary")
+        if mode not in ("summary", "recent"):
+            raise ValueError("mode must be 'summary' or 'recent'")
+        group_by = args.get("group_by", "event")
+        if group_by not in LOG_GROUPS:
+            raise ValueError(f"group_by must be one of {', '.join(LOG_GROUPS)}")
+        since_hours = args.get("since_hours", 168)
+        if type(since_hours) is not int or not 1 <= since_hours <= 8760:
+            raise ValueError("since_hours must be an integer from 1 to 8760")
+        limit = args.get("limit", 20)
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise ValueError("limit must be an integer from 1 to 50")
+        error_only = args.get("error_only", False)
+        if type(error_only) is not bool:
+            raise ValueError("error_only must be true or false")
+        cleaned = {}
+        for k, cap in (("event", 40), ("endpoint", 80), ("model", 160)):
+            v = args.get(k)
+            if v is None or v == "":
+                cleaned["event_filter" if k == "event" else k] = None
+            elif isinstance(v, str) and len(v.strip()) <= cap:
+                cleaned["event_filter" if k == "event" else k] = v.strip()
+            else:
+                raise ValueError(f"{k} must be a short string (at most {cap} characters)")
+        return Proposal(pid, "log", call_id, mode=mode, group_by=group_by, since_hours=since_hours,
+                        limit=limit, error_only=error_only, reason=reason, **cleaned)
+
     @staticmethod
     def _check_schema(val, schema, path="args", depth=0):
         """Validate a JSON value against a registered tool's JSON Schema (types, required, properties,
@@ -862,6 +898,8 @@ class Gate:
         k, f = p.kind, p.fields
         if k == "sandbox":
             return None if f["network"] else "offline_run"
+        if k == "log":
+            return "log_read" if getattr(self, "log_unlocked", False) else None
         if k == "search":
             return "coding_read"
         if k in ("finish", "retry"):
@@ -1289,6 +1327,17 @@ class Gate:
                        chars=len(out), redacted=counts,
                        **{k: p.fields[k] for k in ("origin", "panel", "function", "source") if k in p.fields})
         return f"{status}" + (f":\n{external_block(p.fields['tool'], clip(out))}" if out else "")
+
+    def perform_log(self, p):
+        f = p.fields
+        self.audit.log("log_query", id=p.id, mode=f["mode"], group_by=f["group_by"],
+                       event_filter=f.get("event_filter"), since_hours=f["since_hours"], error_only=f["error_only"])
+        raw = self.audit.query(mode=f["mode"], event=f.get("event_filter"), group_by=f["group_by"],
+                               since_hours=f["since_hours"], endpoint=f.get("endpoint"), model=f.get("model"),
+                               error_only=f["error_only"], limit=f["limit"])
+        red, _ = redact(raw, self.secrets())
+        self.ui.result(p, "ok", f"queried audit log ({f['mode']}, {len(red)} chars)")
+        return external_block("hoplon_log", red)
 
     def perform_file(self, p):
         """read, list, search, write and edit, through the working directory's checks."""

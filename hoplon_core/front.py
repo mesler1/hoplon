@@ -253,6 +253,8 @@ class TtyUI(PlainUI):
             eprint(f"  [{p.id}] {tagged(p.kind, p.fields)}sandbox, offline: {one_line(p.fields['reason'])[0]}\n    $ {show_exact(p.fields['command'])}")
         elif p.kind == "search":
             eprint(f"  (coding mode) search {show_exact(p.fields['pattern'])} in {one_line(p.fields['path'])[0]}")
+        elif p.kind == "log":
+            eprint(f"  (log unlocked) hoplon_log {one_line(str(p.fields.get('mode', 'summary')))[0]}")
         elif p.kind == "finish":
             eprint(f"  [{p.id}] finish item {p.fields['n']}: {one_line(p.fields['summary'])[0]}")
         elif p.kind == "retry":
@@ -1164,6 +1166,22 @@ def nothing(text):
     return {} if not text else None
 
 
+def log_words(text):
+    return {"": {}, "unlock": {"unlocked": True}, "lock": {"unlocked": False}}.get(text)
+
+
+def log_act(e, m, front):
+    if m.get("unlocked") is not None:
+        e.set_log_access(m["unlocked"], front.source)
+    return {"unlocked": e.log_unlocked}
+
+
+def log_show(e, m, r):
+    if r["unlocked"]:
+        return ["hoplon_log is UNLOCKED for this session (metadata only; :log lock locks it again)"]
+    return ["hoplon_log is locked (:log unlock lets the model query audit metadata for this session)"]
+
+
 FRONT_COMMANDS = {c.name: c for c in [
     FrontCommand("coding", on_off, lambda m: isinstance(m.get("on"), bool), coding_act,
                  lambda e, m, r: [f"coding mode is {'ON' if r['on'] else 'off'}"],
@@ -1232,6 +1250,9 @@ FRONT_COMMANDS = {c.name: c for c in [
     FrontCommand("compact", compact_words, compact_check, compact_act,
                  compact_show, ":compact, :compact -e, :compact auto [N|off]",
                  "compact takes optional 'edit': true or 'auto': 'show'|false|20-95", reply="compacted"),
+    FrontCommand("log", log_words, lambda m: m.get("unlocked") is None or isinstance(m.get("unlocked"), bool),
+                 log_act, log_show, ":log, :log unlock or :log lock",
+                 "log takes optional 'unlocked': true or false"),
 ]}
 
 
@@ -1295,6 +1316,7 @@ Commands (on an empty buffer):
                   asking; you review and merge the branch. --steps N, --minutes M first override the limits.
                   :work shows how far it has got, :work end stops it
   :compact [-e]   prune old file contents and output; summarize if still large
+  :log [unlock|lock]  let the model query audit metadata (requests, 429s, errors) for this session, or lock it
   :context        show how full the context is
   :raw [N|all]    what was sent to the endpoint and what came back: the last turn, turn N, or all kept
   :system         the system prompt and tool definitions sent with every request
@@ -1796,7 +1818,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                           "unregister_tools", "profile", "merge",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
                           "models", "tool_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress",
-                          "shell_run", "auto_compact"],
+                          "shell_run", "auto_compact", "log"],
              "endpoint": engine.endpoint.info(), "context": engine.context_info(),
              "profile": dict({"name": engine.profile.name, "description": engine.profile.description},
                              **({"layout": engine.profile.layout} if engine.profile.layout else {}))

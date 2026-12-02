@@ -286,8 +286,51 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def too_big():
-    return HoplonError(f"the endpoint's reply exceeded the {REPLY_CAP // (1024 * 1024)} MB limit; "
+    err = HoplonError(f"the endpoint's reply exceeded the {REPLY_CAP // (1024 * 1024)} MB limit; "
                       "nothing was performed", EXIT_API, "api")
+    err.error_kind = "bad_reply"
+    return err
+
+
+def parse_retry_after(header):
+    """Parse an HTTP Retry-After header (seconds or HTTP-date), clamped to [0, RETRY_429_CAP], or None."""
+    if not isinstance(header, str):
+        return None
+    s = header.strip()
+    if not s:
+        return None
+    try:
+        secs = float(s)
+        if math.isfinite(secs) and secs >= 0:
+            return min(secs, float(RETRY_429_CAP))
+        return None
+    except ValueError:
+        pass
+    try:
+        dt = email.utils.parsedate_to_datetime(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        secs = dt.timestamp() - time.time()
+        return max(0.0, min(secs, float(RETRY_429_CAP)))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _classify_http(code):
+    if code == 429:
+        return "rate_limited"
+    if code >= 500:
+        return "server_error"
+    return "client_error"
+
+
+def _classify_exc(e):
+    reason = getattr(e, "reason", e)
+    if isinstance(e, (TimeoutError, socket.timeout)) or isinstance(reason, (TimeoutError, socket.timeout)):
+        return "timeout"
+    if "timed out" in str(reason).lower():
+        return "timeout"
+    return "connection"
 
 
 class Client:
@@ -311,6 +354,12 @@ class Client:
         self.generated = None
         self.finish_reason = None
         self.thinking = 0
+        self.last_request = None
+        self._sleep = time.sleep
+        self._http = None
+        self._retries = 0
+        self._ttft_ms = None
+        self._on_retry = None
 
     def _request(self, path, body=None, trace=False, timeout=None):
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
@@ -321,33 +370,62 @@ class Client:
         if self.p.token:
             headers[TOKEN_HEADER] = self.p.token
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(self.p.base_url + path, data=data, headers=headers,
-                                     method="POST" if data is not None else "GET")
-        if trace:
-            self.exchanges += 1
-            shown = {k: "Bearer (your API key, not shown)" if k == "Authorization" else
-                     "(set in the endpoint; not shown)" if k in self.p.headers or (k == TOKEN_HEADER and self.p.token)
-                     else v for k, v in headers.items()}
-            self._ex = {"n": self.exchanges, "time": now(), "method": req.get_method(), "url": req.full_url,
-                        "headers": shown, "request": IMAGE_DATA.sub(lambda m: f"{m.group(1)}[{len(m.group(2)) * 3 // 4} "
-                                                                      "bytes of image, not shown]",
-                                                                      data.decode("utf-8", "replace")) if data else "",
-                        "status": "sending", "response": [], "response_bytes": 0, "started": time.time()}
-            self.trace.append(self._ex)
-        try:
-            r = self.opener.open(req, timeout=timeout or self.p.timeout)
+        attempt = 0
+        on_retry = self._on_retry if trace else None
+        while True:
+            req = urllib.request.Request(self.p.base_url + path, data=data, headers=headers,
+                                         method="POST" if data is not None else "GET")
             if trace:
-                self._ex["http"] = r.status
-            return r
-        except urllib.error.HTTPError as e:
-            detail = e.read(2000).decode("utf-8", "replace").strip()
-            if trace:
-                self._ex["http"] = e.code
-                self._got(detail)
-            raise HoplonError(f"endpoint returned HTTP {e.code}: {detail[:500]}", EXIT_API, "api")
-        except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError, UnicodeEncodeError) as e:
-            reason = getattr(e, "reason", e)
-            raise HoplonError(f"cannot reach {self.p.base_url}: {reason}", EXIT_API, "api") from None
+                self.exchanges += 1
+                shown = {k: "Bearer (your API key, not shown)" if k == "Authorization" else
+                         "(set in the endpoint; not shown)" if k in self.p.headers or (k == TOKEN_HEADER and self.p.token)
+                         else v for k, v in headers.items()}
+                self._ex = {"n": self.exchanges, "time": now(), "method": req.get_method(), "url": req.full_url,
+                            "headers": shown, "request": IMAGE_DATA.sub(lambda m: f"{m.group(1)}[{len(m.group(2)) * 3 // 4} "
+                                                                          "bytes of image, not shown]",
+                                                                          data.decode("utf-8", "replace")) if data else "",
+                            "status": "sending", "response": [], "response_bytes": 0, "started": time.time()}
+                self.trace.append(self._ex)
+            try:
+                r = self.opener.open(req, timeout=timeout or self.p.timeout)
+                self._http = getattr(r, "status", None)
+                self._retries = attempt
+                if trace:
+                    self._ex["http"] = r.status
+                return r
+            except urllib.error.HTTPError as e:
+                detail = e.read(2000).decode("utf-8", "replace").strip()
+                hdrs = getattr(e, "headers", None)
+                ra = parse_retry_after(hdrs.get("Retry-After")) if (e.code == 429 and hdrs is not None) else None
+                if trace:
+                    self._ex["http"] = e.code
+                    self._got(detail)
+                if trace and e.code == 429 and attempt < RETRY_429_MAX:
+                    attempt += 1
+                    wait = ra if ra is not None else min(float(RETRY_429_CAP),
+                                                         float(RETRY_429_DEFAULT * (2 ** (attempt - 1))))
+                    if self._ex is not None:
+                        self._ex.update(status="retry",
+                                        error=f"HTTP 429; retrying in {wait:.0f} s ({attempt}/{RETRY_429_MAX})",
+                                        ms=int(1000 * (time.time() - self._ex["started"])))
+                    handled = on_retry(attempt, RETRY_429_MAX, wait, ra) if on_retry else False
+                    if not handled:
+                        self._sleep(wait)
+                    continue
+                err = HoplonError(f"endpoint returned HTTP {e.code}: {detail[:500]}", EXIT_API, "api")
+                err.http = e.code
+                err.error_kind = _classify_http(e.code)
+                err.retry_after = ra
+                err.retries = attempt
+                raise err
+            except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError, UnicodeEncodeError) as e:
+                reason = getattr(e, "reason", e)
+                err = HoplonError(f"cannot reach {self.p.base_url}: {reason}", EXIT_API, "api")
+                err.http = None
+                err.error_kind = _classify_exc(e)
+                err.retry_after = None
+                err.retries = attempt
+                raise err from None
 
     def models(self, timeout=None):
         try:
@@ -389,23 +467,52 @@ class Client:
             ex["response"].append(text)
             ex["response_bytes"] += len(text)
 
-    def chat(self, messages, tools, on_text, max_tokens=None, on_progress=None):
+    def chat(self, messages, tools, on_text, max_tokens=None, on_progress=None, on_retry=None):
         """Send one request. Returns (message, usage). on_progress, if given, hears what is arriving while the
         reply streams (progress_report), about twice a second; self.generated is then what the reply took."""
         self._ex = None
         self.generated = None
         self.finish_reason = None
         self.thinking = 0
+        self.last_request = None
+        self._http = None
+        self._retries = 0
+        self._ttft_ms = None
+        self._on_retry = on_retry
+        started = time.time()
         try:
             msg, usage = self._chat(messages, tools, on_text, max_tokens, on_progress)
-        except HoplonError as e:
-            if self._ex is not None:
-                self._ex.update(status="error", error=str(e), ms=int(1000 * (time.time() - self._ex["started"])))
+        except BaseException as e:
+            if isinstance(e, HoplonError):
+                if self._ex is not None:
+                    self._ex.update(status="error", error=str(e), ms=int(1000 * (time.time() - self._ex["started"])))
+                ek = getattr(e, "error_kind", None) or "bad_reply"
+                http_code = getattr(e, "http", self._http)
+                ra = getattr(e, "retry_after", None)
+                retries = getattr(e, "retries", self._retries)
+            else:
+                ek, http_code, ra, retries = "halted", self._http, None, self._retries
+            self.last_request = {
+                "endpoint": self.p.name, "model": self.p.model, "http": http_code,
+                "error_kind": ek, "retry_after": ra, "retries": retries,
+                "ttft_ms": self._ttft_ms, "ms": int(1000 * (time.time() - started)),
+                "tokens_in": None, "tokens_out": None, "finish_reason": self.finish_reason,
+            }
             raise
+        finally:
+            self._on_retry = None
         if self._ex is not None:
             self._ex.update(status="ok", message=msg, usage=usage, ms=int(1000 * (time.time() - self._ex["started"])))
             if self.finish_reason:
                 self._ex["finish_reason"] = self.finish_reason
+        tin = usage.get("prompt_tokens") if isinstance(usage, dict) and type(usage.get("prompt_tokens")) is int else None
+        tout = completion_tokens(usage)
+        self.last_request = {
+            "endpoint": self.p.name, "model": self.p.model, "http": self._http or 200,
+            "error_kind": None, "retry_after": None, "retries": self._retries,
+            "ttft_ms": self._ttft_ms, "ms": int(1000 * (time.time() - started)),
+            "tokens_in": tin, "tokens_out": tout, "finish_reason": self.finish_reason,
+        }
         return msg, usage
 
     def _chat(self, messages, tools, on_text, max_tokens=None, on_progress=None):
@@ -419,6 +526,7 @@ class Client:
             body["max_tokens"] = max_tokens
         started = time.time()
         with self._request("/chat/completions", body, trace=True) as r:
+            req_started = (self._ex or {}).get("started", started)
             headers = getattr(r, "headers", None)
             ctype = (headers.get("Content-Type") or "").lower() if headers is not None else ""
             # Some endpoints/proxies ignore stream=true and return a plain JSON body (or an HTTP 200 JSON error).
@@ -429,8 +537,10 @@ class Client:
                 try:
                     raw = r.read(REPLY_CAP + 1)
                 except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
-                    raise HoplonError(f"cannot reach {self.p.base_url}: {getattr(e, 'reason', e)}",
-                                     EXIT_API, "api") from None
+                    err = HoplonError(f"cannot reach {self.p.base_url}: {getattr(e, 'reason', e)}",
+                                      EXIT_API, "api")
+                    err.error_kind = _classify_exc(e)
+                    raise err from None
                 self._got(raw.decode("utf-8", "replace"))
                 if len(raw) > REPLY_CAP:
                     raise too_big()
@@ -460,11 +570,12 @@ class Client:
                     done, guessed = max(1, (len(msg.get("content") or "") + len(calls)) // 4), True
                 else:
                     guessed = False
-                self.generated = {"tokens": done, "estimated": guessed, "seconds": time.time() - started}
+                self._ttft_ms = int(1000 * (time.time() - req_started))
+                self.generated = {"tokens": done, "estimated": guessed, "seconds": time.time() - req_started}
                 return self._clean(msg.get("content"), raw_calls), data.get("usage")
-            return self._stream(r, on_text, on_progress)
+            return self._stream(r, on_text, on_progress, req_started)
 
-    def _stream(self, r, on_text, on_progress=None):
+    def _stream(self, r, on_text, on_progress=None, req_started=None):
         content, calls, usage, size = [], {}, None, 0
         pieces, thinking, first, told = 0, 0, None, 0.0   # streamed pieces (about a token each), of them thinking
         finish_reason, saw_done, saw_data = None, False, False
@@ -473,7 +584,9 @@ class Client:
             try:
                 raw = r.readline(REPLY_CAP + 1)
             except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
-                raise HoplonError(f"stream interrupted: {getattr(e, 'reason', e)}", EXIT_API, "api") from None
+                err = HoplonError(f"stream interrupted: {getattr(e, 'reason', e)}", EXIT_API, "api")
+                err.error_kind = _classify_exc(e)
+                raise err from None
             size += len(raw)
             if size > REPLY_CAP or len(raw) > REPLY_CAP:
                 raise too_big()
@@ -516,7 +629,10 @@ class Client:
                 if delta.get("content") or reasoning or delta.get("tool_calls"):
                     pieces += 1
                     thinking += bool(reasoning)
-                    first = first or time.time()
+                    if first is None:
+                        first = time.time()
+                        if req_started is not None:
+                            self._ttft_ms = int(1000 * (first - req_started))
                 if isinstance(delta.get("content"), str) and delta["content"]:
                     content.append(delta["content"])
                     on_text(delta["content"])

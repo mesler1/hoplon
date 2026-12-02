@@ -1,0 +1,328 @@
+"""Request logging, HTTP 429 Retry-After handling, audit rotation, and the session-unlocked hoplon_log tool (#115)."""
+
+import datetime
+import email.utils
+import http.server
+import io
+import json
+import os
+import socketserver
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_coding_guard import Guard, Ui  # noqa: E402
+from test_hoplon import G  # noqa: E402
+
+TUI_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tui")
+if TUI_DIR not in sys.path:
+    sys.path.insert(0, TUI_DIR)
+import conversation as C  # noqa: E402
+
+
+class _MockServer:
+    """Tiny local HTTP server serving scripted responses to POST /chat/completions."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.received = []
+
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length) if length else b""
+                outer.received.append((self.path, json.loads(body.decode("utf-8")) if body else None))
+                status, headers, payload = outer.responses.pop(0)
+                self.send_response(status)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(payload.encode("utf-8") if isinstance(payload, str) else payload)
+
+            def log_message(self, *args):
+                pass
+
+        self.srv = socketserver.TCPServer(("127.0.0.1", 0), Handler)
+        self.port = self.srv.server_address[1]
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.port}"
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def _json_reply(text="ok", prompt_tokens=12, completion_tokens=5):
+    return (200, {"Content-Type": "application/json"}, json.dumps({
+        "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+                  "total_tokens": prompt_tokens + completion_tokens},
+    }))
+
+
+def _sse_reply(chunks=("hel", "lo"), prompt_tokens=15, completion_tokens=4):
+    lines = []
+    for c in chunks:
+        lines.append("data: " + json.dumps({"choices": [{"delta": {"content": c}}]}))
+    lines.append("data: " + json.dumps({
+        "choices": [{"delta": {}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+                  "total_tokens": prompt_tokens + completion_tokens},
+    }))
+    lines.append("data: [DONE]")
+    return (200, {"Content-Type": "text/event-stream"}, "\n\n".join(lines) + "\n\n")
+
+
+class TestRequestLogging(Guard):
+    def setUp(self):
+        super().setUp()
+        self.proj = self.mkdir(self.home, "proj")
+        self.cfg = G.Config(self.home)
+        self.cfg.ensure()
+
+    def _make_engine(self, base_url, stream=False, key="sk-super-secret-endpoint-key-99999"):
+        ep = G.Endpoint({"name": "local", "base_url": base_url, "model": "demo-model",
+                         "context_limit": 2000, "params": {"stream": stream}}, "<test>")
+        cl = G.Client(ep)
+        cl._key = key
+        sleeps = []
+        cl._sleep = lambda s: sleeps.append(s)
+        sess = G.Session.open(self.cfg, "sess-115")
+        ui = Ui()
+        os.chdir(self.proj)
+        eng = G.Engine(self.cfg, ep, sess, ui, client=cl)
+        return eng, cl, ui, sleeps
+
+    def test_request_audit_logs_metadata_only_no_prompts_or_keys(self):
+        srv = _MockServer([_sse_reply(("secret reply body",), prompt_tokens=42, completion_tokens=7)])
+        try:
+            eng, cl, ui, _ = self._make_engine(srv.url, stream=True)
+            ended = eng.user_turn("my confidential prompt phrase")
+            self.assertEqual(ended, "reply")
+        finally:
+            srv.close()
+
+        recs = [r for r in self.cfg.audit.records() if r.get("event") == "request"]
+        self.assertEqual(len(recs), 1)
+        r = recs[0]
+        self.assertEqual(r["session"], "sess-115")
+        self.assertEqual(r["endpoint"], "local")
+        self.assertEqual(r["model"], "demo-model")
+        self.assertEqual(r["http"], 200)
+        self.assertEqual(r["tokens_in"], 42)
+        self.assertEqual(r["tokens_out"], 7)
+        self.assertEqual(r["retries"], 0)
+        self.assertEqual(r["finish_reason"], "stop")
+        self.assertIsInstance(r["ms"], int)
+        self.assertIsInstance(r["ttft_ms"], int)
+        raw_log = G.read_regular(self.cfg.audit.path).decode("utf-8")
+        self.assertNotIn("confidential prompt phrase", raw_log)
+        self.assertNotIn("secret reply body", raw_log)
+        self.assertNotIn("sk-super-secret-endpoint-key-99999", raw_log)
+
+    def test_compaction_summary_request_is_tagged_summary_true(self):
+        srv = _MockServer([_json_reply("Turn 1 reply"), _json_reply("Turn 2 reply"), _json_reply("Summary of turn 1")])
+        try:
+            eng, _, _, _ = self._make_engine(srv.url, stream=False)
+            eng.user_turn("first user message")
+            eng.user_turn("second user message")
+            rep = eng.compact()
+            self.assertEqual(rep["summary"], "Summary of turn 1")
+        finally:
+            srv.close()
+
+        reqs = [r for r in self.cfg.audit.records() if r.get("event") == "request"]
+        self.assertEqual(len(reqs), 3)
+        self.assertFalse(reqs[0].get("summary"))
+        self.assertFalse(reqs[1].get("summary"))
+        self.assertTrue(reqs[2].get("summary"))
+
+    def test_http_429_retries_with_retry_after_and_logs_each_attempt(self):
+        srv = _MockServer([
+            (429, {"Retry-After": "3", "Content-Type": "application/json"}, '{"error": "rate limit"}'),
+            (429, {"Retry-After": "5", "Content-Type": "application/json"}, '{"error": "still limited"}'),
+            _json_reply("recovered"),
+        ])
+        try:
+            eng, _, ui, sleeps = self._make_engine(srv.url, stream=False)
+            ended = eng.user_turn("hello")
+            self.assertEqual(ended, "reply")
+        finally:
+            srv.close()
+
+        self.assertEqual(sleeps, [3.0, 5.0])
+        self.assertEqual(len(srv.received), 3)
+        self.assertTrue(any("HTTP 429" in n and "1/3" in n for n in ui.notices))
+        self.assertTrue(any("HTTP 429" in n and "2/3" in n for n in ui.notices))
+        reqs = [r for r in self.cfg.audit.records() if r.get("event") == "request"]
+        self.assertEqual(len(reqs), 3)
+        self.assertEqual(reqs[0]["http"], 429)
+        self.assertEqual(reqs[0]["error_kind"], "rate_limited")
+        self.assertEqual(reqs[0]["retry_after"], 3.0)
+        self.assertEqual(reqs[0]["retries"], 1)
+        self.assertEqual(reqs[1]["http"], 429)
+        self.assertEqual(reqs[1]["retry_after"], 5.0)
+        self.assertEqual(reqs[1]["retries"], 2)
+        self.assertEqual(reqs[2]["http"], 200)
+        self.assertEqual(reqs[2]["retries"], 2)
+
+    def test_http_429_exhaustion_raises_and_logs_rate_limited(self):
+        srv = _MockServer([
+            (429, {"Retry-After": "1"}, "slow down") for _ in range(G.RETRY_429_MAX + 1)
+        ])
+        try:
+            eng, _, _, sleeps = self._make_engine(srv.url, stream=False)
+            with self.assertRaises(G.HoplonError) as ctx:
+                eng.user_turn("hello")
+            self.assertIn("HTTP 429", str(ctx.exception))
+        finally:
+            srv.close()
+
+        self.assertEqual(len(sleeps), G.RETRY_429_MAX)
+        reqs = [r for r in self.cfg.audit.records() if r.get("event") == "request"]
+        self.assertEqual(len(reqs), G.RETRY_429_MAX + 1)
+        self.assertEqual(reqs[-1]["http"], 429)
+        self.assertEqual(reqs[-1]["error_kind"], "rate_limited")
+        self.assertEqual(reqs[-1]["retries"], G.RETRY_429_MAX)
+
+    def test_http_500_is_not_retried_and_classified_as_server_error(self):
+        srv = _MockServer([(500, {"Content-Type": "text/plain"}, "boom")])
+        try:
+            eng, _, _, sleeps = self._make_engine(srv.url, stream=False)
+            with self.assertRaises(G.HoplonError):
+                eng.user_turn("hello")
+        finally:
+            srv.close()
+
+        self.assertEqual(sleeps, [])
+        reqs = [r for r in self.cfg.audit.records() if r.get("event") == "request"]
+        self.assertEqual(len(reqs), 1)
+        self.assertEqual(reqs[0]["http"], 500)
+        self.assertEqual(reqs[0]["error_kind"], "server_error")
+        self.assertEqual(reqs[0]["retries"], 0)
+
+    def test_parse_retry_after_numeric_date_and_cap(self):
+        self.assertEqual(G.parse_retry_after("4"), 4.0)
+        self.assertEqual(G.parse_retry_after("999"), float(G.RETRY_429_CAP))
+        self.assertIsNone(G.parse_retry_after("-5"))
+        self.assertIsNone(G.parse_retry_after("not-a-date"))
+        future = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=10)
+        got = G.parse_retry_after(email.utils.format_datetime(future, usegmt=True))
+        self.assertIsNotNone(got)
+        self.assertGreaterEqual(got, 5.0)
+        self.assertLessEqual(got, 15.0)
+
+    def test_audit_rotation_at_size_cap(self):
+        with mock.patch.object(G, "AUDIT_MAX_BYTES", 200):
+            for i in range(10):
+                self.cfg.audit.log("request", endpoint="local", model="m", http=200, ms=i)
+        self.assertTrue(os.path.exists(self.cfg.audit.path + ".1"))
+        self.assertTrue(os.path.exists(self.cfg.audit.path))
+        recs = self.cfg.audit.records()
+        self.assertGreaterEqual(len(recs), 2)
+        ms_vals = [r["ms"] for r in recs if r.get("event") == "request"]
+        self.assertEqual(ms_vals, sorted(ms_vals))
+
+
+class TestHoplonLogTool(Guard):
+    def setUp(self):
+        super().setUp()
+        self.proj = self.mkdir(self.home, "proj")
+        self.cfg = G.Config(self.home)
+        self.cfg.ensure()
+
+    def test_locked_by_default_and_refused_until_unlocked(self):
+        eng, _ = self.engine(self.proj, coding="--coding")
+        names = {t["function"]["name"] for t in eng.tools()}
+        self.assertNotIn("hoplon_log", names)
+        p = eng.make_proposal({"id": "c1", "function": {"name": "hoplon_log",
+                                                        "arguments": json.dumps({"reason": "check errors"})}})
+        self.assertEqual(p.kind, "invalid")
+        self.assertIn("locked", p.error)
+
+        # Unlocking is session-only and never saved to the session file
+        eng.session = G.Session.open(self.cfg, "sess-lock")
+        eng.set_log_access(True, ":log")
+        eng.session.save()
+        saved = json.loads(G.read_regular(eng.session.path).decode("utf-8"))
+        self.assertNotIn("log_unlocked", saved)
+        self.assertIn("hoplon_log", {t["function"]["name"] for t in eng.tools()})
+
+    def test_unlocked_session_queries_metadata_without_paths_or_secrets(self):
+        eng, ui = self.engine(self.proj, coding="--coding")
+        eng.client = mock.Mock(_key="sk-very-secret-key-do-not-leak")
+        eng.audit.log("file_op", kind="read", path="/secret/home/path/creds.txt", status="ok")
+        eng.audit.log("request", session="s1", endpoint="prod", model="big", http=429,
+                      error_kind="rate_limited", retry_after=2.0, retries=1)
+        eng.audit.log("request", session="s1", endpoint="prod", model="big", http=200,
+                      tokens_in=100, tokens_out=25, ms=420, ttft_ms=80, retries=1,
+                      note="sk-very-secret-key-do-not-leak")
+        eng.set_log_access(True, ":log")
+
+        p, out = self.run_call(eng, "hoplon_log", mode="summary", group_by="http", event="request", reason="diagnose 429s")
+        self.assertTrue(p.auto)
+        self.assertEqual(p.rule, "log_read")
+        self.assertIn("[external · ", out)
+        self.assertIn("hoplon_log", out)
+        self.assertIn("rate-limited (429)", out)
+        self.assertIn("429: 1", out)
+        self.assertIn("200: 1", out)
+        self.assertNotIn("/secret/home/path/creds.txt", out)
+        self.assertNotIn("sk-very-secret-key-do-not-leak", out)
+
+        p2, out2 = self.run_call(eng, "hoplon_log", mode="recent", limit=10, reason="check recent")
+        self.assertTrue(p2.auto)
+        self.assertNotIn("/secret/home/path/creds.txt", out2)
+        self.assertNotIn("sk-very-secret-key-do-not-leak", out2)
+        self.assertIn("[REDACTED endpoint key]", out2)
+
+        log_queries = [r for r in eng.audit.records() if r.get("event") == "log_query"]
+        self.assertEqual(len(log_queries), 2)
+
+        # Locking again revokes access immediately
+        eng.set_log_access(False, ":log")
+        self.assertNotIn("hoplon_log", {t["function"]["name"] for t in eng.tools()})
+
+    def test_json_protocol_log_command_and_feature(self):
+        eng, _ = self.engine(self.proj)
+        inp = io.StringIO(json.dumps({"type": "log"}) + "\n"
+                          + json.dumps({"type": "log", "unlocked": True}) + "\n"
+                          + json.dumps({"type": "log", "unlocked": False}) + "\n")
+        out = io.StringIO()
+        ui = G.JsonUI(inp=inp, out=out)
+        eng.ui = ui
+        G.run_json(eng, ui, None, ())
+        events = [json.loads(ln) for ln in out.getvalue().splitlines() if ln.strip()]
+        hello = next(e for e in events if e.get("type") == "hello")
+        self.assertIn("log", hello["features"])
+        log_evs = [e for e in events if e.get("type") == "log"]
+        self.assertEqual([e["unlocked"] for e in log_evs], [False, True, False])
+
+    def test_tui_log_command_and_event(self):
+        m = C.Model()
+        m.hello = {"version": "3.0.0", "features": ["log"], "endpoint": {"name": "e", "model": "m"}}
+        m.command("/log")
+        self.assertEqual(m.outbox.pop(), {"type": "log"})
+        m.command("/log unlock")
+        self.assertEqual(m.outbox.pop(), {"type": "log", "unlocked": True})
+        m.command("/log lock")
+        self.assertEqual(m.outbox.pop(), {"type": "log", "unlocked": False})
+        m.handle({"type": "log", "unlocked": True})
+        self.assertIn("unlocked", m.blocks[-1].text)
+        card = C.Card({"id": "p1", "kind": "log", "origin": "builtin", "tool": "hoplon_log",
+                       "mode": "summary", "event_filter": "request"})
+        self.assertIn("hoplon_log", card.title())
+        self.assertIn("summary", card.title())
+
+
+if __name__ == "__main__":
+    unittest.main()

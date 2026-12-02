@@ -13,6 +13,7 @@ import contextlib
 import copy
 import datetime
 import difflib
+import email.utils
 import errno
 import fnmatch
 import glob
@@ -105,6 +106,11 @@ SEARCH_SECONDS = 5             # and how long it may take
 WARN_FRACTION = 0.8
 DEFAULT_AUTO_COMPACT = 80      # percentage of context limit that triggers automatic compaction (0/null: off)
 AUTO_COMPACT_RANGE = (20, 95)
+RETRY_429_MAX = 3              # max retries on HTTP 429 rate-limit replies
+RETRY_429_CAP = 60             # max seconds to sleep for one Retry-After wait
+RETRY_429_DEFAULT = 2          # base backoff seconds when Retry-After is absent
+AUDIT_MAX_BYTES = 10 * 1024 * 1024   # rotate audit.log -> audit.log.1 at 10 MiB
+LOG_QUERY_CAP = 16384          # max characters returned by hoplon_log
 KEEP_TURNS = 2                 # user turns kept word for word by :compact
 SUMMARY_WORDS = 300
 HOOK_TIMEOUT = 10              # seconds a notify hook may run before it is killed
@@ -121,7 +127,7 @@ EXIT_INTERRUPT = 130
 
 INTRINSICS = ("propose_command", "read_file", "list_dir", "write_file", "edit_file", "propose_plan", "run_in_sandbox",
               "search_files", "propose_work_plan", "finish_item", "retry_item", "request_samples",
-              "suggest_skills")
+              "suggest_skills", "hoplon_log")
 PLAN_STEPS = 30                # steps one plan may have
 ENDPOINT_KEYS = {"name", "base_url", "model", "key_env", "key_file", "context_limit", "timeout",
                  "ca_bundle", "headers", "params", "allow_http", "proxy", "description", "aliases", "vision"}
@@ -559,9 +565,35 @@ def where_runs(sb):
 # --------------------------------------------------------------------------
 # Audit log
 
+LOG_SAFE_KEYS = ("ts", "event", "session", "endpoint", "model", "http", "error_kind", "retry_after", "retries",
+                 "ttft_ms", "ms", "tokens_in", "tokens_out", "summary", "finish_reason", "id", "kind", "tool",
+                 "set", "decision", "by", "exit", "where", "note", "auto", "pruned", "before", "after",
+                 "summarized", "unlocked", "percent")
+LOG_GROUPS = ("event", "day", "endpoint", "model", "http", "error_kind")
+
+
+def parse_iso_ts(ts):
+    """Parse an ISO-8601 UTC timestamp from audit.log to epoch seconds, or None."""
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        s = ts[:-1] + "+00:00" if ts.endswith("Z") else ts
+        return datetime.datetime.fromisoformat(s).timestamp()
+    except ValueError:
+        return None
+
+
 class Audit:
     def __init__(self, path):
         self.path = path
+
+    def _rotate(self):
+        try:
+            st = os.lstat(self.path)
+            if stat.S_ISREG(st.st_mode) and st.st_size >= AUDIT_MAX_BYTES:
+                os.replace(self.path, self.path + ".1")
+        except OSError:
+            pass
 
     def log(self, event, **fields):
         if not self.path:
@@ -570,11 +602,127 @@ class Audit:
         rec.update(fields)
         try:
             ensure_dir(os.path.dirname(self.path))
+            self._rotate()
             fd = open_state_file(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
             with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         except (OSError, HoplonError) as e:
             eprint(f"hoplon: warning: cannot write audit log: {e}")
+
+    def records(self):
+        """Read audit entries from the rotated copy (if any) and current log, oldest first."""
+        out = []
+        if not self.path:
+            return out
+        for p in (self.path + ".1", self.path):
+            if not os.path.exists(p):
+                continue
+            try:
+                raw = read_regular(p)
+            except (OSError, HoplonError):
+                continue
+            for ln in raw.decode("utf-8", "replace").splitlines():
+                if not ln.strip():
+                    continue
+                try:
+                    rec = json.loads(ln)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict):
+                    out.append(rec)
+        return out
+
+    def query(self, mode="summary", event=None, group_by="event", since_hours=168, endpoint=None, model=None,
+              error_only=False, limit=20):
+        """Query metadata-only entries from the user's own audit log (paths and message/command text are never
+        included). Returns plain text capped at LOG_QUERY_CAP."""
+        cutoff = time.time() - since_hours * 3600 if since_hours else None
+        matched = []
+        for r in self.records():
+            if cutoff is not None:
+                t = parse_iso_ts(r.get("ts"))
+                if t is None or t < cutoff:
+                    continue
+            if event and r.get("event") != event:
+                continue
+            if endpoint:
+                ep = r.get("endpoint")
+                ep_name = ep.get("name") if isinstance(ep, dict) else ep
+                if ep_name != endpoint:
+                    continue
+            if model and r.get("model") != model:
+                continue
+            if error_only and not (r.get("error_kind") or (type(r.get("http")) is int and r["http"] >= 400)):
+                continue
+            matched.append(r)
+
+        if mode == "recent":
+            if not matched:
+                return "no matching log entries"
+            lines = [f"showing {min(len(matched), limit)} of {len(matched)} matching entries (newest last):"]
+            for r in matched[-limit:]:
+                parts = []
+                for k in LOG_SAFE_KEYS:
+                    v = r.get(k)
+                    if v is None or v == "":
+                        continue
+                    if k == "endpoint" and isinstance(v, dict):
+                        v = v.get("name") or "?"
+                    if isinstance(v, (dict, list)):
+                        continue
+                    parts.append(f"{k}={one_line(str(v))[0][:80]}")
+                lines.append(" ".join(parts))
+            text = "\n".join(lines)
+            return text[:LOG_QUERY_CAP] + ("\n[truncated]" if len(text) > LOG_QUERY_CAP else "")
+
+        # mode == "summary"
+        counts = collections.Counter()
+        req_count = req_errors = req_429 = tok_in = tok_out = 0
+        latencies, ttfts = [], []
+        for r in matched:
+            if group_by == "day":
+                key = str(r.get("ts") or "?")[:10]
+            elif group_by == "endpoint":
+                ep = r.get("endpoint")
+                key = str(ep.get("name") if isinstance(ep, dict) else (ep or "(none)"))
+            elif group_by == "http":
+                key = str(r["http"]) if r.get("http") is not None else "(none)"
+            else:
+                key = str(r.get(group_by) or "(none)")
+            counts[one_line(key)[0][:80]] += 1
+            if r.get("event") == "request":
+                req_count += 1
+                if r.get("http") == 429 or r.get("error_kind") == "rate_limited":
+                    req_429 += 1
+                if r.get("error_kind") or (type(r.get("http")) is int and r["http"] >= 400):
+                    req_errors += 1
+                if type(r.get("tokens_in")) is int:
+                    tok_in += r["tokens_in"]
+                if type(r.get("tokens_out")) is int:
+                    tok_out += r["tokens_out"]
+                if type(r.get("ms")) is int:
+                    latencies.append(r["ms"])
+                if type(r.get("ttft_ms")) is int:
+                    ttfts.append(r["ttft_ms"])
+
+        lines = [f"matched {len(matched)} entries (window: last {since_hours}h)"
+                 + (f", event={event}" if event else "")
+                 + (f", endpoint={endpoint}" if endpoint else "")
+                 + (f", model={model}" if model else "")
+                 + (", errors only" if error_only else "")]
+        if req_count:
+            avg_ms = sum(latencies) // len(latencies) if latencies else 0
+            max_ms = max(latencies) if latencies else 0
+            avg_ttft = sum(ttfts) // len(ttfts) if ttfts else 0
+            lines.append(f"requests: {req_count} total, {req_errors} errors, {req_429} rate-limited (429)")
+            lines.append(f"tokens: {tok_in:,} in, {tok_out:,} out; latency avg {avg_ms} ms (max {max_ms} ms)"
+                         + (f", avg TTFT {avg_ttft} ms" if ttfts else ""))
+        if counts:
+            lines.append(f"counts by {group_by}:")
+            for k, n in counts.most_common(40):
+                lines.append(f"  {k}: {n}")
+        text = "\n".join(lines)
+        return text[:LOG_QUERY_CAP] + ("\n[truncated]" if len(text) > LOG_QUERY_CAP else "")
 
 
 # --------------------------------------------------------------------------

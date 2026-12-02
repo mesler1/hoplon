@@ -21,6 +21,7 @@ HANDLERS = {"files", "images", "client", "tools", "sandbox"}
 # Everywhere else that touches the system: the function, exactly what it may call, and why. The gate is not here,
 # and must never be: it decides, and the handlers perform.
 ELSEWHERE = {
+    ("base", "Audit._rotate"): ({"os.replace"}, "rotates audit.log at its size cap"),
     ("base", "ensure_dir"): ({"os.makedirs"}, "hoplon's own directories"),
     ("base", "open_state_file"): ({"os.open"}, "hoplon's own state files, private to the user"),
     ("base", "read_regular"): ({"os.open"}, "reads a config item, refusing anything but a regular file"),

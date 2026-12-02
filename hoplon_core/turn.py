@@ -78,6 +78,21 @@ SKILLS_TOOL = _tool("suggest_skills", "Ask the user to switch on skills from the
                                "description": "The skills to switch on, by name, from the list."},
                      "reason": _REASON}, ["names", "reason"])
 
+HOPLON_LOG_TOOL = _tool(
+    "hoplon_log",
+    "Query metadata from the user's hoplon audit log (request counts, HTTP errors, 429 rate limits, latency, "
+    "tokens, event counts). Never returns file paths, prompts, replies, commands or keys. Available only while "
+    "the user has unlocked log access for this session (:log unlock / /log unlock).",
+    {"mode": {"type": "string", "enum": ["summary", "recent"], "description": "summary (default) or recent."},
+     "group_by": {"type": "string", "enum": list(LOG_GROUPS), "description": "Grouping for summary mode."},
+     "event": {"type": "string", "description": "Optional filter by audit event name, e.g. 'request'."},
+     "since_hours": {"type": "integer", "description": "Look back N hours (1..8760, default 168)."},
+     "endpoint": {"type": "string", "description": "Optional filter by endpoint name."},
+     "model": {"type": "string", "description": "Optional filter by model name."},
+     "error_only": {"type": "boolean", "description": "Only include error / HTTP>=400 entries."},
+     "limit": {"type": "integer", "description": "Max entries in recent mode (1..50, default 20)."},
+     "reason": _REASON}, ["reason"])
+
 # Offered only in a work session, in place of propose_plan and propose_command.
 WORK_PLAN_TOOL = _tool("propose_work_plan", "Propose the plan for this work session: the items, in order, each a "
                        "piece of the task you can finish and commit on its own, and optionally a sandbox check "
@@ -438,6 +453,7 @@ class Engine(Gate):
         self.work = None                # the work session in progress (Work), if any; never saved
         self.edits = profile.edits if profile else "ask"
         self.approved_files = set()     # files an edit or write was approved for, this process only; never saved
+        self.log_unlocked = False       # session-only unlock for hoplon_log; never saved with the session
         self.halt = None                # set from the JSON listener's thread: "stop" the turn, or "end" the work too
         self.coding_from = "session" if session.coding else None
         refused = coding_refusal(os.getcwd()) if session.coding else None
@@ -836,11 +852,13 @@ class Engine(Gate):
             self.session.messages = msgs + [{"role": "user", "content":
                 "Your context is nearly full, so this item goes on in a fresh one. Write notes for it: what is done, "
                 "what is left, and what you found out (files, names, commands). Plain text only."}]
+            self._summary_req = True
             try:
                 notes = (self.send(max_tokens=SUMMARY_WORDS * 3, tools=False).get("content") or "").strip()
             except HoplonError as e:
                 notes = f"(none: asking for them failed: {e})"
             finally:
+                self._summary_req = False
                 self.session.messages = msgs
             self.swap_context("item", "Your previous attempt at this item filled its context, so this is a fresh "
                               "one. Its notes:\n" + (notes or "(none)"), "the context was full", renew=False)
@@ -854,6 +872,7 @@ class Engine(Gate):
         tools = (TOOLS + ([SEARCH_TOOL] if self.can_search() else [])
                  + ([RUN_TOOL, SAMPLES_TOOL] if self.can_run() else [])
                  + ([SKILLS_TOOL] if self.can_suggest_skills() else [])
+                 + ([HOPLON_LOG_TOOL] if self.log_unlocked and self.ui.performs else [])
                  + [c.schema(host) for c in self.offered_set_tools().values()]
                  + list(self.external.values()))
         return [with_cost(t, self.tool_cost(t["function"]["name"])) for t in tools] if self.shows_cost() else tools
@@ -1009,9 +1028,17 @@ class Engine(Gate):
             self.warned = True
             self.ui.notice(f"context is {100 * used // limit}% full ({used}/{limit} tokens); consider :compact")
 
+    def set_log_access(self, unlocked, source="user"):
+        """Unlock or lock hoplon_log for this session only (never saved to the session file)."""
+        self.log_unlocked = bool(unlocked)
+        self.session.usage = None
+        self.audit.log("log_access", unlocked=self.log_unlocked, source=source)
+        return self.log_unlocked
+
     # -- sending
 
     def send(self, max_tokens=None, tools=True):
+        summary = bool(getattr(self, "_summary_req", False))
         msgs = [self.system()] + wire(self.session.messages, self.active()[0].vision)
 
         def text(chunk):
@@ -1019,16 +1046,48 @@ class Engine(Gate):
                 raise Halted
             if chunk:
                 self.ui.text(chunk)
+
         def progress(report):
             if self.halt:
                 raise Halted
             self.ui.progress(report)
-        client = self.active()[1]
+
+        ep, client = self.active()
+
+        def on_retry(attempt, max_retries, wait, retry_after):
+            self.audit.log("request", session=self.session.id, endpoint=ep.name, model=ep.model,
+                           http=429, error_kind="rate_limited", retry_after=retry_after, retries=attempt,
+                           **({"summary": True} if summary else {}))
+            self.ui.notice(f"rate limited (HTTP 429); retrying in {wait:.0f} s ({attempt}/{max_retries})...")
+            if self.halt:
+                raise Halted
+            sleep_fn = getattr(client, "_sleep", time.sleep)
+            if sleep_fn is time.sleep:
+                deadline = time.monotonic() + wait
+                while time.monotonic() < deadline:
+                    if self.halt:
+                        raise Halted
+                    time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+            else:
+                sleep_fn(wait)
+            if self.halt:
+                raise Halted
+            return True
+
         self.ui.waiting(True)
         try:
-            msg, usage = client.chat(msgs, self.tools() if tools else None, text, max_tokens, progress)
+            if isinstance(client, Client):
+                msg, usage = client.chat(msgs, self.tools() if tools else None, text, max_tokens, progress,
+                                         on_retry=on_retry)
+            else:
+                msg, usage = client.chat(msgs, self.tools() if tools else None, text, max_tokens, progress)
         finally:
             self.ui.waiting(False)
+            req = getattr(client, "last_request", None)
+            if isinstance(req, dict):
+                self.audit.log("request", session=self.session.id,
+                               **({"summary": True} if summary else {}),
+                               **{k: v for k, v in req.items() if v is not None or k in ("http", "retries")})
         self.ui.text_end()
         if client.generated:
             self.ui.generated(client.generated)
@@ -1313,6 +1372,7 @@ class Engine(Gate):
                 saved_msgs, saved_usage = self.session.messages, self.session.usage
                 self.session.messages = req
                 summary = ""
+                self._summary_req = True
                 try:
                     summary = (self.send(max_tokens=SUMMARY_WORDS * 3, tools=False).get("content") or "").strip()
                 except HoplonError as err:
@@ -1321,6 +1381,7 @@ class Engine(Gate):
                     else:
                         raise
                 finally:
+                    self._summary_req = False
                     self.session.messages = saved_msgs
                     self.session.usage = saved_usage
                 if edit_summary and summary:
