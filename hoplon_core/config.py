@@ -23,6 +23,8 @@ STARTER_CONFIG = {
              "alerts: false keeps the notify hook quiet (:alerts on|off switches it for a session). "
              "live_timeout: seconds a command may run live, outside the sandbox, before it is stopped (default 300; "
              "0: no limit; a profile's live_timeout overrides it). "
+             "auto_compact: percentage of the context limit (20-95) that compacts automatically (default 80; "
+             "0 or null: off; a profile's auto_compact overrides it). "
              "Endpoints, profiles, skills and tool sets must be blessed: hoplon --bless PATH",
     "default_profile": None,
     "default_endpoint": None,
@@ -36,8 +38,19 @@ STARTER_CONFIG = {
     "max_steps": STEP_LIMIT,
     "alerts": True,
     "live_timeout": LIVE_TIMEOUT,
+    "auto_compact": DEFAULT_AUTO_COMPACT,
 }
 RENAMED_SETTINGS = {"default_commands": "default_tools", "command_dirs": "tool_dirs"}   # only said, never read
+
+
+def parse_auto_compact(value, where, code=EXIT_PROFILE):
+    """Automatic compaction threshold as a percentage (20-95), or None for off (0, false or null)."""
+    if value is None or value is False or (type(value) is int and value == 0):
+        return None
+    if type(value) is int and AUTO_COMPACT_RANGE[0] <= value <= AUTO_COMPACT_RANGE[1]:
+        return value
+    raise HoplonError(f"{where}: 'auto_compact' must be a percentage from {AUTO_COMPACT_RANGE[0]} to "
+                      f"{AUTO_COMPACT_RANGE[1]}, or 0/null to turn it off", code)
 
 
 class Config:
@@ -73,6 +86,8 @@ class Config:
             raise HoplonError("config.json: max_steps must be a whole number from 1 to 1000")
         self.max_steps = steps
         self.live_timeout = live_timeout(data.get("live_timeout", LIVE_TIMEOUT), "config.json", EXIT_ERROR)
+        self.auto_compact = parse_auto_compact(data.get("auto_compact", DEFAULT_AUTO_COMPACT),
+                                               "config.json", EXIT_ERROR)
         self.default_profile = data.get("default_profile")
         self.default_endpoint = data.get("default_endpoint")
         self.default_skills = list(data.get("default_skills", []))
@@ -291,6 +306,8 @@ class Profile:
             raise HoplonError(f"{path}: 'edits' must be \"ask\" or \"approved-files\"", EXIT_PROFILE)
         self.sandbox = parse_sandbox(data["sandbox"], path) if "sandbox" in data else None
         self.live_timeout = live_timeout(data["live_timeout"], path) if "live_timeout" in data else None
+        self.auto_compact_set = "auto_compact" in data
+        self.auto_compact = parse_auto_compact(data["auto_compact"], path) if self.auto_compact_set else None
         self.work = parse_work(data["work"], path) if "work" in data else None
         if self.work and not self.sandbox:
             raise HoplonError(f"{path}: 'work' needs a 'sandbox': a work session tests in it", EXIT_PROFILE)

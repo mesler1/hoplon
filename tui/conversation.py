@@ -1119,13 +1119,23 @@ class Model:
             if isinstance(ctx.get("used"), int) and isinstance(ctx.get("limit"), int):
                 self.context = (ctx["used"], ctx["limit"])
             self.take_context(ctx)
-            pruned, summary, note = ev.get("pruned") or 0, ev.get("summary"), ev.get("note")
-            if not pruned and not summary and note:
-                self.note(f"compact: {clean(str(note))} ({ev.get('after')} tokens)", Q)
+            if ev.get("setting_only"):
+                pct = ev.get("auto_compact")
+                src = clean(str(ev.get("auto_compact_from") or "config"))
+                lim = ctx.get("limit")
+                if pct:
+                    self.note(f"auto-compact: {pct}% of {lim} tokens ({src})", D)
+                else:
+                    self.note(f"auto-compact: off ({src})", Q)
             else:
-                parts = ([f"pruned {pruned}"] if pruned else []) + (["summarized"] if summary else [])
-                tag = f" ({', '.join(parts)})" if parts else ""
-                self.note(f"compacted{tag}: {ev.get('before')} → {ev.get('after')} tokens", D)
+                pruned, summary, note = ev.get("pruned") or 0, ev.get("summary"), ev.get("note")
+                if not pruned and not summary and note:
+                    self.note(f"compact: {clean(str(note))} ({ev.get('after')} tokens)", Q)
+                else:
+                    parts = ([f"pruned {pruned}"] if pruned else []) + (["summarized"] if summary else [])
+                    tag = f" ({', '.join(parts)})" if parts else ""
+                    verb = "auto-compacted" if ev.get("auto") else "compacted"
+                    self.note(f"{verb}{tag}: {ev.get('before')} → {ev.get('after')} tokens", D)
         elif t == "cleared":
             self.blocks, self.cards, self.reply = [], {}, None
             ctx = ev.get("context") or {}
@@ -1407,7 +1417,20 @@ class Model:
         elif feature:
             feature.command(self, cmd, arg)
         elif cmd == "/compact":
-            self.send({"type": "compact"})
+            if not arg:
+                self.send({"type": "compact"})
+            elif arg == "auto":
+                self.send({"type": "compact", "auto": "show"})
+            elif arg.startswith("auto "):
+                val = arg[5:].strip().rstrip("%")
+                if val in ("off", "0"):
+                    self.send({"type": "compact", "auto": False})
+                elif val.isdecimal() and 20 <= int(val) <= 95:
+                    self.send({"type": "compact", "auto": int(val)})
+                else:
+                    self.note("usage: /compact, /compact auto, /compact auto N (20-95) or /compact auto off", R)
+            else:
+                self.note("usage: /compact, /compact auto, /compact auto N (20-95) or /compact auto off", R)
         elif cmd in ("/run", "/share", "/shell", "/mark", "/history") and not self.shell:
             self.note(f"{cmd} needs the shell pane: start hoplon with hoplon-tui", R)
         elif cmd == "/run":
