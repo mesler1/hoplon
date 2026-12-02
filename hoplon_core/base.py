@@ -103,6 +103,8 @@ SEARCH_MATCHES = 200           # matching lines it returns
 SEARCH_LINE = 200              # characters of each matching line
 SEARCH_SECONDS = 5             # and how long it may take
 WARN_FRACTION = 0.8
+DEFAULT_AUTO_COMPACT = 80      # percentage of context limit that triggers automatic compaction (0/null: off)
+AUTO_COMPACT_RANGE = (20, 95)
 KEEP_TURNS = 2                 # user turns kept word for word by :compact
 SUMMARY_WORDS = 300
 HOOK_TIMEOUT = 10              # seconds a notify hook may run before it is killed
@@ -134,7 +136,7 @@ REMOTE_URL = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})((?:/[A-Za-z0-9._~-]+)
 TOKEN_RE = re.compile(r"[0-9A-Fa-f]{32,128}")
 TOKEN_HEADER = "X-Hoplon-Token"
 PROFILE_KEYS = {"name", "description", "endpoint", "model", "persona", "skills", "tools", "params", "coding", "sandbox",
-                "edits", "work", "layout", "live_timeout"}
+                "edits", "work", "layout", "live_timeout", "auto_compact"}
 LAYOUT_PANES = ("files", "panel", "shell")   # hoplon-tui's panes a profile's "layout" may show or hide
 LAYOUT_PANELS_MAX = 8
 EDITS_MODES = ("ask", "approved-files")   # "approved-files": a further edit to a file you approved applies

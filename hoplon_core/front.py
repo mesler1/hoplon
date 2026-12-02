@@ -54,6 +54,11 @@ class PlainUI:
     def context(self, used, limit, source=None):
         pass
 
+    def compacted(self, report, context=None, auto=False):
+        parts = ([f"pruned {report['pruned']}"] if report.get("pruned") else []) + (["summarized"] if report.get("summary") else [])
+        tag = f" ({', '.join(parts)})" if parts else ""
+        self.notice(f"{'auto-compacted' if auto else 'compacted'}{tag}: {report['before']} -> {report['after']} tokens")
+
     def show_samples(self, p):
         f = p.fields
         self.out.write(f"\n[samples requested {p.id}] {one_line(f['what'])[0]}\n"
@@ -460,6 +465,11 @@ class JsonUI:
     def context(self, used, limit, source=None):
         """Before each model request, so a front end's gauge keeps up during a long turn or a work session."""
         self.emit({"type": "context", "used": used, "limit": limit, "source": source})
+
+    def compacted(self, report, context=None, auto=False):
+        self.emit({"type": "compacted", "auto": auto, "pruned": report["pruned"], "before": report["before"],
+                   "after": report["after"], "summary": report["summary"], "note": report["note"],
+                   "context": context})
 
     def show_samples(self, p):
         self.emit(p.event())
@@ -1086,7 +1096,38 @@ def model_act(e, m, front):
     return {"endpoint": e.endpoint.info(), "context": e.context_info()}
 
 
+def compact_words(text):
+    if text == "":
+        return {}
+    if text == "-e":
+        return {"edit": True}
+    words = text.split()
+    if words == ["auto"]:
+        return {"auto": "show"}
+    if len(words) == 2 and words[0] == "auto":
+        v = words[1].rstrip("%")
+        if v in ("off", "0"):
+            return {"auto": False}
+        if v.isdecimal() and AUTO_COMPACT_RANGE[0] <= int(v) <= AUTO_COMPACT_RANGE[1]:
+            return {"auto": int(v)}
+    return None
+
+
+def compact_check(m):
+    if m.get("edit") is not None and not isinstance(m["edit"], bool):
+        return False
+    if "auto" not in m:
+        return True
+    v = m["auto"]
+    return v in ("show", False, None) or (type(v) is int and (v == 0 or AUTO_COMPACT_RANGE[0] <= v <= AUTO_COMPACT_RANGE[1]))
+
+
 def compact_act(e, m, front):
+    if "auto" in m:
+        if m["auto"] != "show":
+            e.set_auto_compact(m["auto"], front.source)
+        return {"setting_only": True, "auto_compact": e.auto_compact, "auto_compact_from": e.auto_compact_from,
+                "context": context_now(e)}
     edit = (lambda s: edit_text(s, "Compaction summary", "what the model keeps of older turns", "drop the summary")) \
         if m.get("edit") and front.repl else None
     r = e.compact(edit_summary=edit)
@@ -1095,6 +1136,14 @@ def compact_act(e, m, front):
 
 
 def compact_show(e, m, r):
+    if r.get("setting_only"):
+        pct = r.get("auto_compact")
+        ctx = r.get("context") or {}
+        lim = ctx.get("limit")
+        src = r.get("auto_compact_from") or "config"
+        if pct:
+            return [f"auto-compact: {pct}% of {lim} tokens ({src}); {limit_words(ctx.get('source'))}"]
+        return [f"auto-compact: off ({src}); context limit {lim} tokens ({limit_words(ctx.get('source'))})"]
     if r["pruned"] == 0 and not r["summary"] and r.get("note"):
         return [f"{r['note']} ({r['after']} tokens)"]
     what = []
@@ -1178,8 +1227,9 @@ FRONT_COMMANDS = {c.name: c for c in [
                  lambda e, m, r: [f"context cleared: the model starts over ({r['dropped']} messages dropped; "
                                   f"{'the saved session keeps them' if e.session.path else 'they were not saved'})"],
                  ":clear", "", reply="cleared"),
-    FrontCommand("compact", lambda t: {"": {}, "-e": {"edit": True}}.get(t), lambda m: True, compact_act,
-                 compact_show, ":compact or :compact -e", "", reply="compacted"),
+    FrontCommand("compact", compact_words, compact_check, compact_act,
+                 compact_show, ":compact, :compact -e, :compact auto [N|off]",
+                 "compact takes optional 'edit': true or 'auto': 'show'|false|20-95", reply="compacted"),
 ]}
 
 
@@ -1579,7 +1629,9 @@ class Repl:
                 self.do_system()
             elif cmd == "context":
                 c = self.e.context_info()
-                print(f"context: {c['used']}/{c['limit']} tokens (estimated); {limit_words(c['source'])}")
+                ac = f"{c['auto_compact']}%" if c.get("auto_compact") else "off"
+                print(f"context: {c['used']}/{c['limit']} tokens (estimated); {limit_words(c['source'])}; "
+                      f"auto-compact: {ac}")
             elif cmd == "bless":
                 if bless(self.e.cfg, arg, ask_yes):
                     self.e.reload_skills()
@@ -1742,7 +1794,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                           "unregister_tools", "profile", "merge",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
                           "models", "tool_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress",
-                          "shell_run"],
+                          "shell_run", "auto_compact"],
              "endpoint": engine.endpoint.info(), "context": engine.context_info(),
              "profile": dict({"name": engine.profile.name, "description": engine.profile.description},
                              **({"layout": engine.profile.layout} if engine.profile.layout else {}))

@@ -1931,6 +1931,8 @@ class TestEndToEnd(Tmp):
                  reply("after")]
         with FakeAPI(turns) as api:
             home, path = make_home(self.tmp, api.url, context_limit=6000)
+            with open(os.path.join(home, "config.json"), "w") as f:
+                json.dump({"auto_compact": 0}, f)
             bless_path(home, path)
             wd = self.path("wd")
             os.makedirs(wd)

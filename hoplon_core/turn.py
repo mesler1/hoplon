@@ -402,6 +402,9 @@ class Engine(Gate):
         self.external_cost = {}      # name -> its cost for the model (Gate.tool_cost): 0 if registered with asks false
         self.counter = 0
         self.warned = False
+        self.auto_compact = profile.auto_compact if (profile and profile.auto_compact_set) else cfg.auto_compact
+        self.auto_compact_from = "profile" if (profile and profile.auto_compact_set) else "config"
+        self._compact_skip_below = None
         self.sandbox = sandbox_info()
         self.runs_in = where_path(self.sandbox)
         self.box = Sandbox(profile.sandbox, os.getcwd(), ui.notice) if profile and profile.sandbox else None
@@ -962,7 +965,17 @@ class Engine(Gate):
         """What the context gauge shows: used, limit, and where the limit came from (setting, model list or default;
         the default is a guess)."""
         limit = self.limit()
-        return {"used": self.used(), "limit": limit, "source": self.active()[0].limit_source}
+        return {"used": self.used(), "limit": limit, "source": self.active()[0].limit_source,
+                "auto_compact": self.auto_compact}
+
+    def set_auto_compact(self, value, source="session"):
+        """Set or disable automatic compaction for this session (percentage 20-95, or None/False/0 for off)."""
+        pct = parse_auto_compact(value, "auto_compact", EXIT_USAGE)
+        self.auto_compact = pct
+        self.auto_compact_from = source
+        self._compact_skip_below = None
+        self.audit.log("auto_compact", percent=pct, source=source)
+        return pct
 
     def used(self):
         msgs = self.session.messages
@@ -974,10 +987,25 @@ class Engine(Gate):
     def check_budget(self):
         used, limit = self.used(), self.limit()
         self.ui.context(used, limit, self.active()[0].limit_source)
+        pct = self.auto_compact
+        if pct and not self.work and self.session.messages:
+            threshold = (pct / 100.0) * limit
+            skip = self._compact_skip_below
+            if used >= threshold and (skip is None or used >= skip or used >= limit):
+                report = self.compact(auto=True)
+                used, limit = self.used(), self.limit()
+                self.ui.context(used, limit, self.active()[0].limit_source)
+                if report["pruned"] or report["summary"]:
+                    self.ui.compacted(report, self.context_info(), auto=True)
+                if used >= threshold:
+                    self._compact_skip_below = used + max(1000, int(0.05 * limit))
+                else:
+                    self._compact_skip_below = None
         if used >= limit:
             raise HoplonError(f"the conversation is at the context limit ({used}/{limit} tokens). "
                              "Nothing was sent. Compact it (:compact), then send again.", EXIT_CONTEXT, "context_full")
-        if used >= WARN_FRACTION * limit and not self.warned:
+        warn_frac = (pct / 100.0) if pct else WARN_FRACTION
+        if used >= warn_frac * limit and not self.warned:
             self.warned = True
             self.ui.notice(f"context is {100 * used // limit}% full ({used}/{limit} tokens); consider :compact")
 
@@ -1230,6 +1258,8 @@ class Engine(Gate):
         dropped = len(self.session.messages)
         self.session.messages = []
         self.session.usage = None
+        self.warned = False
+        self._compact_skip_below = None
         self.clear_plan()
         if self.work:       # the planner's waiting context goes too, and what earlier items reported
             dropped += len(self.work.planner or [])
@@ -1244,9 +1274,9 @@ class Engine(Gate):
         self.session.save()
         return dropped
 
-    def compact(self, edit_summary=None):
+    def compact(self, edit_summary=None, auto=False):
         """Prune old bulk (including write/edit bodies and long-turn tool outputs), then summarize older turns when
-        pruning didn't drop anything or context is still over the warning line."""
+        pruning didn't drop anything or context is still over the threshold."""
         msgs = self.session.messages
         user_idx = [i for i, m in enumerate(msgs) if m.get("role") == "user"]
         keep_from = user_idx[-KEEP_TURNS] if len(user_idx) > KEEP_TURNS else 0
@@ -1260,18 +1290,20 @@ class Engine(Gate):
             self.session.usage = None
         after = self.used()
         limit = self.limit()
-        if after >= WARN_FRACTION * limit:
-            more = prune_bulk(msgs, len(msgs))
+        target_frac = (self.auto_compact / 100.0) if self.auto_compact else WARN_FRACTION
+        prune_end = len(msgs) - 1 if (auto and msgs and msgs[-1].get("role") == "user") else len(msgs)
+        if after >= target_frac * limit:
+            more = prune_bulk(msgs, prune_end)
             if more:
                 pruned += more
                 self.session.usage = None
                 after = self.used()
         report = {"pruned": pruned, "before": before, "after": after, "summary": None, "note": None}
-        need_summary = (after >= WARN_FRACTION * limit) or (pruned == 0)
+        need_summary = (after >= target_frac * limit) if auto else ((after >= target_frac * limit) or (pruned == 0))
         if need_summary:
             cut = keep_from or (user_idx[-1] if len(user_idx) >= 2 else 0)
             whole_turn = (cut == 0 and len(user_idx) == 1
-                          and (len(msgs) > 2 or after >= WARN_FRACTION * limit)
+                          and (len(msgs) > 2 or after >= target_frac * limit)
                           and msgs[-1].get("role") == "assistant")
             older = msgs[:cut] if cut > 0 else (msgs if whole_turn else None)
             if older:
@@ -1280,12 +1312,18 @@ class Engine(Gate):
                        "facts learned, decisions made, files touched, and open questions. Plain text only."}]
                 saved_msgs, saved_usage = self.session.messages, self.session.usage
                 self.session.messages = req
+                summary = ""
                 try:
                     summary = (self.send(max_tokens=SUMMARY_WORDS * 3, tools=False).get("content") or "").strip()
+                except HoplonError as err:
+                    if auto and after < limit:
+                        self.ui.notice(f"auto-compact summary failed ({err}); continuing without summarizing")
+                    else:
+                        raise
                 finally:
                     self.session.messages = saved_msgs
                     self.session.usage = saved_usage
-                if edit_summary:
+                if edit_summary and summary:
                     summary = edit_summary(summary)
                 if summary:
                     if cut > 0:
@@ -1308,8 +1346,11 @@ class Engine(Gate):
                 report["note"] = ("nothing to compact yet (conversation is empty)" if not msgs else
                                   "nothing to compact yet (only 1 short turn and no bulky outputs; use /clear to start over)")
         if pruned or report["summary"]:
-            self.warned = report["after"] >= WARN_FRACTION * limit
-        self.audit.log("compact", **{k: v for k, v in report.items() if k not in ("summary", "note")},
-                       summarized=bool(report["summary"]))
+            self.warned = report["after"] >= target_frac * limit
+            if not self.warned:
+                self._compact_skip_below = None
+        if not auto or pruned or report["summary"]:
+            self.audit.log("compact", **{k: v for k, v in report.items() if k not in ("summary", "note")},
+                           summarized=bool(report["summary"]), auto=auto)
         self.session.save()
         return report
