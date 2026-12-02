@@ -436,27 +436,73 @@ def wrap_segs(segs, w):
     return lines
 
 
-def markdown(text, w):
-    """The model's Markdown as styled lines: headings, bullets, **bold**, `code` and fenced code blocks."""
-    out, fenced = [], False
+def markdown_tagged(text, w):
+    """The model's Markdown as styled lines, plus per-line piece tags and extracted copyable pieces (fenced code
+    blocks and '>' quoted blocks, verbatim without margins or wrapping). Returns (lines, tags, pieces)."""
+    out, tags, pieces = [], [], []
+    fenced = False
+    code_buf, code_idx = [], None
+    quote_buf, quote_idx = [], None
+
+    def flush_quote():
+        nonlocal quote_buf, quote_idx
+        if quote_idx is not None:
+            pieces[quote_idx] = ("quote", "\n".join(quote_buf))
+            quote_buf, quote_idx = [], None
+
     for raw in text.split("\n"):
         if raw.lstrip().startswith("```"):
-            fenced = not fenced
+            flush_quote()
+            if not fenced:
+                fenced = True
+                code_idx = len(pieces)
+                pieces.append(("code", ""))
+                code_buf = []
+            else:
+                pieces[code_idx] = ("code", "\n".join(code_buf))
+                fenced = False
+                code_buf, code_idx = [], None
             continue
         if fenced:
-            out += [[("│ ", "quiet"), (part, "code")] for part in (wrap(raw, w - 2) if raw else [""])]
+            code_buf.append(raw)
+            wrapped = [[("│ ", "quiet"), (part, "code")] for part in (wrap(raw, w - 2) if raw else [""])]
+            out += wrapped
+            tags += [("code", code_idx)] * len(wrapped)
             continue
+        qm = re.match(r"^>\s?(.*)", raw)
+        if qm:
+            if quote_idx is None:
+                quote_idx = len(pieces)
+                pieces.append(("quote", ""))
+                quote_buf = []
+            body = qm.group(1)
+            quote_buf.append(body)
+            wrapped = [[("│ ", "quiet")] + ln for ln in wrap_segs(inline(body), max(w - 2, 1))]
+            out += wrapped
+            tags += [("quote", quote_idx)] * len(wrapped)
+            continue
+        flush_quote()
         head = re.match(r"#{1,6}\s+(.*)", raw)
         bullet = re.match(r"(\s*)[-*+]\s+(.*)", raw)
         if head:
-            out += wrap_segs([(head.group(1), "bold")], w)
+            wrapped = wrap_segs([(head.group(1), "bold")], w)
         elif bullet:
             pad = bullet.group(1) + "• "
-            for i, ln in enumerate(wrap_segs(inline(bullet.group(2)), w - width(pad))):
-                out.append([(pad if i == 0 else " " * width(pad), "quiet" if i == 0 else "")] + ln)
+            wrapped = [[(pad if i == 0 else " " * width(pad), "quiet" if i == 0 else "")] + ln
+                       for i, ln in enumerate(wrap_segs(inline(bullet.group(2)), w - width(pad)))]
         else:
-            out += wrap_segs(inline(raw), w)
-    return out
+            wrapped = wrap_segs(inline(raw), w)
+        out += wrapped
+        tags += [None] * len(wrapped)
+    if fenced and code_idx is not None:
+        pieces[code_idx] = ("code", "\n".join(code_buf))
+    flush_quote()
+    return out, tags, pieces
+
+
+def markdown(text, w):
+    """The model's Markdown as styled lines: headings, bullets, **bold**, `code`, quotes and fenced code blocks."""
+    return markdown_tagged(text, w)[0]
 
 
 # --------------------------------------------------------------------------
@@ -526,9 +572,17 @@ class Reply(Block):
         self.text += chunk
         self.changed()
 
+    def pieces(self):
+        """Copyable pieces in this reply: [(kind, raw_text), ...] for fenced code blocks and '>' quotes."""
+        return markdown_tagged(clean(self.text).strip("\n"), 80)[2]
+
+    def lines_tagged(self, w):
+        body, tags, _ = markdown_tagged(clean(self.text).strip("\n"), w - 2)
+        return ([[]] + [[("● " if i == 0 else "  ", D)] + ln for i, ln in enumerate(body)],
+                [None] + tags)
+
     def lines(self, w):
-        body = markdown(clean(self.text).strip("\n"), w - 2)
-        return [[]] + [[("● " if i == 0 else "  ", D)] + ln for i, ln in enumerate(body)]
+        return self.lines_tagged(w)[0]
 
 
 BOXED, NET = "\U0001F4E6", "\U0001F310"   # 📦 a sandboxed step; 🌐 right after it: that step has network
@@ -828,6 +882,23 @@ class Card(Block):
 
     def full_text(self):
         return "\n".join(t for t, _ in self.body(full=True))
+
+    def copy_pieces(self):
+        """Copyable pieces on this card as [(piece_key, label, key_shortcut, raw_text), ...]."""
+        ev, k, out = self.ev, self.ev.get("kind"), []
+        if k in ("command", "sandbox") and isinstance(ev.get("command"), str) and ev["command"]:
+            out.append(("command", "Copy command", "m", ev["command"]))
+        elif k == "tool" and isinstance(ev.get("argv"), str) and ev["argv"]:
+            out.append(("command", "Copy command", "m", ev["argv"]))
+        if self.output is not None and self.output.strip():
+            out.append(("output", "Copy output", "o", self.output))
+        if isinstance(ev.get("path"), str) and ev["path"]:
+            out.append(("path", "Copy path", "f", ev["path"]))
+        if isinstance(ev.get("diff"), str) and ev["diff"]:
+            out.append(("diff", "Copy diff", "d", ev["diff"]))
+        elif k == "write" and isinstance(ev.get("content"), str) and ev["content"]:
+            out.append(("content", "Copy content", "d", ev["content"]))
+        return out
 
     def place(self, base=None):
         """Where approving this acts: ▲ live, ⊡ isolated, an arrow where it crosses from the model to your side. A run
@@ -2151,7 +2222,8 @@ class Shell:
         for group in extra:
             items = []
             for name, key, *args in group:
-                if menu_text_ok(name, key) and args and all(re.fullmatch(r"[a-z]{1,12}|[0-9]{1,9}", a) for a in args):
+                if menu_text_ok(name, key) and args and all(re.fullmatch(r"[a-z]{1,12}|[0-9]{1,9}|p[0-9]{1,9}", a)
+                                                            for a in args):
                     items += [name, key, menu_item(*args)]
             if items:
                 groups.append(items)
@@ -2359,15 +2431,23 @@ class App:
 
     def transcript(self, w):
         """Every line of the conversation, and the block each line belongs to."""
-        out, owners = [], []
+        out, owners, tags = [], [], []
         for b in self.m.blocks:
             key = (id(b), b.version, w)
             if key not in self.cache:
-                self.cache[key] = b.lines(w)
-            out += self.cache[key]
-            owners += [b] * len(self.cache[key])
+                if hasattr(b, "lines_tagged"):
+                    blines, btags = b.lines_tagged(w)
+                else:
+                    blines = b.lines(w)
+                    btags = [None] * len(blines)
+                self.cache[key] = (blines, btags)
+            blines, btags = self.cache[key]
+            out += blines
+            owners += [b] * len(blines)
+            tags += btags
         if len(self.cache) > 4 * len(self.m.blocks) + 64:
             self.cache = {}
+        self._last_tags = tags
         return out, owners
 
     def put(self, y, x, segs, w):
@@ -2505,8 +2585,10 @@ class App:
         self.last_total = len(body)
         self.scroll = max(0, min(self.scroll, len(body) - area))
         end = len(body) - self.scroll
-        self.rows = owners[max(end - area, 0):end]
-        for i, segs in enumerate(body[max(end - area, 0):end]):
+        start = max(end - area, 0)
+        self.rows = owners[start:end]
+        self.row_tags = getattr(self, "_last_tags", [None] * len(owners))[start:end]
+        for i, segs in enumerate(body[start:end]):
             self.put(i, 0, segs, w)
         rule = "─" * w
         if self.scroll:
@@ -2826,11 +2908,13 @@ class App:
             return                                  # a press, or a move: only the release opens the menu
         elif b & (curses.BUTTON3_RELEASED | curses.BUTTON3_CLICKED) and self.shell:
             block = self.rows[y] if 0 <= y < len(self.rows) else None
+            tag = self.row_tags[y] if 0 <= y < len(getattr(self, "row_tags", ())) else None
             turn = getattr(block, "turn", 0)
+            block_items = [f.block_menu(self.m, block, tag) for f in self.m.features]
             here = [f.turn_menu(self.m, turn) for f in self.m.features]
             # the menu is about the turn if a feature has something to offer for it in particular
-            specific = any(len(h) > len(f.turn_menu(self.m, 0)) for f, h in zip(self.m.features, here))
-            self.shell.turn_menu(turn if specific else 0, here, pos=(x, y))
+            specific = any(block_items) or any(len(h) > len(f.turn_menu(self.m, 0)) for f, h in zip(self.m.features, here))
+            self.shell.turn_menu(turn if specific else 0, [g for g in block_items if g] + here, pos=(x, y))
         elif 0 <= y < len(self.rows) and not self.m.pending and not self.m.ask:
             card = self.rows[y]
             if isinstance(card, Card) and card.ev.get("kind") == "command":

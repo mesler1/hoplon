@@ -33,6 +33,11 @@ class TestText(unittest.TestCase):
         self.assertEqual(rows, [(0, "short"), (1, "x" * 10), (1, "x" * 10), (1, "x" * 5), (2, ""),
                                 (3, "a\\x1b[2Jb")])
 
+    def test_nowrap_and_horizontal_offset(self):
+        lines = ["short", "0123456789abcdefghij"]
+        self.assertEqual(P.rows(lines, 10, wrap=False, left=0), [(0, "short"), (1, "0123456789")])
+        self.assertEqual(P.rows(lines, 10, wrap=False, left=8), [(0, ""), (1, "89abcdefgh")])
+
     def test_search_finds_next_and_previous_any_case_and_wraps(self):
         lines = ["one", "Needle", "two", "needle again", "three"]
         self.assertEqual(P.find(lines, "NEEDLE", -1, 1), 1)
@@ -116,6 +121,16 @@ class TestInTmux(unittest.TestCase):
         self.assertNotIn("CLOSED", self.screen())
         self.assertIn("Esc or q closes", self.screen())
         self.tmux("send-keys", "-t", "p", "Escape")
+        self.wait("CLOSED", timeout=2)
+
+    def test_w_toggles_wrapping(self):
+        with open(self.file, "w") as f:
+            f.write("line 1\n" + "A" * 120 + "\nsecond line\n")
+        self.start()
+        self.wait("second line")
+        self.tmux("send-keys", "-t", "p", "w")
+        self.wait("nowrap")
+        self.tmux("send-keys", "-t", "p", "q")
         self.wait("CLOSED", timeout=2)
 
 

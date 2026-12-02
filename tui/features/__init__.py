@@ -86,6 +86,10 @@ class Feature:
         words or numbers, run as `request.py ARGS`. turn is 0 where the click wasn't on a turn."""
         return []
 
+    def block_menu(self, m, block, tag):
+        """Items placed first in the conversation's right-click menu for the specific block/piece under the click."""
+        return []
+
 
 def shown_model(model, alias=None, n=32):
     """A model as hoplon-tui shows it: "high (pro-model)" for an endpoint's alias, the server's name cut to its last

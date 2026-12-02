@@ -10,6 +10,10 @@ Usage: request.py share mark|all|last
        request.py tabs hide           (hide the right column: an item of its tab menu)
        request.py tab N|NAME          (the Nth tab, or the one named: an item of that menu)
        request.py copy N
+       request.py copy block B P       (copy piece P of reply block B)
+       request.py copy paste B P       (paste code block P of reply block B at shell prompt)
+       request.py copy card ID PIECE   (copy command|output|path|diff|content of card ID)
+       request.py copy plain N|all     (open turn N or whole conversation in plain view)
        request.py menu run|edit|prompt|copy|decline ID
        request.py menu open N          (Alt+N: the menu of the command proposal showing Alt+N)
 """
@@ -31,6 +35,17 @@ def main(argv):
         msg = {"type": "model", "n": int(argv[1])}
     elif len(argv) == 2 and argv[0] == "copy" and re.fullmatch(r"[0-9]{1,9}", argv[1]):
         msg = {"type": "copy", "turn": int(argv[1])}
+    elif (len(argv) == 4 and argv[0] == "copy" and argv[1] in ("block", "paste")
+          and re.fullmatch(r"[0-9]{1,9}", argv[2]) and re.fullmatch(r"[0-9]{1,9}", argv[3])):
+        msg = {"type": "copy", "block": int(argv[2]), "piece": int(argv[3]),
+               **({"paste": True} if argv[1] == "paste" else {})}
+    elif (len(argv) == 4 and argv[0] == "copy" and argv[1] == "card"
+          and re.fullmatch(r"p[0-9]{1,9}", argv[2])
+          and argv[3] in ("command", "output", "path", "diff", "content")):
+        msg = {"type": "copy", "card": argv[2], "piece": argv[3]}
+    elif (len(argv) == 3 and argv[0] == "copy" and argv[1] == "plain"
+          and (argv[2] == "all" or re.fullmatch(r"[0-9]{1,9}", argv[2]))):
+        msg = {"type": "copy", "plain": int(argv[2]) if argv[2].isdigit() else "all"}
     elif argv == ["tabs", "hide"]:
         msg = {"type": "tabs", "hide": True}
     elif len(argv) == 2 and argv[0] == "tab" and re.fullmatch(r"[0-9]{1,2}", argv[1]):
