@@ -77,6 +77,7 @@ pane.
 hoplon                      the client: a launcher that runs the parts below as one script
 hoplon_core/                the client's parts; gate.py decides what runs (see AUDIT.md)
 profiles/coder.json        example persona with coding mode
+profiles/sandbox-worker.json  example sandboxed profile for coding and /work sessions
 skills/hoplon-endpoint/     helps you write an endpoint
 skills/hoplon-profile/      helps you write a profile (persona)
 skills/hoplon-skill/        helps you write a skill
@@ -93,8 +94,10 @@ skills/security-review/     a checklist the model applies to its own proposals
 skills/agent-audit/         audit an agent platform against OWASP AISVS, step by step
 skills/hpc/                 a shared cluster: login nodes, modules, file systems (any scheduler)
 skills/slurm/               generic Slurm: srun/sbatch, batch scripts, job arrays, failed jobs
+tools/git/                  read-only Git tools: status, branches, log, diff, show
 tools/man/                  read-only manual page tools: man -k, man -f, man [section] page
 tools/slurm/                read-only Slurm tools: sinfo, squeue, scontrol show, sacct
+tools/systemd/              read-only systemd tools: systemctl status/list/failed/timers, journalctl
 sandbox/run                podman sandbox for the tests (running hoplon in it is not supported), on this machine's OS
 sandbox/hooks/modules.sh   sandbox hook: makes loaded environment modules work inside the sandbox
 hooks/notify-desktop       example notify hook: a desktop notification when hoplon waits for you
