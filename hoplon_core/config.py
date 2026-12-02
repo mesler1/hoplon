@@ -180,15 +180,22 @@ class Skill:
 
 def find_skills(cfg):
     seen = {}
-    for d in cfg.skill_dirs:
+    for d in list(cfg.skill_dirs) + project_hoplon_dirs("skills"):
         try:
             names = sorted(os.listdir(d))
         except OSError:
             continue
         for n in names:
             p = os.path.join(d, n)
-            if n not in seen and os.path.isfile(os.path.join(p, "SKILL.md")):
-                seen[n] = Skill(n, os.path.abspath(p))
+            if not os.path.isfile(os.path.join(p, "SKILL.md")):
+                continue
+            if n not in seen:
+                s = Skill(n, os.path.abspath(p))
+                s.source = source_path(p)
+                s.hidden = []
+                seen[n] = s
+            elif os.path.realpath(p) != os.path.realpath(seen[n].path) and source_path(p) not in seen[n].hidden:
+                seen[n].hidden.append(source_path(p))
     return seen
 
 
@@ -218,7 +225,10 @@ def skill_rows(cfg, active=None, found=None):
     rows = []
     for n, s in sorted((find_skills(cfg) if found is None else found).items()):
         bad = not SKILL_NAME.fullmatch(n)
-        row = {"name": shown_name(n), "path": s.path, "description": shown_description(s),
+        row = {"name": shown_name(n), "path": s.path,
+               "source": getattr(s, "source", source_path(s.path)),
+               "hidden": list(getattr(s, "hidden", ())),
+               "description": shown_description(s),
                "status": "bad name" if bad else skill_status(cfg, s) if found is None else "blessed"}
         if active is not None:
             row["active"] = n in active
@@ -234,10 +244,13 @@ def skill_lines(rows, mark=False):
         lead = ("* " if r.get("active") else "  ") if mark else ""
         out.append(f"{lead}{one_line(r['name'])[0]:20} {r['status']:10} {one_line(r['description'])[0]}")
         path = one_line(shlex.quote(r["path"]))[0]
+        hidden = [one_line(h)[0] for h in r.get("hidden") or ()]
+        hid_note = f"; {', '.join(hidden)} hidden" if hidden else ""
         if r["status"] == "bad name":
             out.append(f"{' ' * len(lead)}    {path}: rename the directory to use it ({SKILL_NAME_RULE})")
             continue
-        out.append(f"{' ' * len(lead)}    " + (path if r["status"] == "blessed" else f"to bless: hoplon --bless {path}"))
+        out.append(f"{' ' * len(lead)}    " + (f"{path}{hid_note}" if r["status"] == "blessed" else
+                                               f"to bless: hoplon --bless {path}{hid_note}"))
     return out
 
 

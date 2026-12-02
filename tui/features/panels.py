@@ -224,7 +224,9 @@ class Panels(Feature):
             status = "" if r.get("blessed") else f" ({c.clean(str(r.get('status', '?')))})"
             m.note(f"[{state}] {name}{status}: {c.clean(str(r.get('description', '')))}",
                    c.W if o and o.unlocked else c.D if o else "")
-            m.note(f"    from {c.one_row(str(r.get('source', '?')))}", c.Q)
+            hidden = [c.one_row(str(h)) for h in r.get("hidden") or ()]
+            hid_note = f"; {', '.join(hidden)} hidden" if hidden else ""
+            m.note(f"    from {c.one_row(str(r.get('source', '?')))} {hid_note}".replace(" ; ", "; ").rstrip(), c.Q)
             for f, d in (o.functions.items() if o else ()):
                 m.note(f"    {name} › {f:20} {'changes something, asks' if d['changes'] else 'read-only'}", c.Q)
             if not r.get("blessed") and not r.get("error") and isinstance(r.get("dir"), str):
