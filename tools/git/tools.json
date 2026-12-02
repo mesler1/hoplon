@@ -1,0 +1,128 @@
+{
+  "name": "git",
+  "description": "Read-only Git repository inspection: status, branches, log, diffs, and commit show",
+  "search": ["/usr/local/bin", "/usr/bin", "/bin"],
+  "tools": {
+    "status": {
+      "describe": "short working-tree and branch status (git status --short --branch)",
+      "argv": [
+        "git", "--no-optional-locks", "--no-pager",
+        "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "-c", "safe.bareRepository=explicit", "-c", "submodule.recurse=false",
+        "status", "--short", "--branch"
+      ],
+      "access": "read",
+      "network": "none",
+      "max_output": 32768,
+      "min_interval": 1,
+      "cache": 5
+    },
+    "branches": {
+      "describe": "list local and remote-tracking branches with latest commits",
+      "argv": [
+        "git", "--no-optional-locks", "--no-pager",
+        "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "-c", "safe.bareRepository=explicit", "-c", "submodule.recurse=false",
+        "branch", "--all", "--verbose"
+      ],
+      "access": "read",
+      "network": "none",
+      "max_output": 32768,
+      "min_interval": 1,
+      "cache": 10
+    },
+    "log": {
+      "describe": "recent commits, one line each (git log -n COUNT --oneline --decorate)",
+      "argv": [
+        "git", "--no-optional-locks", "--no-pager",
+        "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "-c", "safe.bareRepository=explicit", "-c", "submodule.recurse=false",
+        "log", "-n", "{count}", "--oneline", "--decorate"
+      ],
+      "params": {
+        "count": {
+          "int": [1, 100],
+          "describe": "number of recent commits to list"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "max_output": 32768,
+      "min_interval": 1,
+      "cache": 10
+    },
+    "diff_stat": {
+      "describe": "summary of unstaged working-tree changes by file (git diff --stat)",
+      "argv": [
+        "git", "--no-optional-locks", "--no-pager",
+        "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "-c", "diff.external=", "-c", "safe.bareRepository=explicit",
+        "-c", "submodule.recurse=false",
+        "diff", "--no-ext-diff", "--no-textconv", "--stat"
+      ],
+      "access": "read",
+      "network": "none",
+      "max_output": 32768,
+      "min_interval": 1,
+      "cache": 5
+    },
+    "diff": {
+      "describe": "unstaged working-tree diff (git diff)",
+      "usage": [
+        "Check diff_stat first if the working tree has large edits; output is capped at 128 KiB."
+      ],
+      "argv": [
+        "git", "--no-optional-locks", "--no-pager",
+        "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "-c", "diff.external=", "-c", "safe.bareRepository=explicit",
+        "-c", "submodule.recurse=false",
+        "diff", "--no-ext-diff", "--no-textconv"
+      ],
+      "access": "read",
+      "network": "none",
+      "max_output": 131072,
+      "min_interval": 1,
+      "cache": 5
+    },
+    "diff_staged": {
+      "describe": "staged diff ready to be committed (git diff --cached)",
+      "argv": [
+        "git", "--no-optional-locks", "--no-pager",
+        "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "-c", "diff.external=", "-c", "safe.bareRepository=explicit",
+        "-c", "submodule.recurse=false",
+        "diff", "--cached", "--no-ext-diff", "--no-textconv"
+      ],
+      "access": "read",
+      "network": "none",
+      "max_output": 131072,
+      "min_interval": 1,
+      "cache": 5
+    },
+    "show": {
+      "describe": "show one commit's message, diffstat, and patch (git show REV)",
+      "usage": [
+        "Accepts a commit SHA, branch, tag, or relative ref such as HEAD or HEAD~1 (no rev:path syntax).",
+        "Output is capped at 128 KiB."
+      ],
+      "argv": [
+        "git", "--no-optional-locks", "--no-pager",
+        "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "-c", "diff.external=", "-c", "safe.bareRepository=explicit",
+        "-c", "submodule.recurse=false",
+        "show", "--no-ext-diff", "--no-textconv", "--stat", "--patch", "{rev}", "--"
+      ],
+      "params": {
+        "rev": {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_/@^~.-]{0,127}$",
+          "describe": "commit SHA, branch, tag, or relative ref such as HEAD~1"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "max_output": 131072,
+      "min_interval": 1,
+      "cache": 30
+    }
+  }
+}

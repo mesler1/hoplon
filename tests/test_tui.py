@@ -1175,7 +1175,7 @@ class TestSandboxRuns(unittest.TestCase):
         m.handle({"type": "proposal", "id": "p1", "kind": "sandbox", "command": "pip install x", "reason": "r",
                   "network": True, "image": "dev:1", "origin": "builtin", "tool": "run_in_sandbox"})
         self.assertEqual([c.id for c in m.pending], ["p1"])
-        self.assertIn("📦🌐run · NETWORK ON · run_in_sandbox", text_of(m.cards["p1"]))
+        self.assertIn("📦🌐run · NETWORK ON · run_in_sandbox", text_of(m.cards["p1"], 120))
         m.decide(True)
         self.assertEqual(m.outbox[-1], {"type": "decision", "id": "p1", "decision": "accept"})
 

@@ -1,0 +1,96 @@
+{
+  "name": "systemd",
+  "description": "Read-only systemd unit status, timers, and journald log inspection",
+  "search": ["/usr/local/bin", "/usr/bin", "/bin"],
+  "tools": {
+    "failed": {
+      "describe": "units currently in failed state (systemctl --failed)",
+      "argv": ["systemctl", "--no-pager", "--plain", "--failed"],
+      "access": "read",
+      "network": "none",
+      "max_output": 32768,
+      "min_interval": 2,
+      "cache": 10
+    },
+    "list_units": {
+      "describe": "list units filtered by type and state (systemctl list-units)",
+      "argv": ["systemctl", "--no-pager", "--plain", "list-units", "--type={type}", "--state={state}"],
+      "params": {
+        "type": {
+          "enum": ["service", "socket", "timer", "target", "mount", "path"],
+          "describe": "systemd unit type"
+        },
+        "state": {
+          "enum": ["running", "failed", "active", "inactive", "activating", "deactivating"],
+          "describe": "unit sub-state or active state"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "max_output": 65536,
+      "min_interval": 2,
+      "cache": 10
+    },
+    "status": {
+      "describe": "status and last 30 log lines for one unit (systemctl status UNIT)",
+      "usage": [
+        "Exit code 3 means the unit is inactive (not an error); exit code 4 means no such unit."
+      ],
+      "argv": ["systemctl", "--no-pager", "--lines=30", "status", "--", "{unit}"],
+      "params": {
+        "unit": {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.@:-]{0,127}$",
+          "describe": "unit name, e.g. nginx.service or sshd"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "max_output": 32768,
+      "min_interval": 2,
+      "cache": 10
+    },
+    "timers": {
+      "describe": "list all systemd timers and their next/last run times",
+      "argv": ["systemctl", "--no-pager", "--plain", "list-timers", "--all"],
+      "access": "read",
+      "network": "none",
+      "max_output": 32768,
+      "min_interval": 2,
+      "cache": 15
+    },
+    "journal_unit": {
+      "describe": "recent journald log lines for one unit (journalctl -u UNIT -n LINES)",
+      "argv": ["journalctl", "--no-pager", "-n", "{lines}", "-u", "{unit}"],
+      "params": {
+        "unit": {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.@:-]{0,127}$",
+          "describe": "unit name, e.g. nginx.service or sshd"
+        },
+        "lines": {
+          "int": [1, 200],
+          "describe": "number of recent log lines to return"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "max_output": 65536,
+      "min_interval": 2,
+      "cache": 10
+    },
+    "journal_errors": {
+      "describe": "recent error-level or higher journald entries across the system (journalctl -p err)",
+      "argv": ["journalctl", "--no-pager", "-p", "err", "-n", "{lines}"],
+      "params": {
+        "lines": {
+          "int": [1, 200],
+          "describe": "number of recent error lines to return"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "max_output": 65536,
+      "min_interval": 2,
+      "cache": 10
+    }
+  }
+}

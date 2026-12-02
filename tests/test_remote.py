@@ -102,9 +102,11 @@ class TestCommand(unittest.TestCase):
     def test_dir_and_user_are_quoted(self):
         info = {"python": "python3", "dir": "/srv/my project; rm -rf ~", "as": "svc"}
         cmd = remote.bootstrap_command(info, 5, [])
-        self.assertTrue(cmd.startswith("cd '/srv/my project; rm -rf ~' && sudo -n -H -u svc -- python3 -I -c "), cmd)
-        self.assertEqual(shlex.split(cmd)[:2], ["cd", "/srv/my project; rm -rf ~"])
+        self.assertTrue(cmd.startswith("cd -- '/srv/my project; rm -rf ~' && sudo -n -H -u svc -- python3 -I -c "), cmd)
+        self.assertEqual(shlex.split(cmd)[:3], ["cd", "--", "/srv/my project; rm -rf ~"])
         self.assertTrue(cmd.endswith(" 5 '' --json --config-stdin"))
+        dash = remote.bootstrap_command({"python": "python3", "dir": "-P"}, 5, [])
+        self.assertTrue(dash.startswith("cd -- -P && "), dash)
 
     def test_destination_checks(self):
         ok = remote.check_destination
