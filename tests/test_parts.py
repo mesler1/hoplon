@@ -23,6 +23,7 @@ HANDLERS = {"files", "images", "client", "tools", "sandbox"}
 ELSEWHERE = {
     ("base", "Audit._rotate"): ({"os.replace"}, "rotates audit.log at its size cap"),
     ("base", "ensure_dir"): ({"os.makedirs"}, "hoplon's own directories"),
+    ("base", "hoplon_invocation"): ({"shutil.which"}, "checks whether hoplon is on PATH"),
     ("base", "open_state_file"): ({"os.open"}, "hoplon's own state files, private to the user"),
     ("base", "read_regular"): ({"os.open"}, "reads a config item, refusing anything but a regular file"),
     ("base", "write_private"): ({"os.chmod", "os.replace", "os.unlink"}, "writes hoplon's own files, private"),

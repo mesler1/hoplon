@@ -151,3 +151,11 @@ fi
 if [ -n "${HOPLON_TUI_SHARE:-}" ]; then
   hoplon-share() { "${HOPLON_TUI_PY:-python3}" "$HOPLON_TUI_SHARE" "$@"; }
 fi
+# hoplon: run the same hoplon that started hoplon-tui, even when it isn't on PATH. Only in the local shell pane.
+if [ -n "${HOPLON_TUI_HOPLON:-}" ] && [ -z "${__hoplon_remote:-}" ]; then
+  hoplon() {
+    if [ -x "$HOPLON_TUI_HOPLON" ]; then "$HOPLON_TUI_HOPLON" "$@"
+    else "${HOPLON_TUI_PY:-python3}" "$HOPLON_TUI_HOPLON" "$@"
+    fi
+  }
+fi

@@ -61,3 +61,14 @@ A task is a directory in `bench/tasks/` with three things in it:
   - `$BENCH` is the task's own directory, mounted read-only. The model never sees it, so the check (and files beside it, such as `expected.py`) can hold tests the model doesn't know.
 
 Check that the check fails on the start and passes on a solution you wrote yourself before adding the task.
+
+## Probes (quick behaviour checks)
+
+`bench/run.py probes` runs short single-turn prompts over `hoplon --json` (no work session) to test tool routing, skill suggestions, and self-knowledge (context limit, panel install, Slurm tool discovery and use, Bash skill suggestion, `search_files` preference, and a negative plain-question probe).
+
+```bash
+bench/run.py probes -e ENDPOINT --runs 3 -o before-probes.json
+# ... change a prompt or tool description ...
+bench/run.py probes -e ENDPOINT --runs 3 -o after-probes.json
+bench/run.py compare before-probes.json after-probes.json
+```
