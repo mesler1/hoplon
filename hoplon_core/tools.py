@@ -700,21 +700,65 @@ def hoplon_dir():
     return d if os.path.isdir(os.path.join(d, "hoplon_core")) else None
 
 
+def project_hoplon_roots(cwd=None):
+    """Project directories holding a non-symlink .hoplon/ folder: cwd, and the enclosing git repository root
+    if different. In a work session hoplon's cwd stays the user's real checkout, never the model's copy."""
+    try:
+        cur = os.path.abspath(cwd or os.getcwd())
+    except OSError:
+        return []
+    roots = [cur]
+    d = cur
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            if d != cur:
+                roots.append(d)
+            break
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    out, seen = [], set()
+    for r in roots:
+        dot = os.path.join(r, ".hoplon")
+        if not os.path.islink(dot) and os.path.isdir(dot):
+            real = os.path.realpath(dot)
+            if real not in seen:
+                seen.add(real)
+                out.append((r, dot, real))
+    return out
+
+
+def project_hoplon_dirs(kind, cwd=None):
+    """Project-local .hoplon/<kind>/ directories (skills, tools, panels), ignoring symlinks."""
+    out = []
+    for _r, dot, _real in project_hoplon_roots(cwd):
+        sub = os.path.join(dot, kind)
+        if not os.path.islink(sub) and os.path.isdir(sub):
+            out.append(sub)
+    return out
+
+
 def source_path(path):
-    """Where a tool set or panel was found, as it is shown: hoplon/tools/NAME for the copy shipped with hoplon,
-    ~/... under your home (never its full path), else the path. One line."""
-    top, real = hoplon_dir(), os.path.realpath(path)
+    """Where a skill, tool set or panel was found, as it is shown: .hoplon/... for one in the project,
+    hoplon/tools/NAME for the copy shipped with hoplon, ~/... under your home (never its full path), else
+    the path. One line."""
+    real = os.path.realpath(path)
+    for _r, _dot, dot_real in project_hoplon_roots():
+        if real.startswith(dot_real.rstrip("/") + "/"):
+            return one_line(".hoplon/" + os.path.relpath(real, dot_real))[0]
+    top = hoplon_dir()
     if top and real.startswith(top.rstrip("/") + "/"):
         return one_line("hoplon/" + os.path.relpath(real, top))[0]
     return short_path(os.path.abspath(path))
 
 
 def find_tool_sets(cfg):
-    """Every tool set in cfg.tool_dirs, by name. The first directory that has a name wins: ~/.config/hoplon/tools,
-    then config.json's tool_dirs in their order. A set of the same name found later is not used; the one in use
-    lists where it is (hidden)."""
+    """Every tool set in cfg.tool_dirs and project .hoplon/tools/, by name. The first directory that has a name
+    wins: ~/.config/hoplon/tools, then config.json's tool_dirs, then .hoplon/tools in the project. A set of the
+    same name found later is not used; the one in use lists where it is (hidden)."""
     seen = {}
-    for d in cfg.tool_dirs:
+    for d in list(cfg.tool_dirs) + project_hoplon_dirs("tools"):
         try:
             names = sorted(os.listdir(d))
         except OSError:
@@ -761,6 +805,8 @@ class Panel:
 
     def __init__(self, name, path, files=None):
         self.name, self.path, self.description, self.program, self.hash, self.error = name, path, "", None, None, None
+        self.source = source_path(path)
+        self.hidden = []
         try:
             files = snapshot_skill(path) if files is None else files
             self.hash = hash_snapshot(files)
@@ -787,13 +833,22 @@ class Panel:
 
 
 def find_panels(cfg):
-    d = os.path.join(cfg.home, "panels")
-    try:
-        names = sorted(os.listdir(d))
-    except OSError:
-        return {}
-    return {n: Panel(n, os.path.abspath(os.path.join(d, n))) for n in names
-            if os.path.isfile(os.path.join(d, n, "panel.json"))}
+    """Every panel in ~/.config/hoplon/panels/ and project .hoplon/panels/, by name (home takes precedence)."""
+    seen = {}
+    for d in [os.path.join(cfg.home, "panels")] + project_hoplon_dirs("panels"):
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            p = os.path.join(d, n)
+            if not os.path.isfile(os.path.join(p, "panel.json")):
+                continue
+            if n not in seen:
+                seen[n] = Panel(n, os.path.abspath(p))
+            elif os.path.realpath(p) != os.path.realpath(seen[n].path) and source_path(p) not in seen[n].hidden:
+                seen[n].hidden.append(source_path(p))
+    return seen
 
 
 def panel_rows(cfg):
@@ -801,7 +856,7 @@ def panel_rows(cfg):
     rows = []
     for n, p in find_panels(cfg).items():
         st = "invalid" if p.error or p.hash is None else bless_status(cfg, "panel", p.path, p.hash)
-        rows.append({"name": n, "dir": p.path, "source": source_path(p.path), "program": p.program,
+        rows.append({"name": n, "dir": p.path, "source": p.source, "hidden": p.hidden, "program": p.program,
                      "description": p.description or p.error or "",
                      "status": st, "blessed": st == "blessed", "error": p.error})
     return rows

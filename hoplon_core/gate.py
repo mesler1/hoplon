@@ -267,8 +267,9 @@ class Gate:
         if not (isinstance(panel, str) and PANEL_NAME.fullmatch(panel) and name.startswith(f"panel_{panel}_")
                 and len(name) > len(panel) + 7):
             raise HoplonError(f"tool '{name}': 'panel' must be the panel's name, and the tool named panel_NAME_FUNCTION")
-        return {"origin": "panel", "panel": panel, "function": name[len(panel) + 7:],
-                "source": source_path(os.path.join(self.cfg.home, "panels", panel))}
+        found = find_panels(self.cfg).get(panel)
+        src = found.source if found else source_path(os.path.join(self.cfg.home, "panels", panel))
+        return {"origin": "panel", "panel": panel, "function": name[len(panel) + 7:], "source": src}
 
     def unregister(self, names):
         """Take back tools the wrapper registered (hoplon-tui: a panel you locked or closed). Returns those removed."""

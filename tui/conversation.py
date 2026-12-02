@@ -1110,8 +1110,11 @@ class Model:
             if not rows:
                 self.note("no skills found (hoplon --list-skills shows where they are looked for)")
             for r in rows:
+                src = clean(str(r.get("source", "")))
+                hidden = [clean(str(h)) for h in r.get("hidden") or ()]
+                where = f"  ({src}{f'; {chr(44).join(hidden)} hidden' if hidden else ''})" if src else ""
                 self.note(f"{'*' if r.get('active') else ' '} {clean(r.get('name', '')):20} {r.get('status', ''):10} "
-                          f"{clean(r.get('description', ''))}", "" if r.get("active") else Q)
+                          f"{clean(r.get('description', ''))}{where}", "" if r.get("active") else Q)
             if any(r.get("status") != "blessed" for r in rows):
                 self.note("hoplon --list-skills shows the command that blesses each one")
         elif t == "compacted":

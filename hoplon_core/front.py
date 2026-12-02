@@ -1064,10 +1064,12 @@ def panel_lines(rows):
     out = []
     for r in rows:
         out.append(f"  {one_line(r['name'])[0]:20} {r['status']:10} {one_line(r['description'])[0]}")
-        out.append(f"    from {one_line(r['source'])[0]}")
+        hidden = [one_line(h)[0] for h in r.get("hidden") or ()]
+        hid_note = f"; {', '.join(hidden)} hidden" if hidden else ""
+        out.append(f"    from {one_line(r['source'])[0]}{hid_note}")
         if not r["blessed"] and not r["error"]:
             out.append(f"    to bless: hoplon --bless {one_line(shlex.quote(r['dir']))[0]}")
-    return out or ["no panels found (in ~/.config/hoplon/panels/; see docs/panels.md)"]
+    return out or ["no panels found (in ~/.config/hoplon/panels/ or .hoplon/panels/; see docs/panels.md)"]
 
 
 def models_act(e, m, front):
