@@ -109,6 +109,8 @@ AUTO_COMPACT_RANGE = (20, 95)
 RETRY_429_MAX = 3              # max retries on HTTP 429 rate-limit replies
 RETRY_429_CAP = 60             # max seconds to sleep for one Retry-After wait
 RETRY_429_DEFAULT = 2          # base backoff seconds when Retry-After is absent
+DEFAULT_MIN_INTERVAL = 1.0     # default minimum seconds between requests to remote (non-loopback) endpoints
+MIN_INTERVAL_MAX = 300         # maximum allowed min_interval in seconds (0 turns pacing off)
 AUDIT_MAX_BYTES = 10 * 1024 * 1024   # rotate audit.log -> audit.log.1 at 10 MiB
 LOG_QUERY_CAP = 16384          # max characters returned by hoplon_log
 KEEP_TURNS = 2                 # user turns kept word for word by :compact
@@ -125,11 +127,18 @@ MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+=-]{0,199}")
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_PROFILE, EXIT_API, EXIT_CONTEXT = 0, 1, 2, 3, 4, 5
 EXIT_INTERRUPT = 130
 
+
+def parse_min_interval(value, where, code=EXIT_PROFILE):
+    """Minimum seconds between endpoint requests: a finite number from 0 to MIN_INTERVAL_MAX (0 turns pacing off)."""
+    if type(value) in (int, float) and math.isfinite(value) and 0 <= value <= MIN_INTERVAL_MAX:
+        return float(value)
+    raise HoplonError(f"{where}: 'min_interval' must be a number of seconds from 0 to {MIN_INTERVAL_MAX}", code)
+
 INTRINSICS = ("propose_command", "read_file", "list_dir", "write_file", "edit_file", "propose_plan", "run_in_sandbox",
               "search_files", "propose_work_plan", "finish_item", "retry_item", "request_samples",
               "suggest_skills", "hoplon_log")
 PLAN_STEPS = 30                # steps one plan may have
-ENDPOINT_KEYS = {"name", "base_url", "model", "key_env", "key_file", "context_limit", "timeout",
+ENDPOINT_KEYS = {"name", "base_url", "model", "key_env", "key_file", "context_limit", "timeout", "min_interval",
                  "ca_bundle", "headers", "params", "allow_http", "proxy", "description", "aliases", "vision"}
 CONTEXT_LIMIT_MAX = 10_000_000    # tokens: an endpoint's context_limit, from 1
 # The limit for a model when the endpoint sets none and the server's model list gives no size. A guess, and

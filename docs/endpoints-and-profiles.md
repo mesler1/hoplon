@@ -87,6 +87,7 @@ header and lists the changes in the info panel. Quitting with unsaved changes as
 | `key_env` or `key_file` | no (not both) | a variable name, or a path to a file only you can read |
 | `context_limit` | no, the model's size from the server's list, else 64000 | a whole number of tokens, from 1 to 10,000,000; see below |
 | `timeout` | no, 120 | seconds for one request: a number from 1 to 3600 |
+| `min_interval` | no, `config.json`'s `min_interval` (default 1.0 s) for remote endpoints, 0 for loopback | minimum seconds between consecutive requests to this endpoint: a number from 0 to 300 (`0` disables pacing) |
 | `allow_http` | no, false | `true` or `false` |
 | `ca_bundle`, `proxy` | no | a non-empty string; `proxy` an http(s) URL |
 | `headers` | no | an object of strings, with no credentials in it |

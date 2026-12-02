@@ -25,6 +25,8 @@ STARTER_CONFIG = {
              "0: no limit; a profile's live_timeout overrides it). "
              "auto_compact: percentage of the context limit (20-95) that compacts automatically (default 80; "
              "0 or null: off; a profile's auto_compact overrides it). "
+             "min_interval: default minimum seconds between consecutive requests to remote (non-loopback) endpoints "
+             "(default 1.0; 0: off; an endpoint's own min_interval overrides it). "
              "Endpoints, profiles, skills and tool sets must be blessed: hoplon --bless PATH",
     "default_profile": None,
     "default_endpoint": None,
@@ -39,6 +41,7 @@ STARTER_CONFIG = {
     "alerts": True,
     "live_timeout": LIVE_TIMEOUT,
     "auto_compact": DEFAULT_AUTO_COMPACT,
+    "min_interval": DEFAULT_MIN_INTERVAL,
 }
 RENAMED_SETTINGS = {"default_commands": "default_tools", "command_dirs": "tool_dirs"}   # only said, never read
 
@@ -87,6 +90,8 @@ class Config:
         self.max_steps = steps
         self.live_timeout = live_timeout(data.get("live_timeout", LIVE_TIMEOUT), "config.json", EXIT_ERROR)
         self.auto_compact = parse_auto_compact(data.get("auto_compact", DEFAULT_AUTO_COMPACT),
+                                               "config.json", EXIT_ERROR)
+        self.min_interval = parse_min_interval(data.get("min_interval", DEFAULT_MIN_INTERVAL),
                                                "config.json", EXIT_ERROR)
         self.default_profile = data.get("default_profile")
         self.default_endpoint = data.get("default_endpoint")
@@ -636,7 +641,10 @@ def export_remote(cfg, profile_name, endpoint_name, skills=(), tool_sets=()):
                                            else cfg.default_tools) + list(tool_sets))
     cfg.audit.log("remote_config_export", endpoint=endpoint.name, profile=persona.name if persona else None,
                   skills={s["name"]: s["hash"] for s in skills}, tool_sets={p["name"]: p["hash"] for p in sets})
-    return {"endpoint": {k: v for k, v in endpoint.data.items() if k not in REMOTE_STRIP},
+    ep_out = {k: v for k, v in endpoint.data.items() if k not in REMOTE_STRIP}
+    if not endpoint.min_interval_set and endpoint.is_remote:
+        ep_out["min_interval"] = endpoint.effective_min_interval(cfg.min_interval)
+    return {"endpoint": ep_out,
             "profile": persona.data if persona else None, "endpoint_name": endpoint.name, "base_path": path,
             "destination_id": endpoint.destination_id(),
             "skills": skills, "tool_sets": sets}
