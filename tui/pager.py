@@ -18,15 +18,28 @@ import sys
 import palette
 from conversation import A, Q, clean, cut, width
 
-HINT = "Esc or q closes · ↑↓ PgUp PgDn scroll · / searches, n N next"
+HINT = "Esc or q closes · ↑↓ PgUp PgDn scroll · w wrap · / searches, n N next"
 
 
-def rows(lines, w):
-    """The file's lines wrapped to w cells, as (line number, piece) for each screen row."""
+def _slice_cols(text, left, w):
+    """Substring of text starting at display column left, fitting in w display columns."""
+    col, i = 0, 0
+    while i < len(text) and col < left:
+        col += width(text[i])
+        i += 1
+    return cut(text[i:], w)
+
+
+def rows(lines, w, wrap=True, left=0):
+    """The file's lines wrapped to w cells (or unwrapped from column left when wrap is False), as (line number, piece)."""
     out = []
     w = max(w, 1)
+    left = max(left, 0)
     for n, line in enumerate(lines):
         rest = clean(line).replace("\n", " ")
+        if not wrap:
+            out.append((n, _slice_cols(rest, left, w)))
+            continue
         if not rest:
             out.append((n, ""))
         while rest:
@@ -51,6 +64,7 @@ class Pager:
     def __init__(self, scr, lines):
         self.scr, self.lines = scr, lines or [""]
         self.top, self.term, self.note, self.hit = 0, "", "", None
+        self.wrap, self.left = True, 0
         curses.curs_set(0)
         self.roles = palette.roles(curses)
         self.roles[A] |= curses.A_BOLD
@@ -59,7 +73,7 @@ class Pager:
 
     def view(self):
         h, w = self.scr.getmaxyx()
-        return rows(self.lines, w - 1), max(h - 1, 1), w
+        return rows(self.lines, w - 1, wrap=self.wrap, left=self.left), max(h - 1, 1), w
 
     def draw(self):
         view, page, w = self.view()
@@ -73,7 +87,8 @@ class Pager:
                 pass
         end = min(self.top + page, len(view))
         where = "all" if len(view) <= page else f"{100 * end // len(view)}%"
-        status = f" {self.note or HINT}  ·  {where} "
+        mode = "" if self.wrap else (f" · nowrap +{self.left}" if self.left else " · nowrap")
+        status = f" {self.note or HINT}{mode}  ·  {where} "
         try:
             self.scr.addstr(page, 0, cut(status, w - 1), curses.A_REVERSE)
         except curses.error:
@@ -133,6 +148,19 @@ class Pager:
             self.top = 0
         elif k in (curses.KEY_END, "G"):
             self.top = len(view)
+        elif k == "w":
+            cur_line = view[self.top][0] if self.top < len(view) else 0
+            self.wrap = not self.wrap
+            if self.wrap:
+                self.left = 0
+            new_view, _, _ = self.view()
+            self.top = next((i for i, (n, _) in enumerate(new_view) if n == cur_line), 0)
+        elif not self.wrap and k in (curses.KEY_RIGHT, "l"):
+            self.left += 8
+        elif not self.wrap and k in (curses.KEY_LEFT, "h"):
+            self.left = max(0, self.left - 8)
+        elif not self.wrap and k == "0":
+            self.left = 0
         elif k == "/":
             term = self.ask("/")
             if term:

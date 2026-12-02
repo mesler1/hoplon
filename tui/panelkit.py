@@ -30,6 +30,7 @@ import json
 import locale
 import os
 import queue
+import subprocess
 import sys
 
 from conversation import A, D, Q, R, W, clean, fit, width   # noqa: F401  (re-exported for panels)
@@ -69,6 +70,30 @@ class Panel:
 
     def click(self, row):
         """A click on a row of lines() (counted from the first, however far it is scrolled)."""
+
+    def copy_text(self, row, rendered_row=None):
+        """Text to copy when the user right-clicks row (default: the rendered row's plain text, stripped).
+        A panel may override this to return a specific field such as a node name or job id."""
+        if rendered_row is None:
+            return ""
+        raw = rendered_row if isinstance(rendered_row, str) else "".join(str(t) for t, _ in rendered_row)
+        return clean(raw).strip()
+
+    def copy(self, text):
+        """Copy text to tmux's buffer and the clipboard (OSC 52 where allowed), and show a note."""
+        text = str(text or "")
+        if not text:
+            return False
+        if os.environ.get("TMUX"):
+            try:
+                subprocess.run(["tmux", "set-buffer", "-w", "-b", "hoplon-copy", "--", text],
+                               capture_output=True, text=True, timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        n = text.rstrip("\n").count("\n") + 1
+        preview = clean(text.splitlines()[0])[:48]
+        self.msg = f"copied ({n} line{'s' if n != 1 else ''}): {preview}"
+        return True
 
     def update(self, msg):
         """A message from hoplon-tui other than a call (for example "refused")."""
@@ -254,11 +279,13 @@ class Screen:
                 curses.init_pair(i, fg, -1)
                 self.styles[style] = curses.color_pair(i)
         self.styles["chosen"] = curses.A_REVERSE
-        curses.mousemask(getattr(curses, "BUTTON1_PRESSED", 0) | getattr(curses, "BUTTON1_CLICKED", 0) | WHEEL_UP |
-                         WHEEL_DOWN)
+        curses.mousemask(getattr(curses, "BUTTON1_PRESSED", 0) | getattr(curses, "BUTTON1_CLICKED", 0)
+                         | getattr(curses, "BUTTON3_PRESSED", 0) | getattr(curses, "BUTTON3_RELEASED", 0)
+                         | getattr(curses, "BUTTON3_CLICKED", 0) | WHEEL_UP | WHEEL_DOWN)
         scr.keypad(True)
         scr.timeout(200)
         self.scroll = Scroll()
+        self._last_lines = []
         panel.ask = self.ask
 
     def ask(self, prompt, length=200):
@@ -282,7 +309,8 @@ class Screen:
         h, w = self.scr.getmaxyx()
         self.scr.erase()
         self.p.height = h - 1
-        for y, row in enumerate(self.scroll.window(self.p.lines(w - 1), h - 1)):
+        self._last_lines = list(self.p.lines(w - 1))
+        for y, row in enumerate(self.scroll.window(self._last_lines, h - 1)):
             x = 0
             for text, style in ([(row, "")] if isinstance(row, str) else row):
                 text = clean(str(text)).replace("\n", " ")
@@ -322,7 +350,16 @@ class Screen:
                 except curses.error:
                     continue
                 if not self.scroll.wheel(b):
-                    self.p.click(self.scroll.top + y)
+                    row = self.scroll.top + y
+                    rclick = getattr(curses, "BUTTON3_RELEASED", 0) | getattr(curses, "BUTTON3_CLICKED", 0)
+                    lclick = getattr(curses, "BUTTON1_PRESSED", 0) | getattr(curses, "BUTTON1_CLICKED", 0)
+                    if b & rclick:
+                        raw_row = self._last_lines[row] if 0 <= row < len(self._last_lines) else None
+                        text = self.p.copy_text(row, raw_row)
+                        if text:
+                            self.p.copy(text)
+                    elif b & lclick:
+                        self.p.click(row)
             elif k != curses.KEY_RESIZE:
                 self.p.msg = ""
                 if k in SCROLL_KEYS and self.scroll.key(k):

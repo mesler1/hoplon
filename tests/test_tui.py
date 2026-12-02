@@ -2538,7 +2538,7 @@ class TestFeatures(unittest.TestCase):
         self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
         m = C.Model()
         self.assertEqual([f.name for f in m.features], [f.name for f in on])
-        self.assertEqual(list(m.commands())[-19:], ["/model", "/copy", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/tools", "/work", "/merge", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile"])
+        self.assertEqual(list(m.commands())[-20:], ["/model", "/copy", "/plain", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/tools", "/work", "/merge", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile"])
         self.assertEqual(C.feature_requests(on), {"menu": {"model", "models", "copy", "raw", "system"},
                           "files": {"list", "view", "attach", "insert", "not_secret"}, "pipe": {"piped"}})
 
@@ -2631,8 +2631,9 @@ class TestFeatures(unittest.TestCase):
         self.assertNotIn("Copy #{x}", argv)
         self.assertNotIn("ok", argv)
         picks = [a for a in argv if "request.py" in a]
-        self.assertTrue(all(re.search(r"request.py (copy [0-9]+|raw (last|all|[0-9]+)|system)\\?\"$", a) for a in picks),
-                        picks)
+        self.assertTrue(all(re.search(
+            r"request.py (copy ([0-9]+|plain (all|[0-9]+)|block [0-9]+ [0-9]+|paste [0-9]+ [0-9]+|card p[0-9]+ [a-z]+)"
+            r"|raw (last|all|[0-9]+)|system)\\?\"$", a) for a in picks), picks)
         self.assertIn("Decline it", card)
         self.assertEqual(sum("request.py" in a for a in card), 5)         # run, edit, prompt, copy, decline
         self.assertNotIn("bad#", card)
@@ -2653,6 +2654,102 @@ class TestFeatures(unittest.TestCase):
                 argv = popen.call_args[0][0]
             self.assertEqual("-M" in argv, want)
             self.assertNotIn("-O", argv)
+
+    def test_copy_code_block_quote_card_pieces_and_plain_view(self):
+        """#118: code blocks, quotes, card pieces, plain view, request.py validation, and panelkit row copy."""
+        import panelkit as PK
+        import request as REQ
+
+        m = C.Model()
+        m.shell = object()
+        m.handle({"type": "hello", "version": "3.0.0", "endpoint": {"name": "e", "model": "m", "base_url": "u"},
+                  "sandbox": None, "features": []})
+        m.submit("show me code")
+        long_cmd = "python3 -c 'print(\"" + ("x" * 90) + "\")'"
+        reply_text = f"Intro\n\n```python\n{long_cmd}\nsecond_line()\n```\n\n> quoted line 1\n> quoted line 2\n"
+        m.handle({"type": "text", "text": reply_text})
+        m.handle({"type": "proposal", "id": "p1", "kind": "sandbox", "command": "pytest -q",
+                  "reason": "run tests", "network": False, "auto": True})
+        m.handle({"type": "result", "id": "p1", "status": "ok", "detail": "exit 0", "output": "3 passed\n"})
+        m.handle({"type": "proposal", "id": "p2", "kind": "edit", "path": "src/app.py",
+                  "diff": "--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-old\n+new\n", "reason": "fix"})
+        m.handle({"type": "done", "reason": "reply", "context": {"used": 10, "limit": 100}})
+
+        rep_idx, rep = next((i, b) for i, b in enumerate(m.blocks) if isinstance(b, C.Reply))
+        self.assertEqual(rep.pieces(), [("code", f"{long_cmd}\nsecond_line()"),
+                                        ("quote", "quoted line 1\nquoted line 2")])
+        lines, tags = rep.lines_tagged(40)
+        self.assertEqual(len(lines), len(tags))
+        self.assertIn(("code", 0), tags)
+        self.assertIn(("quote", 1), tags)
+
+        copy_f = m.feature("copy")
+        code_menu = copy_f.block_menu(m, rep, ("code", 0))
+        self.assertEqual(code_menu[0], ("Copy code block", "b", "copy", "block", str(rep_idx), "0"))
+        self.assertEqual(code_menu[1], ("Paste code block at shell prompt", "p", "copy", "paste", str(rep_idx), "0"))
+        quote_menu = copy_f.block_menu(m, rep, ("quote", 1))
+        self.assertEqual(quote_menu, [("Copy quoted block", "b", "copy", "block", str(rep_idx), "1")])
+
+        # Request dispatch: code block copy & paste, quote copy, card output/path/diff copy
+        m.actions.clear()
+        m.request({"type": "copy", "block": rep_idx, "piece": 0}, "menu")
+        self.assertEqual(m.actions[-1], ("copy_text", "code block", f"{long_cmd}\nsecond_line()"))
+        self.assertNotIn("│", m.actions[-1][2])
+
+        m.request({"type": "copy", "block": rep_idx, "piece": 0, "paste": True}, "menu")
+        self.assertEqual(m.actions[-1], ("paste_block", f"{long_cmd}\nsecond_line()"))
+
+        m.request({"type": "copy", "block": rep_idx, "piece": 1}, "menu")
+        self.assertEqual(m.actions[-1], ("copy_text", "quoted block", "quoted line 1\nquoted line 2"))
+
+        m.request({"type": "copy", "card": "p1", "piece": "output"}, "menu")
+        self.assertEqual(m.actions[-1], ("copy_text", "p1 output", "3 passed\n"))
+        m.request({"type": "copy", "card": "p2", "piece": "path"}, "menu")
+        self.assertEqual(m.actions[-1], ("copy_text", "p2 path", "src/app.py"))
+        m.request({"type": "copy", "card": "p2", "piece": "diff"}, "menu")
+        self.assertIn("+new", m.actions[-1][2])
+
+        # Plain view command and text (no │ margins, unwrapped)
+        plain = copy_f.plain_text(m, 1)
+        self.assertIn(long_cmd, plain)
+        self.assertIn("3 passed", plain)
+        self.assertNotIn("│ ", plain)
+        m.submit("/plain")
+        self.assertEqual(m.actions[-1][:2], ("plain_view", 1))
+        m.submit("/plain all")
+        self.assertEqual(m.actions[-1][:2], ("plain_view", "all"))
+
+        # request.py validates arguments strictly (only small numbers/fixed words)
+        sent = []
+
+        class _FakeClient:
+            def __init__(self, *a, **k):
+                pass
+            def send(self, msg):
+                sent.append(msg)
+                return True
+            def close(self):
+                pass
+
+        with mock.patch.dict(os.environ, {"HOPLON_TUI_STATE": "/tmp"}), mock.patch.object(REQ, "Client", _FakeClient):
+            self.assertEqual(REQ.main(["copy", "block", "3", "0"]), 0)
+            self.assertEqual(REQ.main(["copy", "paste", "3", "0"]), 0)
+            self.assertEqual(REQ.main(["copy", "card", "p1", "output"]), 0)
+            self.assertEqual(REQ.main(["copy", "plain", "all"]), 0)
+            self.assertEqual(REQ.main(["copy", "card", "p1", "evil;rm"]), 2)
+            self.assertEqual(REQ.main(["copy", "block", "notanint", "0"]), 2)
+        self.assertEqual(sent, [
+            {"type": "copy", "block": 3, "piece": 0},
+            {"type": "copy", "block": 3, "piece": 0, "paste": True},
+            {"type": "copy", "card": "p1", "piece": "output"},
+            {"type": "copy", "plain": "all"},
+        ])
+
+        # panelkit row copy
+        p = PK.Panel("demo")
+        self.assertEqual(p.copy_text(0, [("  node01 ", ""), ("idle", PK.GOOD)]), "node01 idle")
+        self.assertTrue(p.copy("node01"))
+        self.assertIn("copied (1 line): node01", p.msg)
 
 
 class TestFilesFeature(unittest.TestCase):
@@ -3959,6 +4056,29 @@ class TestHoplonTui(TmuxCase):
             # -> top border at 1-based row 18, item 0 (fake-model) at 19, item 1 (coder-model) at 20.
             self.press(55, 20, button=0)
             self.wait_for("model: coder-model from your next message")
+
+    def test_right_click_code_block_copies_verbatim_without_margin(self):
+        """#118: right-clicking a wrapped code block and clicking 'Copy code block' copies it unwrapped, no margin."""
+        ver = subprocess.run(["tmux", "-V"], capture_output=True, text=True).stdout
+        if not C.tmux_menu_mouse(ver):
+            self.skipTest("display-menu -M requires tmux 3.5+")
+        long_line = "echo " + "abcdefghij" * 9
+        with FakeAPI([reply(f"Try this:\n\n```sh\n{long_line}\necho second\n```\n")]) as api:
+            self.start(api)
+            self.type("give me a command")
+            self.wait_for("echo second")
+            y = next(i for i, ln in enumerate(self.screen("hoplon").splitlines()) if "abcdefghij" in ln)
+            top, left = (int(v) for v in self.tmux("display", "-p", "-t", self.panes()["hoplon"],
+                                                   "#{pane_top} #{pane_left}").split())
+            cx, cy = left + 5, top + y + 1 + self.header()
+            self.press(cx, cy, button=2, hold=0.2)
+            time.sleep(0.5)
+            # Item 0 is "Copy code block" at cy + 1
+            self.press(cx + 4, cy + 1, button=0)
+            self.wait_for("code block copied: 2 lines")
+            copied = self.tmux("show-buffer", "-b", "hoplon-copy")
+            self.assertEqual(copied, f"{long_line}\necho second")
+            self.assertNotIn("│", copied)
 
     def test_raw_view_from_the_menu_and_by_command(self):
         bindir = tempfile.mkdtemp(prefix="hoplon-tui-bin-")
