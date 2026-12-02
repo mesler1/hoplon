@@ -80,6 +80,21 @@ class Panel:
     def click(self, row):
         """A click on a row of lines()."""
 
+    def copy_text(self, row, rendered_row=None):
+        """Text to copy on right-click (default: the rendered row's plain text, stripped)."""
+        if rendered_row is None:
+            return ""
+        raw = rendered_row if isinstance(rendered_row, str) else "".join(str(t) for t, _ in rendered_row)
+        return clean(raw).strip()
+
+    def copy(self, text):
+        """Copy text to tmux's buffer and the clipboard (here: sets msg)."""
+        text = str(text or "")
+        if not text:
+            return False
+        self.msg = f"copied: {clean(text.splitlines()[0])[:48]}"
+        return True
+
     def update(self, msg):
         """A message from hoplon-tui other than a call."""
 

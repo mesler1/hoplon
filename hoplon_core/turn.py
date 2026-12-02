@@ -447,6 +447,11 @@ class Engine(Gate):
                 self.set_tool_set(name, True)
             except HoplonError as e:
                 ui.notice(f"tool set '{name}' skipped: {e}")
+        self.tool_set_index = [
+            (r["name"], one_line(r.get("description") or "")[0][:160],
+             [t["name"] for t in (r.get("tools") or [])])
+            for r in self.tool_set_rows() if r.get("blessed")
+        ]
         self.anywhere = anywhere
         self.coding_override = None     # the refused place coding mode is on in, when --coding-anywhere allowed it
         self.plan = None                # the plan the user approved, if any; never saved with the session
@@ -910,6 +915,47 @@ class Engine(Gate):
                 .replace("{set_tools_see}", "" if self.work or not self.offered_set_tools() else " and what tools from tool sets return")
                 .replace("{standins}", standins))
 
+    def self_info(self):
+        """Facts about this running hoplon session so the model can answer questions about hoplon without guessing
+        or proposing a broken `hoplon` command."""
+        ep = self.active()[0]
+        inv = hoplon_invocation(remote=self.offered is not None)
+        if inv["remote"]:
+            reach = ("hoplon is running in remote mode (streamed over ssh); it is not installed on this host, "
+                     "so do not propose running `hoplon` here — the user runs hoplon commands on their own machine.")
+        elif inv["on_path"]:
+            reach = f"hoplon is on PATH as `hoplon` ({one_line(inv['path'])[0]})."
+        elif inv["command"]:
+            reach = (f"hoplon is NOT on PATH; to propose a hoplon CLI command in the user's shell, use "
+                     f"`{one_line(inv['command'])[0]}` (not bare `hoplon`).")
+        else:
+            reach = "hoplon's CLI path is not known; answer from the facts below rather than proposing `hoplon`."
+        if self.can_run() or self.work:
+            reach += " Inside run_in_sandbox, hoplon is not reachable by design."
+        prof = one_line(self.profile.name)[0] if self.profile else "none"
+        later = self.carried_skills() | set(self.queued_skills)
+        sk_on = ", ".join(one_line(s.name)[0] for s in self.skills if s.name not in later) or "none"
+        on_sets = {p.name for p in self.tool_sets}
+        ts_on = ", ".join(one_line(p.name)[0] for p in self.tool_sets) or "none"
+        lines = [
+            "\n\n# This hoplon session",
+            f"- Answer questions about this session from these facts rather than running hoplon: "
+            f"version {VERSION}, endpoint {one_line(ep.name)[0]}, model {one_line(ep.shown_model())[0]}, "
+            f"context limit {ep.context_limit} tokens ({ep.limit_source}), profile {prof}, "
+            f"coding mode {'on' if self.session.coding else 'off'}, skills on: {sk_on}, tool sets on: {ts_on}.",
+            f"- {reach}",
+        ]
+        if not self.work:
+            ts_off = []
+            for name, desc, tnames in getattr(self, "tool_set_index", ()):
+                if name not in on_sets:
+                    tlist = f"; commands: {', '.join(tnames)}" if tnames else ""
+                    ts_off.append(f"{one_line(name)[0]} ({desc}{tlist})" if (desc or tlist) else one_line(name)[0])
+            if ts_off:
+                lines.append("- Blessed tool sets currently off (the user can enable one with /tools NAME on or "
+                             ":tool_set NAME on): " + "; ".join(ts_off) + ".")
+        return "\n".join(lines)
+
     def system(self):
         parts = [SYSTEM_PROMPT.replace("{commands}", WORK_COMMAND_RULES if self.work else COMMAND_RULES)]
         if not self.ui.performs:
@@ -938,6 +984,7 @@ class Engine(Gate):
                 if cs.guide:
                     parts.append(f"\n\n# Tool set: {cs.name}\n\nThe user blessed this guide with the set's "
                                  f"tools ({cs.name}__...).\n\n{cs.guide}")
+        parts.append(self.self_info())
         if self.ui.performs:
             parts.append(self.where())
         if self.can_suggest_skills(index_only=True):

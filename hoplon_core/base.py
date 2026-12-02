@@ -885,3 +885,39 @@ def exit_on_signals():
 def _tool(name, desc, props, required):
     return {"type": "function", "function": {"name": name, "description": desc, "parameters": {
         "type": "object", "properties": props, "required": required, "additionalProperties": False}}}
+
+
+def hoplon_invocation(remote=False, environ=None, argv0=None, executable=None, file_path=None, which=None):
+    """How to invoke the running hoplon from the user's shell, for the model's system prompt.
+    Returns {"command": str | None, "on_path": bool, "path": str | None, "remote": bool}."""
+    if remote:
+        return {"command": None, "on_path": False, "path": None, "remote": True}
+    env = os.environ if environ is None else environ
+    py = executable or sys.executable or "python3"
+    find = which or (lambda name: shutil.which(name, path=env.get("PATH")))
+    on_path_bin = find("hoplon")
+    hbin = (env.get("HOPLON_BIN") or "").strip()
+    if hbin:
+        cand = os.path.abspath(hbin) if ("/" in hbin or os.path.exists(hbin)) else (find(hbin) or hbin)
+        real = os.path.realpath(cand) if os.path.exists(cand) else cand
+        same = bool(on_path_bin and os.path.exists(cand) and os.path.realpath(on_path_bin) == real)
+        if same:
+            return {"command": "hoplon", "on_path": True, "path": real, "remote": False}
+        cmd = shlex.quote(cand) if (os.path.exists(cand) and os.access(cand, os.X_OK)) else (
+            f"{shlex.quote(py)} {shlex.quote(cand)}")
+        return {"command": cmd, "on_path": False, "path": real, "remote": False}
+    raw = (sys.argv[0] if sys.argv else "") if argv0 is None else argv0
+    script = None
+    for c in (raw, file_path if file_path is not None else globals().get("__file__")):
+        if isinstance(c, str) and c and c not in ("-c", "-") and os.path.isfile(c):
+            script = os.path.abspath(c)
+            break
+    if not script:
+        if on_path_bin:
+            return {"command": "hoplon", "on_path": True, "path": os.path.realpath(on_path_bin), "remote": False}
+        return {"command": None, "on_path": False, "path": None, "remote": False}
+    real = os.path.realpath(script)
+    if on_path_bin and os.path.realpath(on_path_bin) == real:
+        return {"command": "hoplon", "on_path": True, "path": real, "remote": False}
+    cmd = shlex.quote(script) if os.access(script, os.X_OK) else f"{shlex.quote(py)} {shlex.quote(script)}"
+    return {"command": cmd, "on_path": False, "path": real, "remote": False}

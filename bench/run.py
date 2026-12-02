@@ -3,6 +3,7 @@
 against real runs instead of guessing.
 
     bench/run.py run -p PROFILE [-e ENDPOINT] [-t TASK ...] [-o results.json]
+    bench/run.py probes [-p PROFILE] [-e ENDPOINT] [--runs N] [--probe NAME ...] [-o probes.json]
     bench/run.py compare before.json after.json
 
 A task is a directory under bench/tasks/: task.md (the task the model gets; its first line is a title), repo/ (the
@@ -344,7 +345,11 @@ def table(results):
 
 
 def compare(a, b):
-    """Two result files side by side, task by task."""
+    """Two result files side by side, task by task (or probe by probe for kind=='probes')."""
+    if a.get("kind") == "probes" or b.get("kind") == "probes":
+        sys.path.insert(0, HERE)
+        import probes as P
+        return P.compare_probes(a, b)
     by = [{r["task"]: r for r in x["results"]} for x in (a, b)]
     lines = [f"before: {a.get('label', '?')}", f"after:  {b.get('label', '?')}", ""]
     for name in sorted(set(by[0]) | set(by[1])):
@@ -380,7 +385,16 @@ def main(argv=None):
     r.add_argument("--hoplon", default=HOPLON, help="the hoplon to run (default: this repository's)")
     r.add_argument("--tasks", default=TASKS, help="the tasks directory")
     r.add_argument("--keep", action="store_true", help="keep each task's repository, to look at the branch")
-    c = sub.add_parser("compare", help="compare two result files")
+    p = sub.add_parser("probes", help="run quick single-turn routing/self-knowledge probes (no work session)")
+    p.add_argument("-p", "--profile", help="a blessed profile (optional)")
+    p.add_argument("-e", "--endpoint", help="the endpoint (optional if profile sets one)")
+    p.add_argument("--probe", action="append", help="run only this probe (repeatable)")
+    p.add_argument("--runs", type=int, default=3, help="trials per probe (default 3)")
+    p.add_argument("--timeout", type=int, default=120, help="seconds per trial (default 120)")
+    p.add_argument("-o", "--out", help="write probe results here as JSON, for compare")
+    p.add_argument("--label", help="what this run is, for compare")
+    p.add_argument("--hoplon", default=HOPLON, help="the hoplon to run (default: this repository's)")
+    c = sub.add_parser("compare", help="compare two result files (tasks or probes)")
     c.add_argument("before")
     c.add_argument("after")
     opts = ap.parse_args(argv)
@@ -389,6 +403,36 @@ def main(argv=None):
             with open(opts.before) as f, open(opts.after) as g:
                 print(compare(json.load(f), json.load(g)))
             return 0
+        if opts.cmd == "probes":
+            sys.path.insert(0, HERE)
+            import probes as P
+            bad = [n for n in (opts.probe or []) if n not in P.PROBES]
+            if bad:
+                raise BenchError(f"unknown probe(s): {', '.join(bad)} (available: {', '.join(sorted(P.PROBES))})")
+            args = [sys.executable, opts.hoplon, "--json"]
+            if opts.profile:
+                args += ["-p", opts.profile]
+            if opts.endpoint:
+                args += ["-e", opts.endpoint]
+            env = dict(os.environ)
+            try:
+                commit = git(os.path.dirname(os.path.abspath(opts.hoplon)), "rev-parse", "--short", "HEAD").strip()
+            except (subprocess.CalledProcessError, OSError):
+                commit = "?"
+            label = opts.label or f"probes ({opts.profile or '-'}{'/' + opts.endpoint if opts.endpoint else ''}) at {commit}"
+            chosen = opts.probe or sorted(P.PROBES)
+            print(f"{len(chosen)} probe(s) x {opts.runs} run(s) with {label}.", file=sys.stderr)
+            results = P.run_probes(
+                chosen, args, env, runs=opts.runs, timeout=opts.timeout,
+                on_trial=lambda n, i, tot, tr: print(
+                    f"  {n} [{i}/{tot}]: {'pass' if tr['passed'] else 'FAIL'} ({tr['why']})",
+                    file=sys.stderr, flush=True),
+            )
+            print(P.table_probes(results))
+            if opts.out:
+                with open(opts.out, "w") as f:
+                    json.dump({"kind": "probes", "label": label, "results": results}, f, indent=1)
+            return 0 if all(r["passed"] == r["runs"] for r in results) else 1
         tasks = load_tasks(opts.tasks, opts.task)
         env = dict(os.environ)
         sandbox = sandbox_of(opts.profile, opts.endpoint, opts.hoplon, env)
