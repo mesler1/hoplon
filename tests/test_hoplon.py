@@ -811,7 +811,7 @@ class TestFirstRun(Tmp):
         self.assertEqual({k for k in data if not k.startswith("_")},
                          {"default_profile", "default_endpoint", "default_skills", "default_tools",
                           "endpoint_dirs", "profile_dirs", "skill_dirs", "tool_dirs", "fixtures_dir",
-                          "max_steps", "alerts", "live_timeout", "auto_compact"})
+                          "max_steps", "alerts", "live_timeout", "auto_compact", "min_interval"})
         self.assertEqual(G.Config(home).default_profile, None)        # the starter file loads cleanly
 
     def test_config_typo_warns_and_bad_type_fails(self):

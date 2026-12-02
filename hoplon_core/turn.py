@@ -408,7 +408,8 @@ class Engine(Gate):
         only skills and tool sets there are, in place of those found on this host."""
         self.cfg, self.endpoint, self.session, self.ui = cfg, endpoint, session, ui
         self.profile = profile
-        self.client = client or Client(endpoint, profile.params if profile else None)
+        self.client = client or Client(endpoint, profile.params if profile else None,
+                                       min_interval=endpoint.effective_min_interval(cfg.min_interval))
         self.audit = cfg.audit
         self.wd = Workdir(os.getcwd())
         self.fixtures = None     # this job's samples folder (Fixtures), made when first needed
@@ -497,7 +498,8 @@ class Engine(Gate):
         same = ep is self.endpoint
         ep = copy.copy(ep)
         try:            # on the same endpoint, the profile's sampling settings still apply
-            client = Client(ep, self.profile.params if same and self.profile else None)
+            client = Client(ep, self.profile.params if same and self.profile else None,
+                            min_interval=ep.effective_min_interval(self.cfg.min_interval))
         except HoplonError as e:
             raise HoplonError(f"the planner endpoint: {e}", EXIT_USAGE, "work_refused") from None
         if alias:
@@ -1101,11 +1103,7 @@ class Engine(Gate):
 
         ep, client = self.active()
 
-        def on_retry(attempt, max_retries, wait, retry_after):
-            self.audit.log("request", session=self.session.id, endpoint=ep.name, model=ep.model,
-                           http=429, error_kind="rate_limited", retry_after=retry_after, retries=attempt,
-                           **({"summary": True} if summary else {}))
-            self.ui.notice(f"rate limited (HTTP 429); retrying in {wait:.0f} s ({attempt}/{max_retries})...")
+        def _wait_interruptible(wait):
             if self.halt:
                 raise Halted
             sleep_fn = getattr(client, "_sleep", time.sleep)
@@ -1121,11 +1119,18 @@ class Engine(Gate):
                 raise Halted
             return True
 
+        def on_retry(attempt, max_retries, wait, retry_after):
+            self.audit.log("request", session=self.session.id, endpoint=ep.name, model=ep.model,
+                           http=429, error_kind="rate_limited", retry_after=retry_after, retries=attempt,
+                           **({"summary": True} if summary else {}))
+            self.ui.notice(f"rate limited (HTTP 429); retrying in {wait:.0f} s ({attempt}/{max_retries})...")
+            return _wait_interruptible(wait)
+
         self.ui.waiting(True)
         try:
             if isinstance(client, Client):
                 msg, usage = client.chat(msgs, self.tools() if tools else None, text, max_tokens, progress,
-                                         on_retry=on_retry)
+                                         on_retry=on_retry, on_pace=_wait_interruptible)
             else:
                 msg, usage = client.chat(msgs, self.tools() if tools else None, text, max_tokens, progress)
         finally:

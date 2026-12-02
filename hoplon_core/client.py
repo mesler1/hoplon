@@ -70,6 +70,8 @@ class Endpoint:
             raise HoplonError(f"{path}: 'timeout' must be a number of seconds from {TIMEOUT_RANGE[0]} to "
                              f"{TIMEOUT_RANGE[1]}", EXIT_PROFILE)
         self.timeout = float(self.timeout)
+        self.min_interval_set = "min_interval" in data
+        self.min_interval = parse_min_interval(data["min_interval"], path) if self.min_interval_set else None
         self.ca_bundle = data.get("ca_bundle")
         self.headers = data.get("headers", {})
         self.params = data.get("params", {})
@@ -114,6 +116,7 @@ class Endpoint:
             raise HoplonError(f"{path}: base_url must not contain credentials", EXIT_PROFILE)
         if u.scheme == "http" and not (_is_loopback(u.hostname) or self.allow_http):
             raise HoplonError(f"{path}: plain HTTP to {u.hostname} needs \"allow_http\": true", EXIT_PROFILE)
+        self.is_remote = not _is_loopback(u.hostname)
         if self.proxy is not None:
             try:
                 pu = urllib.parse.urlsplit(str(self.proxy))
@@ -239,6 +242,9 @@ class Endpoint:
             lines.append(f"  headers:  {', '.join(one(k) for k in sorted(self.headers))}")
         if self.params:
             lines.append(f"  params:   {json.dumps(self.params, sort_keys=True)}")
+        if self.min_interval_set:
+            pacing = "off (0 s)" if self.min_interval == 0 else f"{self.min_interval:g} s between requests"
+            lines.append(f"  pacing:   {pacing}")
         for k in sorted(self.aliases):
             lines.append(f"  alias:    {one(k)} sends to {one(self.aliases[k])}")
         return "\n".join(lines), any(flags)
@@ -256,6 +262,13 @@ class Endpoint:
         """The server's list gives the model this size (None: it didn't say): used unless a setting is smaller."""
         if size and (not self.limit_set or size < self.blessed_limit):
             self.context_limit, self.limit_source = size, "model list"
+
+    def effective_min_interval(self, default=DEFAULT_MIN_INTERVAL):
+        """Seconds between requests to this endpoint: its own setting if given, else default for remote (non-loopback)
+        endpoints and 0 for loopback endpoints."""
+        if self.min_interval_set:
+            return self.min_interval
+        return float(default) if self.is_remote else 0.0
 
     def info(self):
         return {"name": self.name, "base_url": self.base_url, "model": self.model, "alias": self.alias_of(),
@@ -334,9 +347,11 @@ def _classify_exc(e):
 
 
 class Client:
-    def __init__(self, endpoint, params=None):
+    def __init__(self, endpoint, params=None, min_interval=None):
         self.p = endpoint
         self.params = {**endpoint.params, **(params or {})}    # a profile's params override the endpoint's
+        self.min_interval = (float(min_interval) if min_interval is not None
+                             else endpoint.effective_min_interval())
         self._key = endpoint.key()
         try:
             ctx = ssl.create_default_context(cafile=os.path.expanduser(endpoint.ca_bundle) if endpoint.ca_bundle else None)
@@ -356,10 +371,29 @@ class Client:
         self.thinking = 0
         self.last_request = None
         self._sleep = time.sleep
+        self._clock = time.monotonic
+        self._last_sent = None
+        self._paced_ms = 0
         self._http = None
         self._retries = 0
         self._ttft_ms = None
         self._on_retry = None
+        self._on_pace = None
+
+    def _pace(self):
+        """Wait if needed so consecutive requests to this endpoint stay at least self.min_interval seconds apart."""
+        self._paced_ms = 0
+        if self.min_interval <= 0 or self._last_sent is None:
+            return
+        wait = self.min_interval - (self._clock() - self._last_sent)
+        if wait <= 0:
+            return
+        t0 = self._clock()
+        handled = self._on_pace(wait) if self._on_pace else False
+        if not handled:
+            self._sleep(wait)
+        elapsed_ms = int(1000 * (self._clock() - t0))
+        self._paced_ms = elapsed_ms if elapsed_ms > 0 else int(round(1000 * wait))
 
     def _request(self, path, body=None, trace=False, timeout=None):
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
@@ -370,6 +404,7 @@ class Client:
         if self.p.token:
             headers[TOKEN_HEADER] = self.p.token
         data = json.dumps(body).encode() if body is not None else None
+        self._pace()
         attempt = 0
         on_retry = self._on_retry if trace else None
         while True:
@@ -386,6 +421,7 @@ class Client:
                                                                           data.decode("utf-8", "replace")) if data else "",
                             "status": "sending", "response": [], "response_bytes": 0, "started": time.time()}
                 self.trace.append(self._ex)
+            self._last_sent = self._clock()
             try:
                 r = self.opener.open(req, timeout=timeout or self.p.timeout)
                 self._http = getattr(r, "status", None)
@@ -467,7 +503,7 @@ class Client:
             ex["response"].append(text)
             ex["response_bytes"] += len(text)
 
-    def chat(self, messages, tools, on_text, max_tokens=None, on_progress=None, on_retry=None):
+    def chat(self, messages, tools, on_text, max_tokens=None, on_progress=None, on_retry=None, on_pace=None):
         """Send one request. Returns (message, usage). on_progress, if given, hears what is arriving while the
         reply streams (progress_report), about twice a second; self.generated is then what the reply took."""
         self._ex = None
@@ -478,7 +514,9 @@ class Client:
         self._http = None
         self._retries = 0
         self._ttft_ms = None
+        self._paced_ms = 0
         self._on_retry = on_retry
+        self._on_pace = on_pace
         started = time.time()
         try:
             msg, usage = self._chat(messages, tools, on_text, max_tokens, on_progress)
@@ -497,10 +535,12 @@ class Client:
                 "error_kind": ek, "retry_after": ra, "retries": retries,
                 "ttft_ms": self._ttft_ms, "ms": int(1000 * (time.time() - started)),
                 "tokens_in": None, "tokens_out": None, "finish_reason": self.finish_reason,
+                **({"paced_ms": self._paced_ms} if self._paced_ms else {}),
             }
             raise
         finally:
             self._on_retry = None
+            self._on_pace = None
         if self._ex is not None:
             self._ex.update(status="ok", message=msg, usage=usage, ms=int(1000 * (time.time() - self._ex["started"])))
             if self.finish_reason:
@@ -512,6 +552,7 @@ class Client:
             "error_kind": None, "retry_after": None, "retries": self._retries,
             "ttft_ms": self._ttft_ms, "ms": int(1000 * (time.time() - started)),
             "tokens_in": tin, "tokens_out": tout, "finish_reason": self.finish_reason,
+            **({"paced_ms": self._paced_ms} if self._paced_ms else {}),
         }
         return msg, usage
 

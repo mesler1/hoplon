@@ -324,5 +324,121 @@ class TestHoplonLogTool(Guard):
         self.assertIn("summary", card.title())
 
 
+class TestRateLimitPacing(Guard):
+    def setUp(self):
+        super().setUp()
+        self.proj = self.mkdir(self.home, "proj")
+        self.cfg = G.Config(self.home)
+        self.cfg.ensure()
+
+    def test_defaults_validation_and_overrides(self):
+        # Default config has 1.0 s for remote endpoints
+        self.assertEqual(self.cfg.min_interval, G.DEFAULT_MIN_INTERVAL)
+        self.assertEqual(G.STARTER_CONFIG["min_interval"], G.DEFAULT_MIN_INTERVAL)
+        # Remote endpoint defaults to config's min_interval; loopback defaults to 0
+        remote = G.Endpoint({"name": "r", "base_url": "https://api.example.com/v1", "model": "m"}, "r.json")
+        self.assertTrue(remote.is_remote)
+        self.assertEqual(remote.effective_min_interval(), 1.0)
+        self.assertEqual(remote.effective_min_interval(2.5), 2.5)
+        self.assertEqual(remote.effective_min_interval(0), 0.0)
+        for url in ("http://127.0.0.1:8000/v1", "http://localhost:11434/v1", "http://[::1]:8000/v1"):
+            local = G.Endpoint({"name": "l", "base_url": url, "model": "m"}, "l.json")
+            self.assertFalse(local.is_remote)
+            self.assertEqual(local.effective_min_interval(2.5), 0.0)
+        # Explicit endpoint setting overrides default in both directions and appears in summary()
+        remote_off = G.Endpoint({"name": "r0", "base_url": "https://api.example.com/v1", "model": "m",
+                                 "min_interval": 0}, "r0.json")
+        self.assertEqual(remote_off.effective_min_interval(5.0), 0.0)
+        self.assertIn("pacing:   off (0 s)", remote_off.summary()[0])
+        local_on = G.Endpoint({"name": "l2", "base_url": "http://127.0.0.1:8000/v1", "model": "m",
+                               "min_interval": 1.5}, "l2.json")
+        self.assertEqual(local_on.effective_min_interval(0.0), 1.5)
+        self.assertIn("pacing:   1.5 s between requests", local_on.summary()[0])
+        # Invalid values refused in both Endpoint and Config
+        for bad in (-0.1, 301, True, False, "1", None, float("nan"), float("inf")):
+            with self.assertRaises(G.HoplonError, msg=bad):
+                G.Endpoint({"name": "b", "base_url": "https://api.example.com/v1", "model": "m",
+                            "min_interval": bad}, "b.json")
+        bad_home = self.mkdir(self.home, "badcfg")
+        with open(os.path.join(bad_home, "config.json"), "w") as f:
+            json.dump({"min_interval": -1}, f)
+        with self.assertRaises(G.HoplonError):
+            G.Config(bad_home)
+
+    def test_client_paces_consecutive_requests_and_logs_paced_ms(self):
+        srv = _MockServer([_json_reply("one"), _json_reply("two"), _json_reply("three")])
+        now_t = [100.0]
+        sleeps = []
+
+        def fake_sleep(secs):
+            sleeps.append(secs)
+            now_t[0] += secs
+
+        try:
+            ep = G.Endpoint({"name": "paced", "base_url": srv.url, "model": "demo-model",
+                             "context_limit": 2000, "min_interval": 1.0, "params": {"stream": False}}, "<test>")
+            cl = G.Client(ep)
+            cl._clock = lambda: now_t[0]
+            cl._sleep = fake_sleep
+            sess = G.Session.open(self.cfg, "sess-pace")
+            ui = Ui()
+            os.chdir(self.proj)
+            eng = G.Engine(self.cfg, ep, sess, ui, client=cl)
+
+            # First request: no wait
+            self.assertEqual(eng.user_turn("first"), "reply")
+            self.assertEqual(sleeps, [])
+            # Second request 0.25s later: sleeps 0.75s
+            now_t[0] += 0.25
+            self.assertEqual(eng.user_turn("second"), "reply")
+            self.assertEqual(len(sleeps), 1)
+            self.assertAlmostEqual(sleeps[0], 0.75, places=5)
+            # Third request 1.5s later: no wait
+            now_t[0] += 1.5
+            self.assertEqual(eng.user_turn("third"), "reply")
+            self.assertEqual(len(sleeps), 1)
+        finally:
+            srv.close()
+
+        recs = [r for r in self.cfg.audit.records() if r.get("event") == "request"]
+        self.assertEqual(len(recs), 3)
+        self.assertNotIn("paced_ms", recs[0])
+        self.assertGreaterEqual(recs[1].get("paced_ms", 0), 700)
+        self.assertNotIn("paced_ms", recs[2])
+
+    def test_pacing_wait_honors_halt(self):
+        srv = _MockServer([_json_reply("one"), _json_reply("should-not-send")])
+        now_t = [10.0]
+        try:
+            ep = G.Endpoint({"name": "paced", "base_url": srv.url, "model": "demo-model",
+                             "context_limit": 2000, "min_interval": 2.0, "params": {"stream": False}}, "<test>")
+            cl = G.Client(ep)
+            cl._clock = lambda: now_t[0]
+            sess = G.Session.open(self.cfg, "sess-halt")
+            ui = Ui()
+            os.chdir(self.proj)
+            eng = G.Engine(self.cfg, ep, sess, ui, client=cl)
+            self.assertEqual(eng.user_turn("first"), "reply")
+            cl._sleep = lambda s: setattr(eng, "halt", True)
+            now_t[0] += 0.1
+            self.assertEqual(eng.user_turn("second"), "stopped")
+            self.assertEqual(len(srv.received), 1)
+        finally:
+            srv.close()
+
+    def test_remote_export_preserves_effective_min_interval(self):
+        ep_dir = os.path.join(self.home, "endpoints")
+        os.makedirs(ep_dir, exist_ok=True)
+        ep_path = os.path.join(ep_dir, "remote-api.json")
+        with open(ep_path, "w") as f:
+            json.dump({"name": "remote-api", "base_url": "https://api.example.com/v1", "model": "m"}, f)
+        self.cfg.set_blessed(ep_path, {"kind": "endpoint", "name": "remote-api", "hash": G.hash_file(ep_path)})
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump({"min_interval": 1.5}, f)
+        cfg2 = G.Config(self.home)
+        exported = G.export_remote(cfg2, None, "remote-api")
+        self.assertEqual(exported["endpoint"]["min_interval"], 1.5)
+
+
 if __name__ == "__main__":
     unittest.main()
