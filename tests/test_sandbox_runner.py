@@ -112,9 +112,19 @@ class TestSandboxConfig(unittest.TestCase):
         c = conf()
         self.assertEqual((c["engine"], c["network"], c["timeout"]), ("auto", False, G.SANDBOX_TIMEOUT))
         self.assertIsNone(conf(image=None)["image"])     # no image: this host's OS
+        self.assertEqual(conf(engine="apptainer", image="/opt/images/dev.sif")["engine"], "apptainer")
+        self.assertEqual(conf(engine="apptainer", image="~/dev.sif")["image"], "~/dev.sif")
+        self.assertEqual(conf(engine="apptainer", image=None)["image"], None)
         for bad in ({"image": 3}, {"image": ""}, {"image": "-x"}, {"image": "a b"}, {"network": "yes"}, {"timeout": 0},
-                    {"timeout": 7200}, {"timeout": True}, {"engine": "apptainer"}, {"memory": "lots"},
-                    {"pids": 1}, {"mounts": []}):
+                    {"timeout": 7200}, {"timeout": True}, {"engine": "docker"}, {"memory": "lots"},
+                    {"pids": 1}, {"mounts": []},
+                    {"engine": "apptainer", "image": "docker://python:3.12"},
+                    {"engine": "apptainer", "image": "oras://example.com/a:1"},
+                    {"engine": "apptainer", "image": "library://a/b"},
+                    {"engine": "apptainer", "image": "https://example.com/a.sif"},
+                    {"engine": "apptainer", "image": "/opt/../etc/a.sif"},
+                    {"engine": "podman", "image": "/opt/dev.sif"},
+                    {"engine": "podman", "image": "~/dev.sif"}):
             with self.assertRaises(G.HoplonError, msg=bad):
                 conf(**bad)
         with self.assertRaises(G.HoplonError):
@@ -147,7 +157,27 @@ class TestSandboxConfig(unittest.TestCase):
 
     def test_problem_when_podman_is_missing(self):
         with mock.patch.object(G.shutil, "which", return_value=None):
-            self.assertEqual(G.Sandbox(conf(), ".", print).problem(), "podman is not installed")
+            self.assertEqual(G.Sandbox(conf(), ".", print).problem(), "neither podman nor apptainer is installed")
+            self.assertEqual(G.Sandbox(conf(engine="podman"), ".", print).problem(), "podman is not installed")
+            self.assertEqual(G.Sandbox(conf(engine="apptainer", image=None), ".", print).problem(),
+                             "apptainer is not installed")
+        only_apt = lambda name: "/usr/bin/apptainer" if name == "apptainer" else None
+        only_pod = lambda name: "/usr/bin/podman" if name == "podman" else None
+        both = lambda name: f"/usr/bin/{name}" if name in ("podman", "apptainer") else None
+        with mock.patch.object(G.shutil, "which", side_effect=only_apt):
+            self.assertEqual(G.Sandbox(conf(engine="podman"), ".", print).problem(), "podman is not installed")
+            self.assertEqual(G.Sandbox(conf(image=None), "/tmp", print).engine, "apptainer")
+        with mock.patch.object(G.shutil, "which", side_effect=only_pod):
+            self.assertEqual(G.Sandbox(conf(engine="apptainer", image=None), ".", print).problem(),
+                             "apptainer is not installed")
+            self.assertEqual(G.Sandbox(conf(image="/opt/dev.sif"), ".", print).problem(),
+                             "apptainer is not installed")
+        with mock.patch.object(G.shutil, "which", side_effect=both):
+            box = G.Sandbox(conf(image="/no/such/dev.sif"), "/tmp", print)
+            self.assertEqual(box.engine, "apptainer")
+            self.assertIn("does not exist", box.problem() or "")
+            bad_img = G.Sandbox(conf(engine="apptainer", image="python:3.12"), "/tmp", print)
+            self.assertIn("':' or ','", bad_img.problem() or "")
 
     def test_refused_where_coding_mode_is_refused_even_with_coding_anywhere(self):
         home = os.path.realpath(tempfile.mkdtemp(prefix="hoplon-test-"))
@@ -638,6 +668,244 @@ class TestRealHostOS(Tmp):
         ran, rc, out, _ = box.run(f"{probe}; {reach}; echo DONE")
         self.assertTrue(ran, out)
         self.assertEqual(out, "DONE\n")
+
+
+FAKE_APPTAINER = r'''#!/usr/bin/env python3
+import json, os, subprocess, sys
+args = sys.argv[1:]
+kept = {k: v for k, v in os.environ.items()
+        if k.startswith(("APPTAINERENV_", "SINGULARITYENV_")) or k.lower().endswith("_proxy") or k.lower() == "no_proxy"}
+with open(os.environ["FAKE_APPTAINER_LOG"], "a") as f:
+    f.write(json.dumps({"argv": args, "env": kept}) + "\n")
+if os.environ.get("FAKE_APPTAINER_CGROUP") and any(a.startswith("--memory=") for a in args):
+    print("FATAL:   while applying cgroups config: failed to find systemd user session")
+    sys.exit(255)
+if os.environ.get("FAKE_APPTAINER_FAIL"):
+    print("FATAL:   container creation failed: invalid image format")
+    sys.exit(255)
+if os.environ.get("FAKE_APPTAINER_WARN"):
+    print("WARNING: skipping mount of /etc/localtime", flush=True)
+i = args.index("/bin/sh")
+workcopy = None
+for a in args[:i]:
+    if a.startswith("--bind=") and a.endswith(":/work:rw"):
+        workcopy = a[len("--bind="):-len(":/work:rw")]
+env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+for k, v in os.environ.items():
+    if k.startswith("APPTAINERENV_"):
+        env[k[len("APPTAINERENV_"):]] = v
+paths = [workcopy + p[len("/work"):] for p in args[i + 4:]]
+child = subprocess.Popen(["/bin/sh", "-c", args[i + 2], "hoplon-guard"] + paths, cwd=workcopy, env=env)
+sys.exit(child.wait())
+'''
+
+
+class FakeApptainer(Tmp):
+    def setUp(self):
+        super().setUp()
+        self.bin = self.path("bin")
+        os.makedirs(self.bin)
+        apt = os.path.join(self.bin, "apptainer")
+        with open(apt, "w") as f:
+            f.write(FAKE_APPTAINER)
+        os.chmod(apt, 0o755)
+        self.sif = self.path("dev.sif")
+        with open(self.sif, "wb") as f:
+            f.write(b"fake-sif")
+        self.log = self.path("apptainer.log")
+        self.env = {"PATH": self.bin + os.pathsep + os.environ["PATH"], "FAKE_APPTAINER_LOG": self.log,
+                    "HOPLON_SANDBOX": "none"}
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [json.loads(x) for x in f]
+
+    def project(self, files):
+        root = self.path("wd")
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            with open(os.path.join(root, rel), "w") as f:
+                f.write(text)
+        os.makedirs(root, exist_ok=True)
+        return root
+
+    def box(self, root=None, **kw):
+        root = root or self.project({"a.txt": "hi\n"})
+        kw.setdefault("engine", "apptainer")
+        kw.setdefault("image", self.sif)
+        with mock.patch.dict(os.environ, self.env):
+            return G.Sandbox(conf(**kw), root, lambda m: None)
+
+
+class TestApptainer(FakeApptainer):
+    def test_apptainer_argv_isolation(self):
+        root = self.project({"a.txt": "hi\n"})
+        box = self.box(root)
+        argv = box.argv("h-1", "pytest", [".env"], [".aws"], "/tmp/e", "g1", fixtures="/tmp/fx",
+                        workcopy="/tmp/workcopy", worktmp="/tmp/apttmp")
+        self.assertEqual(argv[:4], [box.apptainer, "--silent", "exec", "--containall"])
+        for flag in ("--cleanenv", "--no-home", "--no-privs", "--pwd=/work", "--workdir=/tmp/apttmp",
+                     "--net", "--network=none", "--memory=4g", "--pids-limit=1024",
+                     "--bind=/tmp/workcopy:/work:rw", "--bind=/dev/null:/work/.env:ro",
+                     "--bind=/tmp/e:/work/.aws:ro", "--bind=/tmp/fx:/fixtures:ro", self.sif):
+            self.assertIn(flag, argv)
+        self.assertIn("--no-mount", argv)
+        self.assertEqual(argv[argv.index("--no-mount") + 1], "bind-paths,cwd")
+        self.assertFalse(any(root in a for a in argv))     # real project is never mounted
+        self.assertEqual(argv[-2:], ["/work/.env", "/work/.aws"])
+        # Online omits --net and --network=none
+        box.network = True
+        on = box.argv("h-2", "pytest", [], [], "/tmp/e", "g2", workcopy="/tmp/workcopy", worktmp="/tmp/apttmp")
+        self.assertNotIn("--net", on)
+        self.assertNotIn("--network=none", on)
+        # Host-OS mode (image=None) binds host /usr and /etc read-only and passes the empty root dir
+        box_host = self.box(root, image=None)
+        host = G.host_root(self.path("hr"), engine="apptainer")
+        h_argv = box_host.argv("h-3", "id", [], [], "/tmp/e", "g3", host=host,
+                               workcopy="/tmp/workcopy", worktmp="/tmp/apttmp")
+        self.assertIn("--bind=/usr:/usr:ro", h_argv)
+        self.assertIn("--bind=/etc:/etc:ro", h_argv)
+        self.assertIn(host[0], h_argv)
+
+    def test_apptainer_env_strips_host_overrides_and_preserves_commas(self):
+        root = self.project({"a.txt": "hi\n"})
+        box = self.box(root)
+        extra = {**self.env, "APPTAINERENV_LEAK": "bad1", "SINGULARITYENV_LEAK": "bad2",
+                 "http_proxy": "http://proxy:8080", "HTTPS_PROXY": "http://proxy:8080"}
+        with mock.patch.dict(os.environ, extra):
+            ran, rc, out, _ = box.run("python3 -c 'print(1, 2, 3)'")
+        self.assertEqual((ran, rc, out), (True, 0, "1 2 3\n"))
+        seen_env = self.calls()[0]["env"]
+        self.assertNotIn("APPTAINERENV_LEAK", seen_env)
+        self.assertNotIn("SINGULARITYENV_LEAK", seen_env)
+        self.assertNotIn("http_proxy", seen_env)
+        self.assertNotIn("HTTPS_PROXY", seen_env)
+        self.assertEqual(seen_env["APPTAINERENV_HOPLON_CMD"], "python3 -c 'print(1, 2, 3)'")
+        self.assertEqual(seen_env["APPTAINERENV_HOPLON_WHERE"], "hoplon/📦run")
+        # With network ON, proxy variables are preserved
+        box.network = True
+        with mock.patch.dict(os.environ, extra):
+            env_on = box._apptainer_env("true", "g")
+        self.assertEqual(env_on["http_proxy"], "http://proxy:8080")
+        self.assertEqual(env_on["APPTAINERENV_HOPLON_WHERE"], "hoplon/📦🌐run")
+
+    def test_throwaway_copy_hides_secrets_and_protects_project(self):
+        root = self.project({"a.txt": "original\n", ".env": "API_KEY=sk-abcdefghijklmnopqrstuv\n",
+                             ".aws/credentials": "aws_secret=1234567890abcdef\n"})
+        os.symlink("/etc/passwd", os.path.join(root, "link"))
+        box = self.box(root)
+        with mock.patch.dict(os.environ, self.env):
+            ran, rc, out, note = box.run(
+                "cat a.txt; test ! -s .env && echo ENV_EMPTY; test -z \"$(ls -A .aws)\" && echo AWS_EMPTY; "
+                "test -L link && echo LINK_KEPT; echo new > b.txt; echo mutated > a.txt; "
+                "mkdir ro && echo x > ro/f && chmod 0500 ro; echo HOME=$HOME")
+        self.assertTrue(ran, note)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out, "original\nENV_EMPTY\nAWS_EMPTY\nLINK_KEPT\nHOME=/tmp\n")
+        self.assertIn("2 secret-looking paths hidden", note)
+        # Real project was untouched (writes discarded, secrets intact on host)
+        self.assertEqual(sorted(os.listdir(root)), [".aws", ".env", "a.txt", "link"])
+        with open(os.path.join(root, "a.txt")) as f:
+            self.assertEqual(f.read(), "original\n")
+        with open(os.path.join(root, ".env")) as f:
+            self.assertIn("API_KEY=", f.read())
+        self.assertFalse(any(root in a for a in self.calls()[0]["argv"]))
+
+    def test_throwaway_copy_refuses_oversized_project(self):
+        root = self.project({"big.bin": "x" * 100})
+        box = self.box(root)
+        with mock.patch.object(G, "APPTAINER_COPY_CAP", 32), mock.patch.dict(os.environ, self.env):
+            with self.assertRaises(G.HoplonError) as ctx:
+                box.run("true")
+        self.assertEqual(ctx.exception.kind, "sandbox")
+        self.assertEqual(self.calls(), [])
+
+    def test_cgroup_refusal_falls_back_once_and_cannot_be_spoofed(self):
+        notices = []
+        root = self.project({"a.txt": "hi\n"})
+        box = self.box(root)
+        box.notice = notices.append
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_APPTAINER_CGROUP": "1"}):
+            ran, rc, out, _ = box.run("echo ok")
+            ran2, rc2, _, _ = box.run("echo again")
+        self.assertEqual((ran, rc, out, ran2, rc2), (True, 0, "ok\n", True, 0))
+        self.assertEqual(len(notices), 1)
+        self.assertIn("apptainer", notices[0])
+        self.assertEqual(len(self.calls()), 3)              # fail with limits, retry without, second run without
+        # Container output cannot spoof cgroup fallback
+        box2 = self.box(root)
+        with mock.patch.dict(os.environ, self.env):
+            ran, rc, out, _ = box2.run("echo 'FATAL: cgroups failed'; exit 255")
+        self.assertTrue(box2.limits)
+        self.assertEqual((ran, rc), (True, 255))
+        self.assertIn("cgroups failed", out)
+
+    def test_startup_failure_and_warning_before_guard(self):
+        root = self.project({"a.txt": "hi\n"})
+        box = self.box(root)
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_APPTAINER_FAIL": "1"}):
+            ran, rc, _, note = box.run("echo hi")
+        self.assertEqual((ran, rc), (False, None))
+        self.assertIn("the sandbox could not start:", note)
+        self.assertIn("invalid image format", note)
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_APPTAINER_WARN": "1"}):
+            ran, rc, out, _ = box.run("echo clean")
+        self.assertEqual((ran, rc, out), (True, 0, "clean\n"))
+
+    def test_timeout_kills_apptainer_process_group(self):
+        root = self.project({"a.txt": "hi\n"})
+        pidfile = self.path("child.pid")
+        box = self.box(root, timeout=1)
+        with mock.patch.dict(os.environ, self.env):
+            ran, rc, _, note = box.run(f"sleep 30 & echo $! > {shlex.quote(pidfile)}; wait")
+        self.assertEqual((ran, rc, note), (True, None, "killed after 1 s"))
+        if os.path.exists(pidfile):
+            pid = int(open(pidfile).read().strip())
+            def alive(p):
+                try:
+                    os.kill(p, 0)
+                except ProcessLookupError:
+                    return False
+                try:
+                    return "\nState:\tZ" not in open(f"/proc/{p}/status").read()
+                except OSError:
+                    return False
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and alive(pid):
+                time.sleep(0.05)
+            self.assertFalse(alive(pid))
+
+    def test_profile_summary_and_info_show_apptainer(self):
+        text, _ = G.Profile({"name": "p", "coding": True,
+                             "sandbox": {"engine": "apptainer", "image": self.sif}}, "p.json").summary()
+        self.assertIn("apptainer", text)
+        self.assertIn(self.sif, text)
+        box = self.box()
+        self.assertEqual(box.info()["engine"], "apptainer")
+
+
+@unittest.skipUnless(shutil.which("apptainer"), "needs apptainer")
+class TestRealApptainerHostOS(Tmp):
+    def test_the_sandbox_holds_with_no_image(self):
+        root = self.path("wd")
+        for rel, text in {"a.txt": "hi\n", ".env": "API_KEY=sk-abcdefghijklmnopqrstuv\n",
+                          ".aws/credentials": "k\n"}.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            with open(os.path.join(root, rel), "w") as f:
+                f.write(text)
+        box = G.Sandbox(conf(engine="apptainer", image=None, timeout=60), root, lambda m: None)
+        home = os.path.expanduser("~")
+        ran, rc, out, _ = box.run("cat a.txt; cat .env; ls -A .aws; echo new > b.txt; echo more >> a.txt; "
+                                  "test -x /usr/bin/env && echo USR; touch /usr/x 2>/dev/null || echo ROUSR; "
+                                  f"test -e {home} || echo NOHOME; "
+                                  "(getent hosts example.com >/dev/null && echo NET) || echo NONET")
+        self.assertTrue(ran, out)
+        self.assertEqual((rc, out), (0, "hi\nUSR\nROUSR\nNOHOME\nNONET\n"))
+        self.assertEqual(sorted(os.listdir(root)), [".aws", ".env", "a.txt"])
+        with open(os.path.join(root, "a.txt")) as f:
+            self.assertEqual(f.read(), "hi\n")
 
 
 if __name__ == "__main__":

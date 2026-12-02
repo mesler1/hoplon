@@ -868,7 +868,7 @@ def box_line(e):
     if problem:
         return f"the profile's sandbox can't run here: {problem}"
     state = "the model runs commands there itself, without asking" if e.can_run() else "it is used in coding mode"
-    return (f"podman sandbox ({one_line(box_name(b.conf))[0]}), network {'ON: each run asks' if b.network else 'off'}"
+    return (f"{b.engine or b.conf['engine']} sandbox ({one_line(box_name(b.conf))[0]}), network {'ON: each run asks' if b.network else 'off'}"
             f"; {state}")
 
 

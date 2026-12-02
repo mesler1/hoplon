@@ -653,7 +653,7 @@ class Banner(Block):
             rows.append((f"NOT SUPPORTED: {unsupported}.", R))
         run = h.get("runner")
         if run and h.get("coding") and not run.get("problem"):
-            rows.append((f"The model runs builds and tests itself in a podman sandbox ({run.get('image') or HOST_OS}), on a "
+            rows.append((f"The model runs builds and tests itself in a {run.get('engine') or 'podman'} sandbox ({run.get('image') or HOST_OS}), on a "
                          "throwaway copy of the project, " + ("WITH the network: each run asks first." if
                                                              run.get("network") else "offline."), W))
         elif run and run.get("problem") and run["problem"] != unsupported:    # not twice
