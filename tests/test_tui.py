@@ -2637,6 +2637,23 @@ class TestFeatures(unittest.TestCase):
         self.assertEqual(sum("request.py" in a for a in card), 5)         # run, edit, prompt, copy, decline
         self.assertNotIn("bad#", card)
 
+    def test_popup_menu_uses_mouse_flags_on_tmux_3_5_and_newer(self):
+        self.assertFalse(C.tmux_menu_mouse(""))
+        self.assertFalse(C.tmux_menu_mouse("3.2a"))
+        self.assertFalse(C.tmux_menu_mouse("3.4"))
+        self.assertTrue(C.tmux_menu_mouse("3.5"))
+        self.assertTrue(C.tmux_menu_mouse("3.5a"))
+        self.assertTrue(C.tmux_menu_mouse("3.8"))
+        self.assertTrue(C.tmux_menu_mouse("next-3.6"))
+        for ver, want in (("3.4", False), ("3.8", True)):
+            sh = C.Shell("%1")
+            with mock.patch.object(sh, "tmux", return_value=ver + "\n"), \
+                    mock.patch.object(C.subprocess, "Popen") as popen:
+                sh.popup_menu("-x", "M", "-y", "M", "Cancel", "q", "")
+                argv = popen.call_args[0][0]
+            self.assertEqual("-M" in argv, want)
+            self.assertNotIn("-O", argv)
+
 
 class TestFilesFeature(unittest.TestCase):
     """tui/features/files.py: what the file tree pane may ask for, and how hoplon's answers come back."""
@@ -3887,6 +3904,61 @@ class TestHoplonTui(TmuxCase):
             while time.time() < end and not self.tmux("show-buffer", "-b", "hoplon-copy"):
                 time.sleep(0.1)
             self.assertIn("the answer", self.tmux("show-buffer", "-b", "hoplon-copy"))
+
+    def press(self, x, y, button=0, hold=0.15):
+        """A click at 1-based terminal coordinates (x, y)."""
+        self.at_terminal(f"\x1b[<{button};{x};{y}M")
+        time.sleep(hold)
+        self.at_terminal(f"\x1b[<{button};{x};{y}m")
+
+    def test_menu_items_respond_to_mouse_clicks(self):
+        """#122: command card, turn, and /model menus respond to mouse clicks on tmux 3.5+."""
+        ver = subprocess.run(["tmux", "-V"], capture_output=True, text=True).stdout
+        if not C.tmux_menu_mouse(ver):
+            self.skipTest("display-menu -M requires tmux 3.5+")
+        turns = [call("propose_command", command="echo click-card-ok", reason="r"),
+                 reply("click-turn-answer")]
+        with FakeAPI(turns, models=[{"id": "fake-model"}, {"id": "coder-model"}]) as api:
+            self.start(api)
+            # 1. Command card menu: open by clicking card, then click "Copy it" (item index 3)
+            self.type("first")
+            self.wait_for("or /run p1, to send")
+            y = next(i for i, ln in enumerate(self.screen("hoplon").splitlines()) if "echo click-card-ok" in ln)
+            top, left = (int(v) for v in self.tmux("display", "-p", "-t", self.panes()["hoplon"],
+                                                   "#{pane_top} #{pane_left}").split())
+            card_x, card_y = left + 5, top + y + 1 + self.header()
+            self.press(card_x, card_y, button=0, hold=0.2)
+            time.sleep(0.5)
+            # Menu top border sits at card_y (popup_pane_top + y); item 0=Run, 1=Edit, 2=Prompt, 3=Copy it -> card_y + 4
+            self.press(card_x + 4, card_y + 4, button=0)
+            self.wait_for("p1 copied")
+            self.assertEqual(self.tmux("show-buffer", "-b", "hoplon-copy"), "echo click-card-ok")
+
+            # 2. Turn menu: right-click a reply, then click "Copy this message and its reply" (item index 0)
+            self.tmux("delete-buffer", "-b", "hoplon-copy")
+            self.type("second")
+            self.wait_for("click-turn-answer")
+            y2 = next(i for i, ln in enumerate(self.screen("hoplon").splitlines()) if "click-turn-answer" in ln)
+            turn_x, turn_y = left + 5, top + y2 + 1 + self.header()
+            self.press(turn_x, turn_y, button=2, hold=0.2)
+            time.sleep(0.5)
+            # Menu top border sits at turn_y; item 0 ("Copy this message and its reply") is at turn_y + 1
+            self.press(turn_x + 4, turn_y + 1, button=0)
+            self.wait_for("turn 2 copied")
+            self.assertIn("click-turn-answer", self.tmux("show-buffer", "-b", "hoplon-copy"))
+
+            # 3. /model drop-down: click the model in the header, then click the second model ("coder-model")
+            end = time.time() + 5
+            while "fake-model" not in self.tmux("show", "-gv", "@hoplon_header") and time.time() < end:
+                time.sleep(0.1)
+            left_hdr = re.sub(r"#\[[^]]*\]", "", self.tmux("display", "-p", "#{T:status-left}"))
+            col = left_hdr.index("fake-model") + 2
+            self.press(col, 1, button=0, hold=0.2)
+            time.sleep(0.6)
+            # Centered on 110x40: 2 models + separator + Cancel = 4 inner rows + 2 borders = 6 rows
+            # -> top border at 1-based row 18, item 0 (fake-model) at 19, item 1 (coder-model) at 20.
+            self.press(55, 20, button=0)
+            self.wait_for("model: coder-model from your next message")
 
     def test_raw_view_from_the_menu_and_by_command(self):
         bindir = tempfile.mkdtemp(prefix="hoplon-tui-bin-")

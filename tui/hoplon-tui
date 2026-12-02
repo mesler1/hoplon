@@ -264,11 +264,12 @@ bind -n MouseDown3Pane {
   }
 }
 EOF
-# A click on the model in the header (its range, "model") opens the /model drop-down; elsewhere on the
-# status line a click does what tmux's does.
+# A click on the model in the header (its range, "model") opens the /model drop-down on button release (so the
+# release doesn't close the menu off its items); elsewhere on the status line a click does what tmux's does.
 # A click on the top border of a pane with tabs opens the tab menu: the conversation pane binds MouseUp1Border to
 # it whenever the tabs change (tui/conversation.py, tab_menu), so that the menu takes the mouse.
-echo "bind -n MouseDown1Status if -F \"#{==:#{mouse_status_range},model}\" { run-shell -b \"$req models\" } { switch-client -t= }" >> "$state/menu.conf"
+echo "bind -n MouseDown1Status if -F \"#{==:#{mouse_status_range},model}\" {} { switch-client -t= }" >> "$state/menu.conf"
+echo "bind -n MouseUp1Status if -F \"#{==:#{mouse_status_range},model}\" { run-shell -b \"$req models\" } {}" >> "$state/menu.conf"
 # Alt+1 .. Alt+9: the menu of a command proposal, from the keyboard. In the shell pane they stay the shell's.
 for n in 1 2 3 4 5 6 7 8 9; do
   echo "bind -n M-$n if -F \"#{==:#{pane_id},$shell}\" { send-keys M-$n } { run-shell -b \"$req menu open $n\" }"
