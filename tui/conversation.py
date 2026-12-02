@@ -65,12 +65,13 @@ COMMANDS = {
              "(Ctrl-C on an empty input does the same)",
     "/limit": "[off|SECONDS]: the time limit of the card's command in the shell pane (a plan step's is live_timeout)",
     "/compact": "shrink the conversation when the context is getting full",
+    "/log": "[unlock|lock]: let the model query audit metadata (requests, 429s, errors) for this session",
     "/context": "show how full the context is",
     "/clear": "start over: the model forgets this conversation, and the screen clears (the saved session keeps it)",
     "/quit": "leave (also Ctrl-D on an empty input)",
 }
 # The commands of the features are in tui/features. Of the core's own, these wait while hoplon is replying:
-TO_HOPLON = ("/coding", "/skills", "/skill", "/compact", "/network", "/clear")
+TO_HOPLON = ("/coding", "/skills", "/skill", "/compact", "/network", "/clear", "/log")
 
 # --------------------------------------------------------------------------
 # Text: what is safe to draw, and how wide it is
@@ -714,7 +715,9 @@ class Card(Block):
                 "plan": f"{count(ev.get('steps'))} steps",
                 "work_plan": f"{count(ev.get('items'))} items",
                 "finish": f"item {row(ev.get('n', '?'))}: {row(ev.get('summary', ''))}",
-                "retry": f"item {row(ev.get('n', '?'))}"}.get(k if isinstance(k, str) else None, "")
+                "retry": f"item {row(ev.get('n', '?'))}",
+                "log": f"{row(ev.get('mode', 'summary'))}"
+                       + (f" ({row(ev['event_filter'])})" if ev.get("event_filter") else "")}.get(k if isinstance(k, str) else None, "")
         if k == "sandbox" and ev.get("network") and self.state == "waiting":
             return f"NETWORK ON · {tool_label(ev)}"       # first, so a narrow card can't cut it off
         return tool_label(ev) + (f" · {what}" if what else "")
@@ -1098,6 +1101,12 @@ class Model:
         elif t == "coding":
             self.coding = bool(ev.get("on"))
             self.note(f"coding mode is {'on' if self.coding else 'off'}", W if self.coding else Q)
+        elif t == "log":
+            unlocked = bool(ev.get("unlocked"))
+            if unlocked:
+                self.note("hoplon_log is unlocked for this session (metadata only; /log lock locks it again)", W)
+            else:
+                self.note("hoplon_log is locked (/log unlock lets the model query audit metadata for this session)", Q)
         elif t == "network":
             self.runner = ev.get("runner")
             self.note(self.network_text(), W if (self.runner or {}).get("network") else Q)
@@ -1434,6 +1443,13 @@ class Model:
                     self.note("usage: /compact, /compact auto, /compact auto N (20-95) or /compact auto off", R)
             else:
                 self.note("usage: /compact, /compact auto, /compact auto N (20-95) or /compact auto off", R)
+        elif cmd == "/log":
+            if not arg:
+                self.send({"type": "log"})
+            elif arg in ("unlock", "lock"):
+                self.send({"type": "log", "unlocked": arg == "unlock"})
+            else:
+                self.note("usage: /log, /log unlock or /log lock", R)
         elif cmd in ("/run", "/share", "/shell", "/mark", "/history") and not self.shell:
             self.note(f"{cmd} needs the shell pane: start hoplon with hoplon-tui", R)
         elif cmd == "/run":

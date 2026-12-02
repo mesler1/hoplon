@@ -238,6 +238,8 @@ touch the system, and each part uses only the parts before it.
 | A command card run in `hoplon-tui`'s shell pane is logged by hash, not text | `gate.py: Gate.log_shell_run` | `test_shell_run_audit.TestShellRunAudit.test_card_run_and_plan_step_leave_run_exit_pairs` |
 | A blessing is logged | `config.py: bless` | `test_audit_claims.TestAuditClaims.test_a_blessing_is_logged` |
 | Every file the model reads by rule is logged | `gate.py: Gate.decide` | `test_invariants.TestGate.test_a_real_call_of_each_automatic_file_kind_is_audited` |
+| Every model request and error is logged with metadata only (no prompts, replies or keys) | `turn.py: Engine.send`<br>`client.py: Client.chat` | `test_request_log.TestRequestLogging.test_request_audit_logs_metadata_only_no_prompts_or_keys` |
+| `hoplon_log` is locked by default, session-only, and returns metadata only without paths or keys | `gate.py: Gate.build_log`<br>`gate.py: Gate.perform_log`<br>`base.py: Audit.query` | `test_request_log.TestHoplonLogTool.test_locked_by_default_and_refused_until_unlocked`<br>`test_request_log.TestHoplonLogTool.test_unlocked_session_queries_metadata_without_paths_or_secrets` |
 
 ## 13. Transport
 
