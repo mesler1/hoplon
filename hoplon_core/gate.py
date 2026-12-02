@@ -1258,15 +1258,25 @@ class Gate:
             self.ui.result(p, "error", f"item {n} not finished: the sandbox's network is on")
             return "not finished: the sandbox's network is on, and checks only run offline. Ask the user."
         passed_checks = []
+        emit_out = getattr(self.ui, "run_output", None)
         for kind, audit_ev, label, cmd in runs:
             if w.left() < 1:
                 why = f"the work session has run {w.seconds // 60} min without you"
                 self.ui.result(p, "skipped", f"item {n} not finished: {why}")
                 return f"not finished: {why}, so {label} did not run"
             extra_cmd = {"command": command_fingerprint(cmd)} if kind == "check" else {}
+            run_id = f"{p.id}-{kind}"
+            started_check = time.monotonic()
+            if emit_out:
+                emit_out(run_id, start=True, command=cmd, item=n, label=label)
+            on_out = (lambda text, trunc=False, rid=run_id, item=n, lbl=label:
+                      emit_out(rid, text, truncated=trunc or None, item=item, label=lbl)) if emit_out else None
             try:
-                ran, rc, out, note = self.box.run(cmd, self.secrets(), timeout=w.left())
+                ran, rc, out, note = self.box.run(cmd, self.secrets(), timeout=w.left(), on_output=on_out)
             except KeyboardInterrupt:
+                if emit_out:
+                    emit_out(run_id, done=True, exit=None, stopped=True,
+                             seconds=round(time.monotonic() - started_check, 1), item=n, label=label)
                 p.stopped = True
                 self.audit.log(audit_ev, id=p.id, item=n, exit=None, ran=True, stopped=True,
                                **extra_cmd, **self.admitted())
@@ -1274,6 +1284,10 @@ class Gate:
                 return f"stopped by the user before {label} finished"
             except HoplonError as e:
                 ran, rc, out, note = False, None, "", str(e)
+            if emit_out:
+                emit_out(run_id, done=True, exit=rc if ran else None,
+                         seconds=round(time.monotonic() - started_check, 1),
+                         note=(note if ran else f"not run: {note}"), item=n, label=label)
             out = clip(redact(out, self.secrets())[0])
             let = self.box.let_through if ran and isinstance(getattr(self.box, "let_through", None), list) else []
             self.audit.log(audit_ev, id=p.id, item=n, exit=rc, ran=ran,
@@ -1402,13 +1416,22 @@ class Gate:
             self.ui.result(p, "skipped", f"not run: {why}")
             return f"not run: {why}"
         started = time.monotonic()
+        emit_out = getattr(self.ui, "run_output", None)
+        item = self.work.current if self.work and self.work.current else None
+        if emit_out:
+            emit_out(p.id, start=True, command=p.fields["command"], network=p.fields["network"] or None, item=item)
+        on_out = (lambda text, trunc=False: emit_out(p.id, text, truncated=trunc or None, item=item)) if emit_out else None
         try:
             fx = self.fixtures_store()
             mount = fx.mount(self.secrets())
             if mount and self.work:
                 fx.used_in_work = True
-            ran, rc, out, note = self.box.run(p.fields["command"], self.secrets(), timeout=left, fixtures=mount)
+            ran, rc, out, note = self.box.run(p.fields["command"], self.secrets(), timeout=left, fixtures=mount,
+                                              on_output=on_out)
         except KeyboardInterrupt:
+            if emit_out:
+                emit_out(p.id, done=True, exit=None, stopped=True,
+                         seconds=round(time.monotonic() - started, 1), item=item)
             p.stopped = True
             self.audit.log("sandbox_exit", id=p.id, exit=None, stopped=True, **self.admitted())
             self.ui.result(p, "stopped", "the container was killed")
@@ -1421,6 +1444,9 @@ class Gate:
         let = self.box.let_through if ran and isinstance(getattr(self.box, "let_through", None), list) else []
         self.audit.log("sandbox_exit", id=p.id, exit=rc, network=p.fields["network"], seconds=round(secs, 1),
                        chars=len(out), redacted=counts, note=note, **({"let_through": let} if let else {}))
+        if emit_out:
+            emit_out(p.id, done=True, exit=rc if ran else None, seconds=round(secs, 1),
+                     note=(note if ran else f"not run: {note}"), item=item)
         if not ran:
             self.ui.result(p, "error", f"not run: {note}", output="", exit=None)
             return f"error: not run: {note}"

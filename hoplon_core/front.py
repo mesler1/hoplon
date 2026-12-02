@@ -44,6 +44,9 @@ class PlainUI:
     def progress(self, report):
         pass                    # the REPL shows the reply's text as it comes; hoplon-tui shows the rest
 
+    def run_output(self, id, text="", **extra):
+        pass                    # live sandboxed run output; JsonUI streams it to hoplon-tui's sandbox tab
+
     def generated(self, stats):
         pass
 
@@ -431,11 +434,14 @@ class JsonUI:
         self.busy = False        # a turn is going on (run_json sets it, under lock)
         self.starting_work = False   # that turn is starting a work session (it may not be on yet)
         self.lock = threading.Lock()
+        self._write_lock = threading.Lock()
         self.again = []          # messages read while a stop came in, handled next
 
     def emit(self, ev):
-        self.out.write(json.dumps(ev, ensure_ascii=False) + "\n")
-        self.out.flush()
+        line = json.dumps(ev, ensure_ascii=False) + "\n"
+        with self._write_lock:
+            self.out.write(line)
+            self.out.flush()
 
     def error(self, message, code="error", **extra):
         ev = {"type": "error", "code": code, "message": message}
@@ -453,6 +459,18 @@ class JsonUI:
 
     def progress(self, report):
         self.emit(dict(report, type="progress"))
+
+    def run_output(self, id, text="", **extra):
+        """Live masked output (and start/done markers) of a sandboxed run for hoplon-tui's sandbox tab."""
+        ev = {"type": "run_output", "id": id}
+        if text:
+            ev["text"] = text
+        for k, v in extra.items():
+            if k == "exit" and extra.get("done"):
+                ev[k] = v
+            elif v is not None and v is not False and v != "":
+                ev[k] = v
+        self.emit(ev)
 
     def skills_changed(self, rows):
         self.emit({"type": "skills", "skills": rows})
@@ -1818,7 +1836,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                           "unregister_tools", "profile", "merge",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
                           "models", "tool_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress",
-                          "shell_run", "auto_compact", "log"],
+                          "shell_run", "auto_compact", "log", "run_output"],
              "endpoint": engine.endpoint.info(), "context": engine.context_info(),
              "profile": dict({"name": engine.profile.name, "description": engine.profile.description},
                              **({"layout": engine.profile.layout} if engine.profile.layout else {}))

@@ -1,22 +1,24 @@
-"""The right column's tabs: the info panel and any tool set panes take turns in one spot.
+"""Tabs for a hoplon-tui column (the right column or the conversation column).
 
 Only the active tab's pane is on screen; the others are parked in windows of their own, where they keep
 running and keep their scrollback. Switching swaps the chosen pane into the active one's place. With more
 than one tab, the active pane's top border shows the tab strip (the option @hoplon_tabs, which hoplon-tui's
-pane-border-format prefers to the pane's title); a click on that border opens a menu of the tabs, which the
-conversation pane binds afresh whenever they change (changed).
+pane-border-format prefers to the pane's title) and its group (@hoplon_tab_group); a click on that border
+opens a menu of that column's tabs, which the conversation pane binds afresh whenever they change (changed).
 """
 import re
 
 import palette
 
-NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")    # "info", or a tool set's name: shown in tmux formats, so checked
+NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")    # "info", "chat", "sandbox", or a tool set's name: checked for tmux
 
 
 class Dock:
-    def __init__(self, tmux, me, environ=None):
+    def __init__(self, tmux, me, environ=None, group="panel", on_select=None):
         self.tmux, self.me, self.environ = tmux, me, environ
-        self.tabs = []        # [name, pane id, width], in the order they were added
+        self.group = group    # "panel" (right column) or "conv" (conversation column)
+        self.on_select = on_select
+        self.tabs = []        # [name, pane id, width or None], in the order they were added
         self.active = None    # the name of the tab that is on screen, or would be when the column is shown
         self.marks = {}       # name -> short badge string
         self.changed = None   # called with no arguments after the tabs, the active one or a mark change
@@ -25,6 +27,10 @@ class Dock:
 
     def tab(self, name):
         return next((t for t in self.tabs if t[0] == name), None)
+
+    def active_pane(self):
+        t = self.tab(self.active) if self.active else None
+        return t[1] if t else None
 
     def names(self):
         return [t[0] for t in self.tabs]
@@ -69,10 +75,14 @@ class Dock:
         cur = self.tab(self.active)
         if cur and cur[1] != t[1] and self.shown():
             self.tmux("swap-pane", "-d", "-s", t[1], "-t", cur[1])
-            self.tmux("resize-pane", "-t", t[1], "-x", str(t[2]))
+            if t[2] is not None:
+                self.tmux("resize-pane", "-t", t[1], "-x", str(t[2]))
         elif not (cur and cur[1] == t[1] and self.shown()):
-            self.tmux("join-pane", "-d", "-h", "-f", "-l", str(t[2]), "-s", t[1], "-t", self.me)
+            size = ["-l", str(t[2])] if t[2] is not None else []
+            self.tmux("join-pane", "-d", "-h", "-f", *size, "-s", t[1], "-t", self.me)
         self.active = name
+        if self.on_select:
+            self.on_select(name, t[1])
         self.titles()
         return True
 

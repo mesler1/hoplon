@@ -114,6 +114,7 @@ touch the system, and each part uses only the parts before it.
 | Apptainer uses a throwaway copy without secret bytes, never mounting the real project | `sandbox.py: _copy_throwaway` | `test_sandbox_runner.TestApptainer.test_throwaway_copy_hides_secrets_and_protects_project` |
 | Secret names and contents are covered | `sandbox.py: Sandbox.masks` | `test_sandbox_runner.TestMasks.test_secret_names_and_contents_are_hidden` |
 | The guard refuses a run if a secret is still there | `sandbox.py: Sandbox.run` | `test_sandbox_runner.TestRun.test_guard_refuses_when_a_secret_is_still_there` |
+| Live sandbox output is masked before leaving the core, and capped | `sandbox.py: Sandbox.run` | `test_sandbox_runner.TestRun.test_live_output_is_masked_and_rate_limited` |
 | A run past its time limit is killed | `sandbox.py: Sandbox._podman` | `test_sandbox_runner.TestRun.test_time_limit_kills_it` |
 | A sample approval is for exactly what was listed | `sandbox.py: Fixtures.approve` | `test_fixtures.TestStore.test_approval_is_for_exactly_what_was_listed` |
 | A change to samples drops the approval | `sandbox.py: Fixtures.mount` | `test_fixtures.TestStore.test_a_change_after_approval_forgets_it_and_stops_the_run` |

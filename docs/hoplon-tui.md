@@ -164,6 +164,22 @@ a project's test fixtures, full of fake keys, into the sandbox. A name that is a
 (`.env`, `id_rsa`, `*.key`) can't be marked. A sandboxed run's card says how many files your list let
 through.
 
+## Conversation tabs and live sandbox view
+
+When a profile has a working sandbox, the conversation column gets tabs using the same tab bar as the right column:
+`chat` (the conversation) and `sandbox` (a live, watch-only view of the model's sandboxed runs).
+
+- **Switch tabs** with `/view` (next tab), `/view chat` or `/view sandbox`, `Alt+v`, or a click on the conversation
+  column's top border.
+- **Live output:** each `run_in_sandbox` run — and each work-session item check or profile test — appears as it runs
+  with its command, work item number (when in a work session), masked output as it arrives, and exit code. Earlier runs
+  stay in scrollback; scroll with `↑`/`↓`, `PgUp`/`PgDn`, `g`/`G`, or the mouse wheel (scrolling up pauses auto-follow
+  until you return to the bottom).
+- **Watching only & masked first:** the sandbox tab connects on a receive-only IPC role, so nothing typed there reaches
+  the container, hoplon, or the model. The core masks secrets before sending `run_output` events.
+- **Running indicator:** while a run is going, the `sandbox` tab shows a `⏵` badge in the tab strip so you can see it
+  from `chat`; it keeps collecting while hidden.
+
 ## The right column
 
 The info panel sits on the right, and `/panel` shows or hides that column. A tool set's pane (`/tools NAME pane`)

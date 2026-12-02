@@ -9,6 +9,7 @@ Usage: request.py share mark|all|last
        request.py models              (open the /model drop-down: a click on the header's model)
        request.py tabs hide           (hide the right column: an item of its tab menu)
        request.py tab N|NAME          (the Nth tab, or the one named: an item of that menu)
+       request.py view next|N|NAME    (switch conversation-column tabs: chat, sandbox, ...)
        request.py copy N
        request.py copy block B P       (copy piece P of reply block B)
        request.py copy paste B P       (paste code block P of reply block B at shell prompt)
@@ -52,6 +53,12 @@ def main(argv):
         msg = {"type": "tab", "n": int(argv[1])}
     elif len(argv) == 2 and argv[0] == "tab" and re.fullmatch(r"[a-z][a-z0-9-]{0,30}", argv[1]):
         msg = {"type": "tab", "name": argv[1]}
+    elif argv == ["view", "next"]:
+        msg = {"type": "tab", "column": "conv", "name": ""}
+    elif len(argv) == 2 and argv[0] == "view" and re.fullmatch(r"[0-9]{1,2}", argv[1]):
+        msg = {"type": "tab", "column": "conv", "n": int(argv[1])}
+    elif len(argv) == 2 and argv[0] == "view" and re.fullmatch(r"[a-z][a-z0-9-]{0,30}", argv[1]):
+        msg = {"type": "tab", "column": "conv", "name": argv[1]}
     elif argv == ["models"]:
         msg = {"type": "models"}
     elif argv == ["system"]:
