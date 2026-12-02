@@ -1166,6 +1166,10 @@ class Model:
         """hoplon stops a whole turn on the stop message, not only a sandboxed run."""
         return "halt" in ((self.hello or {}).get("features") or [])
 
+    def can_log_shell_run(self):
+        """hoplon records command cards run in the shell pane in its audit log."""
+        return "shell_run" in ((self.hello or {}).get("features") or [])
+
     def stop(self):
         """/stop and Ctrl-C: ask hoplon to stop the sandboxed run: the stop message, which works over ssh too, or
         from an older hoplon here, a SIGINT to the hoplon child. A hoplon that can halt stops the whole turn."""
@@ -3007,9 +3011,19 @@ class App:
         self.m.shell_run = card
         self.m.number_commands()
         card.changed()
+        hello = getattr(self.m, "hello", None) or {}
+        run_host = self.rec.remote_host() if remote else (hello.get("host") if hello.get("remote") else None)
         self.running = {"card": card, "command": command, "done": done, "plan": plan, "serial": serial,
                         "remote": remote, "pid": context[0] if isinstance(context, tuple) else None,
-                        "why": "", "step": None, "at": 0.0}
+                        "host": run_host, "why": "", "step": None, "at": 0.0}
+        if getattr(self.m, "can_log_shell_run", lambda: False)():
+            ev = {"type": "shell_run", "id": card.id, "command": command,
+                  "edited": command != card.ev.get("command", "")}
+            if plan:
+                ev["plan"] = str(plan)
+            if run_host:
+                ev["host"] = str(run_host)
+            self.m.send(ev)
 
     def shell_unmark(self):
         try:
@@ -3037,6 +3051,16 @@ class App:
         card.state, card.detail = "ran", f"exit {c.rc}" + {"limit": " · stopped at its time limit",
                                                             "stop": " · stopped"}.get(why, "")
         card.changed()
+        if getattr(self.m, "can_log_shell_run", lambda: False)():
+            ev = {"type": "shell_run_exit", "id": card.id, "exit": c.rc}
+            if why:
+                ev["note"] = why
+            if r.get("plan"):
+                ev["plan"] = str(r["plan"])
+            host = c.host or r.get("host")
+            if host:
+                ev["host"] = str(host)
+            self.m.send(ev)
         # A step of a plan you let run on its own: its output follows it. Not when something else finished too (which
         # one is the step's isn't certain), nor output from another host, even relayed through a local hoplon-ssh.
         if r.get("plan") and new == 1 and not c.host and not c.relayed:

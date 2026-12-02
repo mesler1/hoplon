@@ -235,6 +235,7 @@ touch the system, and each part uses only the parts before it.
 | Claim | Kept by | Shown by |
 | --- | --- | --- |
 | A `:run` is logged by hash, not text | `gate.py: Gate.run_shell` | `test_display.TestRunShare.test_run_audit_has_hash_not_command` |
+| A command card run in `hoplon-tui`'s shell pane is logged by hash, not text | `gate.py: Gate.log_shell_run` | `test_shell_run_audit.TestShellRunAudit.test_card_run_and_plan_step_leave_run_exit_pairs` |
 | A blessing is logged | `config.py: bless` | `test_audit_claims.TestAuditClaims.test_a_blessing_is_logged` |
 | Every file the model reads by rule is logged | `gate.py: Gate.decide` | `test_invariants.TestGate.test_a_real_call_of_each_automatic_file_kind_is_audited` |
 

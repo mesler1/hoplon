@@ -1414,6 +1414,30 @@ class Gate:
         self.audit.log("run_exit", id=p.id, exit=ran[0], sandbox=self.sandbox, **({"note": ran[2]} if ran[2] else {}))
         return ran
 
+    def log_shell_run(self, pid, command, edited=False, plan=None, host=None):
+        """Record a command card typed into a wrapper's shell pane (by hash, never text)."""
+        prop = next((p for p in self.commands if p.id == pid), None)
+        was_edited = (command != prop.fields["command"]) if prop else bool(edited)
+        extra = {}
+        if isinstance(plan, str) and plan:
+            extra["plan"] = one_line(plan)[0][:40]
+        if isinstance(host, str) and host:
+            extra["host"] = one_line(host)[0][:120]
+        self.audit.log("run", id=one_line(pid)[0][:40], **command_fingerprint(command),
+                       edited=was_edited, where="shell pane", sandbox=self.sandbox, **extra)
+
+    def log_shell_run_exit(self, pid, code, note=None, plan=None, host=None):
+        """Record when a command card typed into a wrapper's shell pane finishes."""
+        extra = {}
+        if isinstance(note, str) and note:
+            extra["note"] = one_line(note)[0][:80]
+        if isinstance(plan, str) and plan:
+            extra["plan"] = one_line(plan)[0][:40]
+        if isinstance(host, str) and host:
+            extra["host"] = one_line(host)[0][:120]
+        self.audit.log("run_exit", id=one_line(pid)[0][:40], exit=code,
+                       where="shell pane", sandbox=self.sandbox, **extra)
+
     def live_limit(self):
         """Seconds a live command may run: the profile's live_timeout, else config.json's. None: no limit."""
         prof = getattr(self.profile, "live_timeout", None)

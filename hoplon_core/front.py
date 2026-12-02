@@ -564,6 +564,8 @@ class JsonUI:
                 self.queue_image(msg)
             elif t in ("trace", "system"):
                 inspect(self.engine, self, msg)
+            elif t in ("shell_run", "shell_run_exit"):
+                log_shell_event(self.engine, self, msg)
             elif t == "stop":
                 self.error("nothing is running in the sandbox", "not_running")
             else:
@@ -1689,6 +1691,39 @@ def inspect(engine, ui, msg):
              "exchanges": [{k: v for k, v in ex.items() if k != "started"} for ex in trace if lo <= ex["n"] <= hi]})
 
 
+def log_shell_event(engine, ui, msg):
+    """shell_run and shell_run_exit: a wrapper's report that a command card ran or finished in its shell pane.
+    Audit-only, so allowed while proposals are pending too."""
+    pid = msg.get("id")
+    if not isinstance(pid, str) or not pid.strip() or len(pid) > 40:
+        ui.error(f"{msg.get('type')} needs 'id' as a short string", "bad_message")
+        return
+    plan = msg.get("plan")
+    host = msg.get("host")
+    if plan is not None and not isinstance(plan, str):
+        ui.error(f"{msg.get('type')} 'plan' must be a string", "bad_message")
+        return
+    if host is not None and not isinstance(host, str):
+        ui.error(f"{msg.get('type')} 'host' must be a string", "bad_message")
+        return
+    if msg.get("type") == "shell_run":
+        cmd = msg.get("command")
+        if not isinstance(cmd, str):
+            ui.error("shell_run needs 'command' as a string", "bad_message")
+            return
+        engine.log_shell_run(pid, cmd, edited=msg.get("edited") is True, plan=plan, host=host)
+    else:
+        rc = msg.get("exit")
+        note = msg.get("note")
+        if rc is not None and type(rc) is not int:
+            ui.error("shell_run_exit 'exit' must be an integer or null", "bad_message")
+            return
+        if note is not None and not isinstance(note, str):
+            ui.error("shell_run_exit 'note' must be a string", "bad_message")
+            return
+        engine.log_shell_run_exit(pid, rc, note=note, plan=plan, host=host)
+
+
 def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()):
     ui.engine = engine
 
@@ -1706,7 +1741,8 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                           "fixtures", "leftovers", "not_secret", "images", "panels",
                           "unregister_tools", "profile", "merge",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
-                          "models", "tool_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress"],
+                          "models", "tool_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress",
+                          "shell_run"],
              "endpoint": engine.endpoint.info(), "context": engine.context_info(),
              "profile": dict({"name": engine.profile.name, "description": engine.profile.description},
                              **({"layout": engine.profile.layout} if engine.profile.layout else {}))
@@ -1846,6 +1882,8 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                 ui.error(f"cannot read {path}: {err}", "bad_path", path=path)
         elif t in ("trace", "system"):
             inspect(engine, ui, msg)
+        elif t in ("shell_run", "shell_run_exit"):
+            log_shell_event(engine, ui, msg)
         elif t == "plan":
             if msg.get("clear") is True:
                 engine.clear_plan()
