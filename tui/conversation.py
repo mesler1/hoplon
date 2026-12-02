@@ -1964,6 +1964,12 @@ def menu_item(*args):
     return 'run-shell -b "' + cmd.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("#", "##") + '"'
 
 
+def tmux_menu_mouse(version_text):
+    """Whether this tmux supports `display-menu -M` (mouse clicks in menus opened outside a mouse binding: 3.5+)."""
+    m = re.search(r"(\d+)\.(\d+)", str(version_text or ""))
+    return bool(m and (int(m.group(1)), int(m.group(2))) >= (3, 5))
+
+
 class Shell:
     """The shell pane hoplon-tui opened beside the conversation. What each command printed comes from the
     recorder (tui/recorder.py); this reads the screen and its history only for shell context, by logical line:
@@ -1973,6 +1979,15 @@ class Shell:
         self.pane = pane
         self.primary_prompt = None
         self.remote_prompt = None      # (host, directory) while a hoplon-ssh shell is at its prompt, from the recorder
+        self._menu_mouse = None
+
+    def menu_mouse(self):
+        if self._menu_mouse is None:
+            try:
+                self._menu_mouse = tmux_menu_mouse(self.tmux("display", "-p", "#{version}"))
+            except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+                self._menu_mouse = False
+        return self._menu_mouse
 
     @classmethod
     def from_env(cls):
@@ -2090,13 +2105,25 @@ class Shell:
 
     def popup_menu(self, *args):
         """tmux's display-menu in this pane, without waiting for it to close. Titles, names and commands are tmux
-        formats: callers pass only fixed words and checked numbers and ids."""
+        formats: callers pass only fixed words and checked numbers and ids. On tmux 3.5+, -M lets the menu take
+        mouse clicks even when opened from a process rather than a mouse binding."""
         self.menus = [p for p in getattr(self, "menus", []) if p.poll() is None]
-        self.menus.append(subprocess.Popen(["tmux", "display-menu", "-t", os.environ.get("TMUX_PANE", ""), *args],
+        flags = ["-M"] if self.menu_mouse() else []
+        self.menus.append(subprocess.Popen(["tmux", "display-menu", *flags, "-t", os.environ.get("TMUX_PANE", ""),
+                                            *args],
                                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                            stderr=subprocess.DEVNULL))
 
-    def menu(self, pid, where, at="M", extra=()):
+    @staticmethod
+    def _menu_xy(at="M", pos=None):
+        """tmux display-menu -x/-y arguments: a pane-relative (x, y) click when known, else 'C' or 'M'."""
+        if (isinstance(pos, tuple) and len(pos) == 2
+                and type(pos[0]) is int and type(pos[1]) is int and pos[0] >= 0 and pos[1] >= 0):
+            return ("-x", f"#{{e|+:#{{popup_pane_left}},{pos[0]}}}",
+                    "-y", f"#{{e|+:#{{popup_pane_top}},{pos[1]}}}")
+        return ("-x", at, "-y", at)
+
+    def menu(self, pid, where, at="M", extra=(), pos=None):
         """tmux's own menu at the mouse, for a command card. Menu titles, names and commands are tmux formats, so
         none of them carries text from the model: only the proposal id, checked here, and fixed words. extra is
         what features add: (name, key, action_word) each."""
@@ -2109,7 +2136,7 @@ class Shell:
         for name, key, what in extra:
             if menu_text_ok(name, key) and re.fullmatch(r"[a-z]{1,12}", what):
                 items += [name, key, pick(what)]
-        self.popup_menu("-x", at, "-y", at, "-T", f" {pid}: runs {tmux_text(where)} ",
+        self.popup_menu(*self._menu_xy(at, pos), "-T", f" {pid}: runs {tmux_text(where)} ",
                         "Run it in the shell pane", "r", pick("run"),
                         "Edit it, then run", "e", pick("edit"),
                         "Put it at the shell prompt (you press Enter)", "p", pick("prompt"),
@@ -2117,7 +2144,7 @@ class Shell:
                         *items,
                         "", "Cancel", "q", "")
 
-    def turn_menu(self, turn, extra):
+    def turn_menu(self, turn, extra, pos=None):
         """Right-click in the conversation: tmux's menu for what the features offer on a turn (extra: a list of
         (name, key, request_args...) from each of them). Only fixed words and numbers."""
         groups = []
@@ -2129,7 +2156,7 @@ class Shell:
             if items:
                 groups.append(items)
         items = [x for i, g in enumerate(groups) for x in (g if i == 0 else ["", *g])]
-        self.popup_menu("-x", "M", "-y", "M", "-T", f" turn {turn} " if turn else " raw view ",
+        self.popup_menu(*self._menu_xy("M", pos), "-T", f" turn {turn} " if turn else " raw view ",
                         *items, *([""] if items else []), "Cancel", "q", "")
 
     def title(self, text):
@@ -2803,14 +2830,14 @@ class App:
             here = [f.turn_menu(self.m, turn) for f in self.m.features]
             # the menu is about the turn if a feature has something to offer for it in particular
             specific = any(len(h) > len(f.turn_menu(self.m, 0)) for f, h in zip(self.m.features, here))
-            self.shell.turn_menu(turn if specific else 0, here)
+            self.shell.turn_menu(turn if specific else 0, here, pos=(x, y))
         elif 0 <= y < len(self.rows) and not self.m.pending and not self.m.ask:
             card = self.rows[y]
             if isinstance(card, Card) and card.ev.get("kind") == "command":
                 if not self.shell:
                     self.m.note(f"{card.id}: start hoplon with hoplon-tui to send commands to a shell pane", R)
                     return
-                self.shell.menu(card.id, self.where(), extra=self.card_items(card))
+                self.shell.menu(card.id, self.where(), extra=self.card_items(card), pos=(x, y))
 
     def open_menu(self, n):
         """Alt+N, through tmux: the menu of the command proposal its card shows Alt+N on, in the middle of the
