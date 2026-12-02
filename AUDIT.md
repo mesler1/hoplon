@@ -110,6 +110,8 @@ touch the system, and each part uses only the parts before it.
 | In a container hoplon says the model's runs can't work, and the sandbox reports it | `sandbox.py: container_notice`<br>`sandbox.py: Sandbox.problem` | `test_sandbox_runner.TestSandboxConfig.test_problem_when_hoplon_is_in_a_container` |
 | With no image, only host `/usr` and `/etc`, read-only | `sandbox.py: Sandbox.argv` | `test_sandbox_runner.TestArgv.test_no_image_runs_on_this_hosts_os` |
 | No network, capabilities dropped, read-only root | `sandbox.py: Sandbox.argv` | `test_sandbox_runner.TestArgv.test_offline` |
+| Apptainer runs contained, offline, without host home, bind paths, or privileges | `sandbox.py: Sandbox.apptainer_argv` | `test_sandbox_runner.TestApptainer.test_apptainer_argv_isolation` |
+| Apptainer uses a throwaway copy without secret bytes, never mounting the real project | `sandbox.py: _copy_throwaway` | `test_sandbox_runner.TestApptainer.test_throwaway_copy_hides_secrets_and_protects_project` |
 | Secret names and contents are covered | `sandbox.py: Sandbox.masks` | `test_sandbox_runner.TestMasks.test_secret_names_and_contents_are_hidden` |
 | The guard refuses a run if a secret is still there | `sandbox.py: Sandbox.run` | `test_sandbox_runner.TestRun.test_guard_refuses_when_a_secret_is_still_there` |
 | A run past its time limit is killed | `sandbox.py: Sandbox._podman` | `test_sandbox_runner.TestRun.test_time_limit_kills_it` |

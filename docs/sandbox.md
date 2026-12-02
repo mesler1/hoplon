@@ -23,14 +23,17 @@ model's builds and tests use the compilers, interpreters and libraries already i
 nothing to pull or build. Anything your user can read under `/usr` and `/etc` can be read in the run;
 nothing else of the host is there: not your home directory, `/opt`, `/var`, `/srv` or `/mnt`.
 
-To run in a container image instead, name it: `"sandbox": {"image": "localhost/myproject-dev:latest"}`.
-Use that when the project needs tools or a system the host doesn't have.
+To run in a container image instead, name it: `"sandbox": {"image": "localhost/myproject-dev:latest"}`
+for podman, or a local `.sif` file or sandbox directory such as `"sandbox": {"engine": "apptainer", "image": "/opt/images/dev.sif"}`
+for Apptainer. Use that when the project needs tools or a system the host doesn't have.
 
 (Step by step, with hoplon-tui: [Sandboxed coding](hoplon-tui.md#sandboxed-coding).) The model then has a
-`run_in_sandbox` tool. Each command runs in a rootless podman container:
+`run_in_sandbox` tool. Each command runs in a rootless podman or Apptainer container:
 
-- **On a throwaway copy of the project.** The working directory is mounted at `/work` as an
-  overlay: the command can write anything, and every change is discarded when it ends. The only
+- **On a throwaway copy of the project.** On podman the working directory is mounted at `/work` as an
+  overlay; on Apptainer hoplon makes a private throwaway copy (up to 512 MB, never following symlinks
+  and leaving secret-looking paths empty before bind-mounting over them) and mounts that at `/work`.
+  The command can write anything, and every change is discarded when it ends. The only
   way the real project changes is an edit or write you approve. So a test run can't plant a git
   hook, a `Makefile` or a `conftest.py` that later runs on your machine.
 - **Without your secrets.** Files that look like secrets are hidden: `.env*`, `.netrc`, `.npmrc`,
@@ -40,12 +43,15 @@ Use that when the project needs tools or a system the host doesn't have.
   of them really is empty, and refuses to run it if one isn't. Virtual environments (directories
   with a `pyvenv.cfg`) and `node_modules` aren't scanned. Your home directory, `/tmp` and `/run`
   are not in the sandbox at all; its `HOME` is its own `/tmp`.
-- **Offline.** `--network=none`, and no proxy variables. Nothing can be downloaded, so the host (or the
+- **Offline.** `--network=none` (with `--http-proxy=false` on podman, or `--net --network=none` and
+  stripped proxy variables on Apptainer). Nothing can be downloaded, so the host (or the
   image) must already have the project's tools and dependencies, or the project a virtual environment.
-- **Limited.** A time limit (`timeout`, default 300 s), a 1 GB `/tmp`, a read-only root, no
-  capabilities and `no-new-privileges`. It also gets memory (`memory`, default `"4g"`) and process
-  (`pids`, default 1024) limits where the host delegates cgroups to you. Where it doesn't, such as
-  a login without a systemd user session, hoplon says so once and runs without them.
+- **Limited.** A time limit (`timeout`, default 300 s), a private `/tmp` (1 GB tmpfs on podman; a
+  per-run `--workdir` on Apptainer), a read-only root, no capabilities and `no-new-privileges`
+  (`--containall --cleanenv --no-home --no-mount bind-paths,cwd --no-privs` on Apptainer). It also
+  gets memory (`memory`, default `"4g"`) and process (`pids`, default 1024) limits where the host
+  delegates cgroups to you. Where it doesn't, such as a login without a systemd user session or an
+  HPC node without user cgroup delegation, hoplon says so once and runs without them.
 
 An offline run needs no approval: you see the command, then its exit code and output, and so does
 the model. Ctrl-C stops it and ends the turn. Every run is in the audit log, by fingerprint.
@@ -138,8 +144,11 @@ directory), even with `--coding-anywhere`: the copy would hold everything there,
 don't ask. `run_in_sandbox` is then not offered, and the banner says why. Start hoplon in the
 project's own directory.
 
-An image is used as it is (`--pull=never`); pull or build it yourself. Podman is the only engine
-so far (`"engine": "podman"` or `"auto"`).
+An image is used as it is (never pulled: `--pull=never` on podman, and remote schemes like `docker://`
+or `oras://` are refused on Apptainer); pull or build it yourself. Both podman and Apptainer are
+supported (`"engine": "podman"`, `"apptainer"`, or `"auto"`). With `"auto"`, hoplon uses Apptainer
+for local `.sif` or path images and otherwise prefers podman, falling back to Apptainer if podman is
+not installed.
 
 ## Running hoplon itself in a container (not supported)
 

@@ -29,6 +29,7 @@ SANDBOX_MEMORY = "4g"
 SANDBOX_PIDS = 1024
 SANDBOX_MASKS = 500            # files and directories one run may hide; more refuses the run
 SANDBOX_SCAN = 50000           # entries checked for secrets; a larger project refuses the run
+APPTAINER_COPY_CAP = 512 * 1024 * 1024   # max bytes copied into Apptainer's throwaway /work directory
 # A virtual environment (a directory with a pyvenv.cfg) is scanned too, except for the parts that hold installed
 # packages: a pyvenv.cfg written beside a secret can't hide it from the scan, only what is in these.
 VENV_PARTS = {"lib", "lib64", "Lib", "include", "Include", "bin", "Scripts", "share"}
@@ -38,21 +39,112 @@ SCAN_SKIP = {"node_modules", "__pycache__", ".tox", ".nox", ".mypy_cache", ".pyt
 HOST_RO = ("/usr", "/etc")
 HOST_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
 HOST_OS = "this host's OS (/usr and /etc, read-only)"
+REMOTE_IMAGE_SCHEMES = ("docker://", "library://", "oras://", "shub://", "http://", "https://")
 
 
-def host_root(parent):
-    """Make an empty root for a run on this host's OS in parent; returns (root, the podman flags that mount it)."""
+def host_root(parent, engine="podman"):
+    """Make an empty root for a run on this host's OS in parent; returns (root, the mount flags that populate it)."""
     root = os.path.join(parent, "root")
     for d in ("proc", "sys", "dev", "run", "tmp", "var/tmp", "work", "fixtures") + tuple(p.lstrip("/") for p in HOST_RO):
         os.makedirs(os.path.join(root, d), exist_ok=True)
-    flags = [f"--volume={d}:{d}:ro" for d in HOST_RO]
+    flag = "--bind" if engine == "apptainer" else "--volume"
+    flags = [f"{flag}={d}:{d}:ro" for d in HOST_RO]
     for d in HOST_LINKS:
         if os.path.islink(d):
             os.symlink(os.readlink(d), root + d)
         elif os.path.isdir(d):
             os.makedirs(root + d, exist_ok=True)
-            flags.append(f"--volume={d}:{d}:ro")
+            flags.append(f"{flag}={d}:{d}:ro")
     return root, flags
+
+
+def _copy_throwaway(src, dst, skip_files, skip_dirs, cap=None):
+    """Make a private throwaway copy of src at dst for Apptainer (which has no overlay bind mount).
+    Never follows symlinks; secret files become empty 0-byte files and secret dirs become empty 0500 dirs so
+    secret bytes are never copied into the throwaway tree (in addition to bind-mounting /dev/null and empty dirs)."""
+    cap = APPTAINER_COPY_CAP if cap is None else cap
+    os.makedirs(dst, mode=0o700, exist_ok=True)
+    os.chmod(dst, 0o700)
+    total = 0
+    for top, dirs, files in os.walk(src, followlinks=False):
+        rel_top = os.path.relpath(top, src)
+        rel_top = "" if rel_top == "." else rel_top
+        dst_top = os.path.join(dst, rel_top) if rel_top else dst
+        os.makedirs(dst_top, exist_ok=True)
+        kept_dirs = []
+        for d in sorted(dirs):
+            rel = f"{rel_top}/{d}" if rel_top else d
+            s_path = os.path.join(top, d)
+            d_path = os.path.join(dst_top, d)
+            if os.path.islink(s_path):
+                os.symlink(os.readlink(s_path), d_path)
+                continue
+            if rel in skip_dirs:
+                os.makedirs(d_path, mode=0o500, exist_ok=True)
+                continue
+            kept_dirs.append(d)
+        dirs[:] = kept_dirs
+        for name in sorted(files):
+            rel = f"{rel_top}/{name}" if rel_top else name
+            s_path = os.path.join(top, name)
+            d_path = os.path.join(dst_top, name)
+            try:
+                st = os.lstat(s_path)
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                os.symlink(os.readlink(s_path), d_path)
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if rel in skip_files:
+                with open(d_path, "wb"):
+                    pass
+                os.chmod(d_path, 0o400)
+                continue
+            total += st.st_size
+            if total > cap:
+                raise HoplonError(f"the project is larger than {cap // (1024 * 1024)} MB, too large for an "
+                                  "apptainer throwaway copy", kind="sandbox")
+            shutil.copy2(s_path, d_path, follow_symlinks=False)
+
+
+def _rmtree_force(path):
+    """Remove a scratch directory even if a sandboxed command left read-only files or directories inside it."""
+    if not os.path.exists(path):
+        return
+    for top, dirs, _ in os.walk(path):
+        for d in dirs:
+            p = os.path.join(top, d)
+            if not os.path.islink(p):
+                try:
+                    os.chmod(p, 0o700)
+                except OSError:
+                    pass
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _looks_apptainer_image(image):
+    """True for image values that name a local Apptainer .sif file or path rather than an OCI image reference."""
+    return bool(image and (image.startswith(("/", "~")) or image.endswith(".sif")))
+
+
+def _split_guard(out, guard):
+    """Check whether _GUARD printed its per-run token; returns (started, command_output, failed_path)."""
+    if out.startswith(guard + "\n"):
+        return True, out[len(guard) + 1:], None
+    marker = "\n" + guard + "\n"
+    if marker in out:
+        return True, out.split(marker, 1)[1], None
+    prefix = guard + " "
+    for line in out.splitlines():
+        if line.startswith(prefix):
+            return False, out, line[len(prefix):].strip()
+    return False, out, None
 
 
 def box_name(conf):
@@ -63,10 +155,11 @@ def box_name(conf):
 _GUARD_EXIT = 97
 # Runs first inside the container: every hidden path must really be empty, or the command doesn't run.
 # Prints the per-run guard token on its own line right before unsetting it and exec'ing the command, so Sandbox.run
-# can distinguish podman/OCI runtime failures (before the container starts) from anything the command itself prints.
+# can distinguish container runtime failures (before the container starts) from anything the command itself prints.
 _GUARD = ('for p in "$@"; do if [ -d "$p" ]; then [ -z "$(ls -A "$p")" ] || { echo "$HOPLON_GUARD $p"; exit 97; }; '
           'elif [ -s "$p" ]; then echo "$HOPLON_GUARD $p"; exit 97; fi; done; '
-          'printf "%s\\n" "$HOPLON_GUARD"; c=$HOPLON_CMD; unset HOPLON_CMD HOPLON_GUARD; exec /bin/sh -c "$c"')
+          'printf "%s\\n" "$HOPLON_GUARD"; HOME=/tmp; export HOME; c=$HOPLON_CMD; '
+          'unset HOPLON_CMD HOPLON_GUARD; exec /bin/sh -c "$c"')
 
 
 FIXTURES_FILES = 200            # files one samples folder may hold
@@ -107,7 +200,7 @@ class Fixtures:
         if real == self.project or real.startswith(self.project + os.sep):
             return f"fixtures_dir {self.root} is inside this project, where git and the model's file tools reach it"
         if any(c in self.dir for c in ":,"):
-            return "the samples folder's path contains ':' or ',', which podman can't mount"
+            return "the samples folder's path contains ':' or ',', which the sandbox can't mount"
         return None
 
     def ensure(self):
@@ -237,13 +330,18 @@ def parse_sandbox(data, path):
     box = {"engine": data.get("engine", "auto"), "image": data.get("image"), "network": data.get("network", False),
            "timeout": data.get("timeout", SANDBOX_TIMEOUT), "memory": data.get("memory", SANDBOX_MEMORY),
            "pids": data.get("pids", SANDBOX_PIDS)}
-    if box["engine"] not in ("auto", "podman"):
-        raise HoplonError(f"{path}: sandbox 'engine' must be \"auto\" or \"podman\" (apptainer is not supported yet)",
+    if box["engine"] not in ("auto", "podman", "apptainer"):
+        raise HoplonError(f"{path}: sandbox 'engine' must be \"auto\", \"podman\" or \"apptainer\"",
                          EXIT_PROFILE)
-    if box["image"] is not None and (not isinstance(box["image"], str)
-                                     or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,255}", box["image"])):
-        raise HoplonError(f"{path}: sandbox 'image' must be a container image name, or left out to use this host's OS",
-                         EXIT_PROFILE)
+    if box["image"] is not None:
+        img = box["image"]
+        if (not isinstance(img, str)
+                or not re.fullmatch(r"[A-Za-z0-9/~][A-Za-z0-9._/:@+-]{0,255}", img)
+                or ".." in img.split("/")
+                or img.lower().startswith(REMOTE_IMAGE_SCHEMES)
+                or (box["engine"] == "podman" and img.startswith(("/", "~")))):
+            raise HoplonError(f"{path}: sandbox 'image' must be a local container image name or .sif path, or left "
+                             "out to use this host's OS", EXIT_PROFILE)
     if not isinstance(box["network"], bool):
         raise HoplonError(f"{path}: sandbox 'network' must be true or false", EXIT_PROFILE)
     if type(box["timeout"]) is not int or not 1 <= box["timeout"] <= 3600:
@@ -296,8 +394,8 @@ def container_notice(sb=None):
 
 
 class Sandbox:
-    """Runs one command in a podman container: the project is a copy-on-write overlay whose changes are
-    discarded, files that look like secrets are hidden, there is no network unless switched on, nothing from
+    """Runs one command in a podman or apptainer container: the project is a throwaway overlay or copy whose changes
+    are discarded, files that look like secrets are hidden, there is no network unless switched on, nothing from
     the home directory, a time limit, and memory and process limits where the host allows them."""
 
     running = False            # a container is running now: --json mode turns SIGINT into Ctrl-C only then
@@ -306,6 +404,16 @@ class Sandbox:
     def __init__(self, conf, root, notice):
         self.conf, self.root, self.notice = conf, os.path.realpath(root), notice
         self.podman = shutil.which("podman")
+        self.apptainer = shutil.which("apptainer")
+        want = conf["engine"]
+        if want == "podman":
+            self.engine = "podman" if self.podman else None
+        elif want == "apptainer":
+            self.engine = "apptainer" if self.apptainer else None
+        elif _looks_apptainer_image(conf["image"]):
+            self.engine = "apptainer" if self.apptainer else None
+        else:
+            self.engine = "podman" if self.podman else ("apptainer" if self.apptainer else None)
         self.network = conf["network"]      # the switch; starts as the profile says, never saved with a session
         self.limits = True                  # False once the host refused memory and process limits
         self.cache = {}                     # (path, identity) -> (looks secret, digest, holds a value)
@@ -316,20 +424,33 @@ class Sandbox:
 
     def problem(self):
         """Why the sandbox can't run anything here, or None."""
-        in_box = container_notice()     # first: with podman missing in there too, this is the reason that helps
+        in_box = container_notice()     # first: with podman/apptainer missing in there too, this is the reason that helps
         if in_box:
             return in_box
-        if not self.podman:
+        want = self.conf["engine"]
+        if want == "podman" and not self.podman:
             return "podman is not installed"
+        if (want == "apptainer" or (want == "auto" and _looks_apptainer_image(self.conf["image"]))) and not self.apptainer:
+            return "apptainer is not installed"
+        if not self.engine:
+            return "neither podman nor apptainer is installed"
         if any(c in self.root for c in ":,"):
-            return "the project's path contains ':' or ',', which podman can't mount"
+            return f"the project's path contains ':' or ',', which {self.engine} can't mount"
+        if self.engine == "apptainer" and self.conf["image"]:
+            img = os.path.expanduser(self.conf["image"])
+            if any(c in img for c in ":,"):
+                return ("the sandbox image path contains ':' or ',', which apptainer can't use "
+                        "(use a local .sif file or directory, or leave image out to use this host's OS)")
+            if not os.path.exists(img):
+                return f"apptainer image {self.conf['image']} does not exist"
         refused = coding_refusal(self.root)
         if refused:     # even with --coding-anywhere: the copy would hold all of it, and nothing here asks
             return f"this is {refused[0]}; run hoplon in a project directory"
         return None
 
     def info(self):
-        return {"engine": "podman", "image": self.conf["image"], "uses": box_name(self.conf), "network": self.network,
+        return {"engine": self.engine or self.conf["engine"], "image": self.conf["image"],
+                "uses": box_name(self.conf), "network": self.network,
                 "timeout": self.conf["timeout"], "memory": self.conf.get("memory"), "pids": self.conf.get("pids"),
                 "problem": self.problem()}
 
@@ -393,8 +514,44 @@ class Sandbox:
         except OSError:
             return False
 
-    def argv(self, name, command, files, dirs, empty, guard, fixtures=None, host=None):
+    def _apptainer_env(self, command, guard):
+        """Environment for apptainer exec: passes HOPLON_* via APPTAINERENV_* (which survives --cleanenv without
+        --env's comma-splitting) and strips any host APPTAINERENV_*/SINGULARITYENV_* (and proxy vars when offline)."""
+        drop_proxy = {"http_proxy", "https_proxy", "ftp_proxy", "all_proxy", "no_proxy"}
+        env = {}
+        for k, v in os.environ.items():
+            if k.startswith(("APPTAINERENV_", "SINGULARITYENV_")):
+                continue
+            if not self.network and k.lower() in drop_proxy:
+                continue
+            env[k] = v
+        env["APPTAINERENV_HOPLON_CMD"] = command
+        env["APPTAINERENV_HOPLON_GUARD"] = guard
+        env["APPTAINERENV_HOPLON_WHERE"] = f"{self.where}/{run_step(self.network)}"
+        return env
+
+    def apptainer_argv(self, files, dirs, empty, fixtures=None, host=None, workcopy=None, worktmp=None):
+        """host: (root, mount flags) from host_root(scratch, engine="apptainer"), for a sandbox with no image."""
+        net = ["--net", "--network=none"] if not self.network else []
+        limits = [f"--memory={self.conf['memory']}", f"--pids-limit={self.conf['pids']}"] if self.limits else []
+        mounts = [f"--bind={workcopy or self.root}:/work:rw"]
+        mounts += [f"--bind=/dev/null:/work/{f}:ro" for f in files]
+        mounts += [f"--bind={empty}:/work/{d}:ro" for d in dirs]
+        mounts += [f"--bind={fixtures}:/fixtures:ro"] if fixtures else []
+        if host:
+            mounts, image = host[1] + mounts, host[0]
+        else:
+            image = os.path.expanduser(self.conf["image"])
+        work = [f"--workdir={worktmp}"] if worktmp else []
+        return ([self.apptainer, "--silent", "exec", "--containall", "--cleanenv", "--no-home",
+                 "--no-mount", "bind-paths,cwd", "--no-privs", "--pwd=/work"]
+                + work + net + limits + mounts + [image, "/bin/sh", "-c", _GUARD, "hoplon-guard"]
+                + [f"/work/{p}" for p in files + dirs])
+
+    def argv(self, name, command, files, dirs, empty, guard, fixtures=None, host=None, workcopy=None, worktmp=None):
         """host: (root, mount flags) from host_root, for a sandbox with no image."""
+        if self.engine == "apptainer":
+            return self.apptainer_argv(files, dirs, empty, fixtures, host, workcopy=workcopy, worktmp=worktmp)
         net = ["--network=none", "--http-proxy=false"] if not self.network else []
         limits = [f"--memory={self.conf['memory']}", f"--pids-limit={self.conf['pids']}"] if self.limits else []
         mounts = [f"--volume={self.root}:/work:O"]
@@ -412,6 +569,14 @@ class Sandbox:
                  f"--env=HOPLON_WHERE={self.where}/{run_step(self.network)}"]
                 + net + limits + mounts + base + ["/bin/sh", "-c", _GUARD, "hoplon-guard"]
                 + [f"/work/{p}" for p in files + dirs])
+
+    def _cgroup_refused(self, rc, out):
+        if self.engine == "apptainer":
+            low = out.lower()
+            return (isinstance(rc, int) and rc != 0
+                    and any(t in out for t in ("FATAL:", "ERROR:", "Error:"))
+                    and ("cgroup" in low or "systemd" in low))
+        return rc in (125, 126) and out.startswith("Error:") and "cgroup" in out
 
     def run(self, command, values=(), cap=OUTPUT_CAP * 8, timeout=None, fixtures=None):
         """Run command; returns (ran, exit code or None, output, note). ran is False when the command never
@@ -432,32 +597,54 @@ class Sandbox:
             return False, None, "", "the command may not contain NUL bytes"
         self.counter += 1
         guard = "hoplon-guard-" + secrets.token_hex(12)
-        started = False
+        started, failed = False, None
+        is_apptainer = self.engine == "apptainer"
         with tempfile.TemporaryDirectory(prefix="hoplon-empty-") as empty, \
                 tempfile.TemporaryDirectory(prefix="hoplon-root-") as scratch:
-            host = None if self.conf["image"] else host_root(scratch)
+            host = None if self.conf["image"] else host_root(scratch, engine=self.engine)
+            workcopy = os.path.join(scratch, "work") if is_apptainer else None
             os.chmod(empty, 0o500)
-            for attempt in (1, 2):
-                name = f"hoplon-{os.getpid()}-{self.counter}-{secrets.token_hex(6)}"
-                rc, out = self._podman(self.argv(name, command, files, dirs, empty, guard, fixtures, host), name,
-                                       cap + len(guard) + 1, deadline)
-                started = out.startswith(guard + "\n")
-                if started:
-                    out = out[len(guard) + 1:][:cap]
-                if attempt == 1 and not started and self.limits and rc in (125, 126) and out.startswith("Error:") and "cgroup" in out:
-                    self.limits = False
-                    self.notice("this host doesn't let podman limit memory or processes (cgroups aren't delegated "
-                                "to you); sandboxed commands are limited only by time and the size of /tmp")
-                    continue
-                break
+            if is_apptainer:
+                _copy_throwaway(self.root, workcopy, set(files), set(dirs))
+            try:
+                for attempt in (1, 2):
+                    name = f"hoplon-{os.getpid()}-{self.counter}-{secrets.token_hex(6)}"
+                    if is_apptainer:
+                        worktmp = os.path.join(scratch, f"apttmp-{attempt}")
+                        os.makedirs(worktmp, mode=0o700, exist_ok=True)
+                        os.chmod(worktmp, 0o700)
+                        argv = self.argv(name, command, files, dirs, empty, guard, fixtures, host,
+                                         workcopy=workcopy, worktmp=worktmp)
+                        env = self._apptainer_env(command, guard)
+                    else:
+                        argv = self.argv(name, command, files, dirs, empty, guard, fixtures, host)
+                        env = None
+                    rc, out = self._podman(argv, name, cap + len(guard) + 1, deadline, env=env)
+                    started, out, failed = _split_guard(out, guard)
+                    if started:
+                        out = out[:cap]
+                    if attempt == 1 and not started and self.limits and self._cgroup_refused(rc, out):
+                        self.limits = False
+                        self.notice(f"this host doesn't let {self.engine} limit memory or processes (cgroups aren't "
+                                    "delegated to you); sandboxed commands are limited only by time and the size of /tmp")
+                        continue
+                    break
+            finally:
+                if workcopy:
+                    _rmtree_force(workcopy)
+                for a in (1, 2):
+                    _rmtree_force(os.path.join(scratch, f"apttmp-{a}"))
         hidden = len(files) + len(dirs)
-        if not started and rc == _GUARD_EXIT and out.startswith(guard + " "):
-            return False, None, "", (f"refused: {out[len(guard):].strip()} should have been hidden in the sandbox but "
+        if not started and rc == _GUARD_EXIT and failed:
+            return False, None, "", (f"refused: {failed} should have been hidden in the sandbox but "
                               "wasn't, so the command did not run")
         if rc == "timeout":
             return True, None, out, f"killed after {limit} s"
         if rc == "late":
             return False, None, "", f"not run: the {limit} s time limit was used up before it could start"
+        if not started and is_apptainer and isinstance(rc, int) and rc != 0:
+            msg = one_line(out.strip())[0] if out.strip() else f"apptainer exited {rc}"
+            return False, None, "", f"the sandbox could not start: {msg}"
         if not started and rc in (125, 126, 127) and out.startswith("Error:"):
             hint = (f" (podman pull {self.conf['image']} first)" if self.conf["image"] and "image not known" in out
                     else "")
@@ -471,7 +658,7 @@ class Sandbox:
             + ([f"{let} let through by your not-secret list"] if let else [])
         return ", ".join(parts)
 
-    def _podman(self, argv, name, cap, deadline=None):
+    def _podman(self, argv, name, cap, deadline=None, env=None):
         chunks, size, proc = [], [0], None
 
         def drain():
@@ -487,7 +674,8 @@ class Sandbox:
             Sandbox.running = True
             if Sandbox.stop.is_set():       # a stop that came while the run was being set up
                 raise KeyboardInterrupt
-            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    env=env, start_new_session=(self.engine == "apptainer"))
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
             while True:                     # in slices, so a stop message can end it as Ctrl-C does
@@ -514,11 +702,32 @@ class Sandbox:
         return rc, out
 
     def _kill(self, name, proc):
-        """Kill the container by name (proc is None if Ctrl-C came before podman's process was known). A second
-        Ctrl-C is ignored until it is done: one that interrupted the kill would leave the container running."""
+        """Kill the container (by name for podman; by process group for apptainer). proc is None if Ctrl-C came
+        before the process was known. A second Ctrl-C is ignored until it is done: one that interrupted the kill
+        would leave the container running."""
         main = threading.current_thread() is threading.main_thread()
         before = signal.signal(signal.SIGINT, signal.SIG_IGN) if main else None
         try:
+            if self.engine == "apptainer":
+                if proc is not None:
+                    for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 30)):
+                        try:
+                            os.killpg(proc.pid, sig)
+                        except (ProcessLookupError, PermissionError):
+                            try:
+                                proc.send_signal(sig)
+                            except OSError:
+                                pass
+                        try:
+                            proc.wait(timeout=wait)
+                            break
+                        except subprocess.TimeoutExpired:
+                            continue
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                return
             subprocess.run([self.podman, "--log-level=error", "kill", name], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=30, check=False)
             if proc is not None:

@@ -386,7 +386,8 @@ class Profile:
                          "it apply without asking, for the rest of the session")
         if self.sandbox:
             b = self.sandbox
-            lines.append(f"  sandbox:  podman, {'image ' + one(b['image']) if b['image'] else HOST_OS}, {b['timeout']} s limit: in coding mode the model "
+            eng = b["engine"] if b["engine"] != "auto" else "podman/apptainer"
+            lines.append(f"  sandbox:  {eng}, {'image ' + one(b['image']) if b['image'] else HOST_OS}, {b['timeout']} s limit: in coding mode the model "
                          "runs commands on a throwaway copy of the project, without asking")
             if b["network"]:
                 lines.append("  [!] the sandbox starts with the network ON: code the model writes could send your "
