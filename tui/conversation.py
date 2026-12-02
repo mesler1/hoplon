@@ -60,6 +60,7 @@ COMMANDS = {
     "/panel": "show or hide the right column (the info panel, tool set panes and your panels, as tabs); "
               "/panel NAME opens one of your panels",
     "/tab": "[NAME]: the next tab in the right column, or the one named",
+    "/view": "[NAME]: the next tab in the conversation column (chat, sandbox, …), or the one named (also Alt+v)",
     "/plan": "[clear]: show the approved plan, or drop it so everything asks again",
     "/stop": "stop the sandboxed run going on now, the command a card started in the shell pane, or hoplon's turn "
              "(Ctrl-C on an empty input does the same)",
@@ -948,6 +949,68 @@ class Card(Block):
 # --------------------------------------------------------------------------
 # State: hoplon's events in, the user's messages out. No curses here, so it can be tested.
 
+SANDBOX_MAX_RUNS = 200
+SANDBOX_MAX_CHARS = 160 * 1024
+
+
+def apply_run_output(runs, ev):
+    """Apply one run_output event to the list of live sandbox run records (in place). Returns the run or None."""
+    rid = ev.get("id")
+    if not isinstance(rid, str) or not rid:
+        return None
+    run = None
+    for r in reversed(runs):
+        if r["id"] == rid:
+            run = r
+            break
+    if run is None or (ev.get("start") and not run["running"]):
+        run = {
+            "id": rid,
+            "command": "",
+            "item": ev.get("item"),
+            "label": ev.get("label"),
+            "network": bool(ev.get("network")),
+            "text": "",
+            "truncated": False,
+            "running": True,
+            "exit": None,
+            "stopped": False,
+            "seconds": None,
+            "note": "",
+        }
+        runs.append(run)
+        if len(runs) > SANDBOX_MAX_RUNS:
+            del runs[:len(runs) - SANDBOX_MAX_RUNS]
+    if isinstance(ev.get("command"), str):
+        run["command"] = ev["command"]
+    if ev.get("item") is not None:
+        run["item"] = ev["item"]
+    if isinstance(ev.get("label"), str):
+        run["label"] = ev["label"]
+    if ev.get("network"):
+        run["network"] = True
+    chunk = ev.get("text")
+    if isinstance(chunk, str) and chunk:
+        room = SANDBOX_MAX_CHARS - len(run["text"])
+        if room > 0:
+            run["text"] += chunk[:room]
+            if len(chunk) > room:
+                run["truncated"] = True
+        else:
+            run["truncated"] = True
+    if ev.get("truncated"):
+        run["truncated"] = True
+    if ev.get("done"):
+        run["running"] = False
+        run["exit"] = ev.get("exit")
+        run["stopped"] = bool(ev.get("stopped"))
+        if isinstance(ev.get("seconds"), (int, float)):
+            run["seconds"] = ev["seconds"]
+        if isinstance(ev.get("note"), str):
+            run["note"] = ev["note"]
+    return run
+
+
 class Model:
     def __init__(self, features=None):
         self.features = load_features(core=CORE) if features is None else features   # see tui/features
@@ -964,6 +1027,8 @@ class Model:
         self.hello = None
         self.coding = False
         self.runner = None         # the profile's sandbox, from hello and network events
+        self.sandbox_runs = []     # live run records for the sandbox tab (kept even while the tab is hidden)
+        self.sandbox_running = False
         self.context = None        # (used, limit)
         self.limit_source = None   # where the limit came from: setting, model list or default (a guess); None: not said
         self.doing = None          # what the reply streaming now is doing ("thinking · ~3,200 tokens"), or None
@@ -1054,7 +1119,7 @@ class Model:
 
     def handle(self, ev):
         t = ev.get("type")
-        if t not in ("text", "progress", "generated"):    # these come mid-reply and add no block
+        if t not in ("text", "progress", "generated", "run_output"):    # these come mid-reply and add no block
             self.reply = None
         if t in ("text", "proposal", "notice", "plan", "work"):
             self.turn_saw = True
@@ -1118,6 +1183,11 @@ class Model:
                              "; each planned command asks once") + " · /plan shows it", D)
         elif t == "progress":
             self.doing = progress_text(ev)
+        elif t == "run_output":
+            if apply_run_output(self.sandbox_runs, ev) is not None:
+                self.sandbox_running = any(r.get("running") for r in self.sandbox_runs)
+                self.panes.append(("sandbox", {"type": "run", "ev": ev}))
+                self.actions.append(("sandbox_tab", self.sandbox_running))
         elif t == "generated":
             n, secs = ev.get("tokens"), ev.get("seconds")
             if type(n) is int and n >= 0 and isinstance(secs, (int, float)) and secs >= 0:
@@ -1399,6 +1469,15 @@ class Model:
             if card.ev.get("kind") in RUNS and card.state == "running":
                 card.state, card.detail = "stopped", card.detail or "stopped"
                 card.changed()
+        stopped_any = False
+        for r in self.sandbox_runs:
+            if r.get("running"):
+                r["running"], r["stopped"] = False, True
+                stopped_any = True
+        if stopped_any or self.sandbox_running:
+            self.sandbox_running = False
+            self.panes.append(("sandbox", {"type": "sync", "runs": list(self.sandbox_runs)}))
+            self.actions.append(("sandbox_tab", False))
 
     def exit(self, code, err=""):
         self.exited, self.busy, self.busy_since, self.turn_saw = code, False, None, False
@@ -1551,6 +1630,8 @@ class Model:
             self.actions.append(("panel",))
         elif cmd == "/tab":
             self.actions.append(("tab", arg.strip()))
+        elif cmd == "/view":
+            self.actions.append(("view", arg.strip()))
         elif cmd == "/stop":
             self.stop()
         elif cmd == "/limit":
@@ -1659,6 +1740,11 @@ class Model:
             self.actions.append(("mark_line",) if msg["on"] else ("unmark",))
         elif t == "tabs" and msg.get("hide") and self.shell:
             self.actions.append(("panel",))
+        elif t == "tab" and msg.get("column") == "conv" and type(msg.get("n")) is int and self.shell:
+            self.actions.append(("view", msg["n"]))
+        elif (t == "tab" and msg.get("column") == "conv" and isinstance(msg.get("name"), str)
+              and (msg["name"] == "" or NAME.fullmatch(msg["name"])) and self.shell):
+            self.actions.append(("view", msg["name"]))
         elif t == "tab" and type(msg.get("n")) is int and self.shell:
             self.actions.append(("tab", msg["n"]))
         elif t == "tab" and isinstance(msg.get("name"), str) and NAME.fullmatch(msg["name"]) and self.shell:
@@ -2051,6 +2137,7 @@ class Shell:
         self.primary_prompt = None
         self.remote_prompt = None      # (host, directory) while a hoplon-ssh shell is at its prompt, from the recorder
         self._menu_mouse = None
+        self.active_conv_pane = None   # the conversation-column pane on screen (updated by conv_dock)
 
     def menu_mouse(self):
         if self._menu_mouse is None:
@@ -2180,7 +2267,8 @@ class Shell:
         mouse clicks even when opened from a process rather than a mouse binding."""
         self.menus = [p for p in getattr(self, "menus", []) if p.poll() is None]
         flags = ["-M"] if self.menu_mouse() else []
-        self.menus.append(subprocess.Popen(["tmux", "display-menu", *flags, "-t", os.environ.get("TMUX_PANE", ""),
+        target = self.active_conv_pane or os.environ.get("TMUX_PANE", "")
+        self.menus.append(subprocess.Popen(["tmux", "display-menu", *flags, "-t", target,
                                             *args],
                                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                            stderr=subprocess.DEVNULL))
@@ -2386,11 +2474,18 @@ class App:
         self.panel = os.environ.get("HOPLON_TUI_PANEL") if shell else None
         self.files = os.environ.get("HOPLON_TUI_FILES") if shell else None
         self.prompt = os.environ.get("HOPLON_TUI_PROMPT") if shell else None   # input happens in that pane
-        self.dock = Dock(shell.tmux, os.environ.get("TMUX_PANE", "")) if shell else None   # the right column's tabs
+        me = os.environ.get("TMUX_PANE", "")
+        anchor = self.prompt or me
+        self.dock = Dock(shell.tmux, anchor, group="panel") if shell else None   # the right column's tabs
         if self.dock:
             self.dock.changed = self.tab_menu
         if self.dock and self.panel:
             self.dock.add("info", self.panel, self.PANEL_WIDTH, select=False)
+        self.conv_dock = (Dock(shell.tmux, anchor, group="conv", on_select=self._on_conv_tab)
+                          if shell and me else None)   # the conversation column's tabs
+        if self.conv_dock:
+            self.conv_dock.changed = self.tab_menu
+            self.conv_dock.add("chat", me, None, select=False)
         # the other panes connect here; a feature that is off has no requests, so the Hub refuses them
         self.hub = Hub(self.state_dir, feature_requests(on)) if self.state_dir else None
         if self.hub:
@@ -2835,22 +2930,84 @@ class App:
         else:
             self.m.note(f"no tab {clean(which)[:40]}: the tabs are {', '.join(names)}", R)
 
-    def tab_menu(self):
-        """Bind a click on the right column's border to tmux's menu of the tabs, as they are now (the dock calls
-        this whenever they change). The binding opens the menu itself: tmux gives the mouse only to a menu opened
-        from a mouse binding (display-menu -M, which says otherwise, came in 3.5), so one this pane opened
-        (popup_menu) took keys but ignored clicks, and clicking a tab in it did nothing (#111). Opened on the
-        button's release, as a press would be followed by its release, which closes a menu off its items."""
-        if not self.dock or not self.shell:
+    def _on_conv_tab(self, name, pane):
+        if self.shell:
+            self.shell.active_conv_pane = pane
+            self.shell.tmux("set", "-g", "@hoplon_conv_pane", pane)
+
+    def ensure_sandbox_tab(self):
+        """Open the watch-only live sandbox tab in the conversation column (parked until selected)."""
+        if not self.conv_dock or not self.shell or not self.state_dir:
             return
+        self.conv_dock.prune()
+        if self.conv_dock.tab("sandbox"):
+            return
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_pane.py")
+        cmd = f"{shlex.quote(sys.executable)} {shlex.quote(script)}"
+        pid = self.shell.tmux("new-window", "-d", "-n", "tab sandbox",
+                              "-e", f"HOPLON_TUI_STATE={self.state_dir}",
+                              "-P", "-F", "#{pane_id}", cmd).strip()
+        if pid.startswith("%"):
+            self.shell.tmux("set", "-p", "-t", pid, "@hoplon_title",
+                            "sandbox · watching only · Alt+v chat")
+            self.conv_dock.add("sandbox", pid, None, select=False)
+
+    def switch_view(self, which):
+        """/view (the next conversation tab), /view NAME, Alt+v, or a click in the conversation tab menu."""
+        if not self.conv_dock or not self.conv_dock.tabs:
+            self.m.note("there are no conversation tabs in this session", R)
+            return
+        self.conv_dock.prune()
+        names = self.conv_dock.names()
+        if which == "":
+            if len(names) < 2:
+                self.m.note("only one conversation view (chat); the sandbox tab opens when a profile has a sandbox", Q)
+                return
+            self.conv_dock.next()
+        elif type(which) is int:
+            if 0 <= which < len(names):
+                self.conv_dock.select(names[which])
+        elif which in names:
+            self.conv_dock.select(which)
+        else:
+            self.m.note(f"no view {clean(which)[:40]}: the views are {', '.join(names)}", R)
+
+    @staticmethod
+    def _build_tab_menu(dock, cmd_word, x_pos, title, hide=False):
         q = lambda s: '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'   # a tmux word
         items = []
-        for i, name in enumerate(self.dock.names()):          # names are checked: [a-z][a-z0-9-]*; marks have no '#'
-            items += [("• " if name == self.dock.active else "  ") + self.dock.label(name),
-                      str(i + 1) if i < 9 else "", menu_item("tab", name)]   # by name: the menu is bound ahead
-        items += ["", "Hide the column", "h", menu_item("tabs", "hide"), "", "Cancel", "q", ""]
-        menu = " ".join(["display-menu", "-x", "R", "-y", "S", "-T", q(" tabs · ↑↓ Enter "), *map(q, items)])
-        self.shell.tmux("bind", "-n", "MouseUp1Border", "if", "-F", "#{@hoplon_tabs}", menu)
+        for i, name in enumerate(dock.names()):          # names are checked: [a-z][a-z0-9-]*; marks have no '#'
+            items += [("• " if name == dock.active else "  ") + dock.label(name),
+                      str(i + 1) if i < 9 else "", menu_item(cmd_word, name)]   # by name: the menu is bound ahead
+        if hide:
+            items += ["", "Hide the column", "h", menu_item("tabs", "hide")]
+        items += ["", "Cancel", "q", ""]
+        return " ".join(["display-menu", "-x", x_pos, "-y", "S", "-T", q(title), *map(q, items)])
+
+    def tab_menu(self):
+        """Bind a click on a tabbed pane's border to tmux's menu of that column's tabs, as they are now (either dock
+        calls this whenever its tabs change). The binding opens the menu itself so tmux gives it the mouse (#111)."""
+        if not self.shell:
+            return
+        dock = getattr(self, "dock", None)
+        conv = getattr(self, "conv_dock", None)
+        has_right = bool(dock and len(dock.tabs) > 1)
+        has_conv = bool(conv and len(conv.tabs) > 1)
+        if not has_right and not has_conv:
+            if dock and dock.tabs:
+                right = self._build_tab_menu(dock, "tab", "R", " tabs · ↑↓ Enter ", hide=True)
+                self.shell.tmux("bind", "-n", "MouseUp1Border", "if", "-F", "#{@hoplon_tabs}", right)
+            return
+        q = lambda s: '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'
+        if has_conv and has_right:
+            conv_m = self._build_tab_menu(conv, "view", "M", " views · ↑↓ Enter ", hide=False)
+            right_m = self._build_tab_menu(dock, "tab", "R", " tabs · ↑↓ Enter ", hide=True)
+            body = f"if -F '#{{==:#{{pane_id}},#{{@hoplon_conv_pane}}}}' {q(conv_m)} {q(right_m)}"
+        elif has_conv:
+            body = self._build_tab_menu(conv, "view", "M", " views · ↑↓ Enter ", hide=False)
+        else:
+            body = self._build_tab_menu(dock, "tab", "R", " tabs · ↑↓ Enter ", hide=True)
+        self.shell.tmux("bind", "-n", "MouseUp1Border", "if", "-F", "#{@hoplon_tabs}", body)
 
     def toggle_pane(self, pane, name, join, what, want=None):
         """Show a side pane beside this one, or break it out to a window of its own again; want: True to show
@@ -2858,7 +3015,7 @@ class App:
         if not pane:
             self.m.note(f"there is no {what} in this session", R)
             return
-        me = os.environ.get("TMUX_PANE", "")
+        me = self.prompt or os.environ.get("TMUX_PANE", "")
         here = self.shell.tmux("display", "-p", "-t", me, "#{window_id}").strip()
         there = self.shell.tmux("display", "-p", "-t", pane, "#{window_id}").strip()
         shown = here == there
@@ -3525,6 +3682,8 @@ class App:
                 break
             if role == "hello":
                 self.sent.pop(msg, None)                  # a pane (re)connected: send it everything
+                if msg == "sandbox":
+                    self.hub.send("sandbox", {"type": "sync", "runs": list(self.m.sandbox_runs)})
             elif role == "prompt":
                 self.from_prompt(msg)
             elif role in ("panel", "files", "pipe"):        # the Hub let through only what the role may send
@@ -3564,6 +3723,14 @@ class App:
                 self.toggle_panel()
             elif action[0] == "tab":
                 self.switch_tab(action[1])
+            elif action[0] == "view":
+                self.switch_view(action[1])
+            elif action[0] == "sandbox_tab":
+                if self.conv_dock:
+                    if action[1] or self.m.sandbox_runs:
+                        self.ensure_sandbox_tab()
+                    if self.conv_dock.tab("sandbox"):
+                        self.conv_dock.mark("sandbox", "⏵" if action[1] else "")
             elif action[0] == "stop_shell":
                 self.stop_shell()
             elif action[0] == "limit":
@@ -3589,6 +3756,8 @@ class App:
                     epn = (ev.get("endpoint") or {})
                     self.shell.title(f"hoplon · {epn.get('name', '?')}: {epn.get('model', '?')}")
                     self.lay_out((ev.get("profile") or {}).get("layout"))
+                    if ev.get("runner") and not (ev["runner"] or {}).get("problem"):
+                        self.ensure_sandbox_tab()
         for msg in self.m.outbox:
             self.child.send(msg)
         self.m.outbox = []

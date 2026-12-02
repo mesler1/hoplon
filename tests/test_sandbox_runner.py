@@ -376,6 +376,44 @@ class TestRun(FakePodman):
         self.assertEqual((ran, rc, note), (True, None, "killed after 1 s"))
         self.assertTrue(any("kill" in c for c in self.podman_calls()))
 
+    def test_live_output_is_masked_and_rate_limited(self):
+        root = self.project({"a.txt": "hi\n"})
+        secret = "super-secret-endpoint-token-998877"
+        chunks = []
+        times = []
+
+        def on_out(text, truncated=False):
+            chunks.append((text, truncated))
+            times.append(time.monotonic())
+
+        box = self.box(root)
+        cmd = (f"printf 'line1 %s\\n' '{secret}'; sleep 0.2; "
+               f"printf '\\033[31mline2\\033[0m sk-abcdefghijklmnopqrstuvwxyz0123456789\\n'")
+        with mock.patch.dict(os.environ, self.env):
+            ran, rc, out, _ = box.run(cmd, values=(secret,), on_output=on_out)
+        self.assertEqual((ran, rc), (True, 0))
+        joined = "".join(t for t, _ in chunks)
+        self.assertGreaterEqual(len(chunks), 2)                # streamed while running, not only at the end
+        self.assertIn("line1", joined)
+        self.assertIn("line2", joined)
+        self.assertNotIn(secret, joined)                       # endpoint secret masked before reaching callback
+        self.assertNotIn("sk-abcdefghijklmnopqrstuvwxyz", joined)
+        self.assertNotIn("\x1b", joined)                       # ANSI stripped
+        self.assertNotIn("hoplon-guard-", joined)              # guard token never leaks
+        # Cap enforcement: runaway output stops streaming with truncated=True
+        capped = []
+        with mock.patch.dict(os.environ, self.env):
+            box.run("python3 -c 'print(\"x\" * 500)'", cap=120, on_output=lambda t, tr=False: capped.append((t, tr)))
+        self.assertTrue(any(tr for _, tr in capped))
+        self.assertLessEqual(sum(len(t) for t, _ in capped), 120)
+        # Pre-guard cgroup failure does not emit runtime error to live output; retry succeeds cleanly
+        self.env["FAKE_PODMAN_CGROUP"] = "1"
+        retry_chunks = []
+        with mock.patch.dict(os.environ, self.env):
+            ran, rc, _, _ = self.box(root).run("echo after-retry", on_output=lambda t, tr=False: retry_chunks.append(t))
+        self.assertEqual((ran, rc), (True, 0))
+        self.assertEqual("".join(retry_chunks), "after-retry\n")
+
 
 # ---------------------------------------------------------------- end to end
 
@@ -400,13 +438,20 @@ class TestSandboxLoop(FakePodman):
             g = self.start(api, {"image": "img:1"})
             hello = g.until("hello")
             self.assertEqual(hello["runner"]["network"], False)
+            self.assertIn("run_output", hello["features"])
             g.send({"type": "user", "text": "test it"})
             p = g.until("proposal")
             self.assertEqual((p["kind"], p["auto"], p["network"]), ("sandbox", True, False))
             r = g.until("result")
+            streamed = [e for e in g.events if e["type"] == "run_output"]
             self.assertEqual((r["status"], r["exit"]), ("error", 2))
             self.assertIn("hi", r["output"])
             self.assertNotIn("abcdefghijklmnop12345", r["output"])
+            self.assertTrue(any(e.get("start") and e.get("id") == p["id"] for e in streamed))
+            live_text = "".join(e.get("text", "") for e in streamed)
+            self.assertIn("hi", live_text)
+            self.assertNotIn("abcdefghijklmnop12345", live_text)
+            self.assertTrue(any(e.get("done") and e.get("exit") == 2 for e in streamed))
             self.assertEqual(g.until("done")["reason"], "reply")
             g.close()
         first, second = api.requests[0]["body"], api.requests[1]["body"]

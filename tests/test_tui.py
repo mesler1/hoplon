@@ -4493,6 +4493,197 @@ class TestHoplonTui(TmuxCase):
             self.wait_for("thanks")
             self.assertIn("```\necho by-hand\n```\nOutput:\n```\nby-hand\n```", self.sent(api))
 
+    def test_conversation_tabs_and_live_sandbox_view(self):
+        from test_sandbox_runner import FAKE_PODMAN
+        bindir = tempfile.mkdtemp(prefix="hoplon-tui-box-")
+        self.addCleanup(shutil.rmtree, bindir, True)
+        podman = os.path.join(bindir, "podman")
+        with open(podman, "w") as f:
+            f.write(FAKE_PODMAN)
+        os.chmod(podman, 0o755)
+        log = os.path.join(bindir, "podman.log")
+
+        plain = self.config
+
+        def config(api):
+            home = plain(api)
+            prof = os.path.join(home, "profiles", "coder.json")
+            os.makedirs(os.path.dirname(prof), exist_ok=True)
+            with open(prof, "w") as f:
+                json.dump({"name": "coder", "endpoint": "test", "coding": True, "sandbox": {"image": "img:1"}}, f)
+            G.Config(home).set_blessed(prof, {"kind": "profile", "name": "coder", "hash": G.hash_file(prof)})
+            return home
+        self.config = config
+
+        turns = [call("run_in_sandbox", command="echo LIVE_ONE; sleep 1.2; echo LIVE_TWO", reason="live check"),
+                 reply("all done")]
+        with FakeAPI(turns) as api, mock.patch.dict(os.environ, {"FAKE_PODMAN_LOG": log, "HOPLON_SANDBOX": "none"}):
+            self.start(api, args="-p coder --no-panel", path=bindir)
+            # Wait for the parked sandbox tab to register on the conversation column
+            end = time.time() + 10
+            while time.time() < end and "sandbox" not in self.panes():
+                time.sleep(0.1)
+            self.assertIn("sandbox", self.panes())
+            conv_pane = self.panes()["hoplon"]
+            sb_pane = self.panes()["sandbox"]
+            self.assertEqual(self.tmux("show", "-gv", "@hoplon_conv_pane").strip(), conv_pane)
+            self.assertIn("sandbox", self.tmux("show", "-pv", "-t", conv_pane, "@hoplon_tabs"))
+            # Start a sandboxed run: tab strip shows running badge ⏵ while chat is on screen
+            self.type("run live test")
+            end = time.time() + 10
+            saw_badge = False
+            while time.time() < end:
+                strip = self.tmux("show", "-pv", "-t", conv_pane, "@hoplon_tabs")
+                if "⏵ sandbox" in strip:
+                    saw_badge = True
+                    break
+                time.sleep(0.05)
+            self.assertTrue(saw_badge, "expected ⏵ badge on sandbox tab while run is active")
+            # Switch to the sandbox tab via /view sandbox and verify live output & completion
+            self.type("/view sandbox")
+            end = time.time() + 10
+            while time.time() < end and self.tmux("show", "-gv", "@hoplon_conv_pane").strip() != sb_pane:
+                time.sleep(0.1)
+            self.assertEqual(self.tmux("show", "-gv", "@hoplon_conv_pane").strip(), sb_pane)
+            self.wait_for("LIVE_ONE", pane="sandbox")
+            self.wait_for("LIVE_TWO", pane="sandbox")
+            self.wait_for("exit 0", pane="sandbox")
+            # Badge clears when run finishes
+            end = time.time() + 5
+            while time.time() < end and "⏵" in self.tmux("show", "-pv", "-t", sb_pane, "@hoplon_tabs"):
+                time.sleep(0.1)
+            self.assertNotIn("⏵", self.tmux("show", "-pv", "-t", sb_pane, "@hoplon_tabs"))
+            # Switch back to chat via Alt+v (sent at terminal so tmux handles M-v binding)
+            self.at_terminal("\x1bv")
+            end = time.time() + 5
+            while time.time() < end and self.tmux("show", "-gv", "@hoplon_conv_pane").strip() != conv_pane:
+                time.sleep(0.1)
+            self.assertEqual(self.tmux("show", "-gv", "@hoplon_conv_pane").strip(), conv_pane)
+            self.wait_for("all done")
+
+
+class TestConversationTabs(unittest.TestCase):
+    def test_dock_supports_conv_group_and_none_width(self):
+        t = FakeTmux(**{"%prompt": "@0", "%chat": "@0", "%sb": "@2"})
+        selected = []
+        d = Dock.Dock(t, "%prompt", environ={"NO_COLOR": "1"}, group="conv",
+                      on_select=lambda n, p: selected.append((n, p)))
+        d.add("chat", "%chat", None, select=False)
+        d.add("sandbox", "%sb", None, select=False)
+        self.assertEqual(d.active, "chat")
+        self.assertEqual(d.active_pane(), "%chat")
+        self.assertIn("sandbox", t.opts["%chat"])
+        d.select("sandbox")
+        self.assertEqual(selected, [("sandbox", "%sb")])
+        # Swapped without resize-pane (width is None)
+        self.assertIn(("swap-pane", "-d", "-s", "%sb", "-t", "%chat"), t.calls)
+        self.assertFalse(any(c[0] == "resize-pane" for c in t.calls))
+        self.assertEqual(d.active_pane(), "%sb")
+
+    def test_dual_column_tab_menu_dispatches_by_group(self):
+        t = FakeTmux(**{"%prompt": "@0", "%chat": "@0", "%sb": "@2", "%info": "@0", "%slurm": "@3"})
+        right = Dock.Dock(t, "%prompt", environ={"NO_COLOR": "1"}, group="panel")
+        conv = Dock.Dock(t, "%prompt", environ={"NO_COLOR": "1"}, group="conv")
+        shell = type("S", (), {"tmux": t})()
+        app = C.App.__new__(C.App)
+        app.dock, app.conv_dock, app.shell = right, conv, shell
+        right.changed = conv.changed = app.tab_menu
+        right.add("info", "%info", 42, select=False)
+        conv.add("chat", "%chat", None, select=False)
+        conv.add("sandbox", "%sb", None, select=False)
+        bind = [c for c in t.calls if c[:3] == ("bind", "-n", "MouseUp1Border")][-1]
+        self.assertEqual(bind[3:6], ("if", "-F", "#{@hoplon_tabs}"))
+        self.assertTrue(bind[6].startswith("display-menu "))
+        self.assertIn("request.py view sandbox", bind[6])
+        # Once right column also has 2 tabs, MouseUp1Border dispatches by @hoplon_conv_pane
+        right.add("slurm", "%slurm", 60, select=False)
+        bind2 = [c for c in t.calls if c[:3] == ("bind", "-n", "MouseUp1Border")][-1]
+        self.assertEqual(bind2[3:6], ("if", "-F", "#{@hoplon_tabs}"))
+        self.assertIn("#{==:#{pane_id},#{@hoplon_conv_pane}}", bind2[6])
+        self.assertIn("request.py view sandbox", bind2[6])
+        self.assertIn("request.py tab slurm", bind2[6])
+
+    def test_model_collects_live_run_output_and_work_items(self):
+        m = C.Model()
+        m.shell = True
+        m.handle({"type": "run_output", "id": "p1", "start": True, "command": "pytest", "item": 2, "label": "the item's check"})
+        self.assertTrue(m.sandbox_running)
+        self.assertEqual(m.actions[-1], ("sandbox_tab", True))
+        self.assertEqual(m.panes[-1][0], "sandbox")
+        m.handle({"type": "run_output", "id": "p1", "text": "ok 1\n", "item": 2})
+        m.handle({"type": "run_output", "id": "p1", "done": True, "exit": 0, "seconds": 1.2, "note": "1 secret hidden"})
+        self.assertFalse(m.sandbox_running)
+        self.assertEqual(m.actions[-1], ("sandbox_tab", False))
+        self.assertEqual(len(m.sandbox_runs), 1)
+        r = m.sandbox_runs[0]
+        self.assertEqual((r["id"], r["command"], r["item"], r["label"], r["exit"], r["text"]),
+                         ("p1", "pytest", 2, "the item's check", 0, "ok 1\n"))
+        # A second run keeps the first in scrollback, and done retires an unfinished run
+        m.handle({"type": "run_output", "id": "p2", "start": True, "command": "make"})
+        self.assertTrue(m.sandbox_running)
+        m.handle({"type": "done", "reason": "stopped"})
+        self.assertFalse(m.sandbox_running)
+        self.assertEqual(len(m.sandbox_runs), 2)
+        self.assertTrue(m.sandbox_runs[1]["stopped"])
+
+    def test_sandbox_pane_rendering_and_escape_safety(self):
+        import sandbox_pane as SP
+        empty = "\n".join("".join(t for t, _ in ln) for ln in SP.render_runs([], 80))
+        self.assertIn("No sandboxed runs yet.", empty)
+        runs = []
+        C.apply_run_output(runs, {"id": "p3", "start": True, "command": "echo hi\x1b[2J", "item": 1, "label": "check"})
+        C.apply_run_output(runs, {"id": "p3", "text": "hello \x1b[31mworld\x1b[0m\n", "truncated": True})
+        running = "\n".join("".join(t for t, _ in ln) for ln in SP.render_runs(runs, 80))
+        self.assertIn("p3 · item 1 · check · running", running)
+        self.assertIn("\\x1b[2J", running)
+        self.assertNotIn("\x1b", running)
+        self.assertIn("[... output truncated ...]", running)
+        C.apply_run_output(runs, {"id": "p3", "done": True, "exit": 0, "seconds": 0.5, "note": "ok"})
+        done = "\n".join("".join(t for t, _ in ln) for ln in SP.render_runs(runs, 80))
+        self.assertIn("exit 0 · 0.5s", done)
+
+    def test_sandbox_pane_is_receive_only_in_ipc(self):
+        self.assertEqual(IPC.ROLES["sandbox"], set())
+        d = tempfile.mkdtemp(prefix="hoplon-ipc-sb-")
+        self.addCleanup(shutil.rmtree, d, True)
+        hub = IPC.Hub(d)
+        self.addCleanup(hub.close)
+        client = IPC.Client(d, "sandbox")
+        self.addCleanup(client.close)
+        self.assertEqual(hub.inbox.get(timeout=2), ("hello", "sandbox"))
+        # Anything the sandbox pane tries to send is refused by the Hub
+        client.send({"type": "input", "text": "evil"})
+        client.send({"type": "view", "name": "chat"})
+        time.sleep(0.1)
+        self.assertTrue(hub.inbox.empty())
+        # Hub -> sandbox pane delivery works
+        hub.send("sandbox", {"type": "sync", "runs": [{"id": "p1", "text": "hi\n"}]})
+        self.assertEqual(client.inbox.get(timeout=2), {"type": "sync", "runs": [{"id": "p1", "text": "hi\n"}]})
+
+    def test_view_command_and_request_py(self):
+        m = C.Model()
+        m.shell = True
+        m.submit("/view")
+        m.submit("/view sandbox")
+        m.request({"type": "tab", "column": "conv", "name": "chat"}, "menu")
+        m.request({"type": "tab", "column": "conv", "n": 1}, "menu")
+        self.assertEqual(m.actions, [("view", ""), ("view", "sandbox"), ("view", "chat"), ("view", 1)])
+        # request.py view subcommands send the right messages
+        d = tempfile.mkdtemp(prefix="hoplon-req-view-")
+        self.addCleanup(shutil.rmtree, d, True)
+        hub = IPC.Hub(d)
+        self.addCleanup(hub.close)
+        for args, want in ((["view", "next"], {"type": "tab", "column": "conv", "name": ""}),
+                           (["view", "sandbox"], {"type": "tab", "column": "conv", "name": "sandbox"}),
+                           (["view", "1"], {"type": "tab", "column": "conv", "n": 1})):
+            r = subprocess.run([sys.executable, os.path.join(REPO, "tui", "request.py"), *args],
+                               env=dict(os.environ, HOPLON_TUI_STATE=d), capture_output=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            got = []
+            while len(got) < 2:
+                got.append(hub.inbox.get(timeout=2))
+            self.assertEqual(got[1], ("menu", want))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -46,7 +46,7 @@ class SandboxInfo(Feature):
             note("the model's sandbox: " + ", ".join(parts), c.W if r.get("network") else c.D)
             note("  it runs on a throwaway copy of the project, with secret-looking files hidden"
                  + ("" if m.coding else "; it is used in coding mode (/coding on)"))
-            note("  /network on|off switches its network for this session")
+            note("  /network on|off switches its network for this session; /view sandbox (or Alt+v) watches runs live")
         card = m.running_card()
         if card:
             note(f"RUNNING {clean(card.id)} for {card.elapsed()}s: "

@@ -28,6 +28,7 @@ ROLES = {
     "prompt": {"input", "key", "scroll", "quit", "stop"},
     "panel": {"coding", "skill", "skills", "command"},
     "menu": {"share", "menu", "mark", "tabs", "tab"},
+    "sandbox": set(),        # watching only: live view of sandboxed runs never sends anything back
     "files": set(),          # the files feature adds what this pane may ask for
     "pipe": set(),           # hoplon-share in the shell pane; the shared feature adds what it may send
 }

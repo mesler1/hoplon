@@ -30,6 +30,8 @@ SANDBOX_PIDS = 1024
 SANDBOX_MASKS = 500            # files and directories one run may hide; more refuses the run
 SANDBOX_SCAN = 50000           # entries checked for secrets; a larger project refuses the run
 APPTAINER_COPY_CAP = 512 * 1024 * 1024   # max bytes copied into Apptainer's throwaway /work directory
+RUN_OUTPUT_INTERVAL = 0.1      # seconds between live run_output chunks (at most ~10 events/s)
+RUN_OUTPUT_LINE_CAP = 8192     # flush an unusually long single line without a newline at this many bytes
 # A virtual environment (a directory with a pyvenv.cfg) is scanned too, except for the parts that hold installed
 # packages: a pyvenv.cfg written beside a secret can't hide it from the scan, only what is in these.
 VENV_PARTS = {"lib", "lib64", "Lib", "include", "Include", "bin", "Scripts", "share"}
@@ -578,10 +580,11 @@ class Sandbox:
                     and ("cgroup" in low or "systemd" in low))
         return rc in (125, 126) and out.startswith("Error:") and "cgroup" in out
 
-    def run(self, command, values=(), cap=OUTPUT_CAP * 8, timeout=None, fixtures=None):
+    def run(self, command, values=(), cap=OUTPUT_CAP * 8, timeout=None, fixtures=None, on_output=None):
         """Run command; returns (ran, exit code or None, output, note). ran is False when the command never
         started; the exit code is None when it was killed at the time limit (the sandbox's, or timeout seconds if
-        that is sooner). Ctrl-C stops the container and is raised again."""
+        that is sooner). Ctrl-C stops the container and is raised again. When on_output is given, it is called as
+        on_output(masked_text, truncated) with rate-limited, size-capped, redacted output as it arrives."""
         limit = max(1, min(self.conf["timeout"], int(timeout))) if timeout is not None else self.conf["timeout"]
         deadline = time.monotonic() + limit     # one deadline: the scan for secrets and a retry come out of it
         problem = self.problem()
@@ -597,6 +600,12 @@ class Sandbox:
             return False, None, "", "the command may not contain NUL bytes"
         self.counter += 1
         guard = "hoplon-guard-" + secrets.token_hex(12)
+        stream = None
+        if on_output is not None:
+            def stream(text, truncated=False):
+                masked = redact(text, values)[0] if text else ""
+                if masked or truncated:
+                    on_output(masked, truncated)
         started, failed = False, None
         is_apptainer = self.engine == "apptainer"
         with tempfile.TemporaryDirectory(prefix="hoplon-empty-") as empty, \
@@ -619,7 +628,8 @@ class Sandbox:
                     else:
                         argv = self.argv(name, command, files, dirs, empty, guard, fixtures, host)
                         env = None
-                    rc, out = self._podman(argv, name, cap + len(guard) + 1, deadline, env=env)
+                    rc, out = self._podman(argv, name, cap + len(guard) + 1, deadline, env=env,
+                                           on_output=stream, guard=guard)
                     started, out, failed = _split_guard(out, guard)
                     if started:
                         out = out[:cap]
@@ -658,14 +668,89 @@ class Sandbox:
             + ([f"{let} let through by your not-secret list"] if let else [])
         return ", ".join(parts)
 
-    def _podman(self, argv, name, cap, deadline=None, env=None):
+    def _podman(self, argv, name, cap, deadline=None, env=None, on_output=None, guard=None):
         chunks, size, proc = [], [0], None
+        stream_cap = max(0, cap - (len(guard) + 1 if guard else 0))
 
         def drain():
+            seen_guard = not guard
+            pre = b""
+            raw_line = b""
+            ready = []
+            ready_len = 0
+            sent = 0
+            truncated = False
+            last_send = 0.0
+            g_start = (guard + "\n").encode() if guard else b""
+            g_mid = ("\n" + guard + "\n").encode() if guard else b""
+
+            def flush(force=False):
+                nonlocal ready, ready_len, sent, truncated, last_send
+                if not on_output or truncated:
+                    return
+                now_t = time.monotonic()
+                if not force and ready_len < RUN_OUTPUT_LINE_CAP and (now_t - last_send) < RUN_OUTPUT_INTERVAL:
+                    return
+                if not ready:
+                    return
+                text = strip_ansi("".join(ready))
+                ready, ready_len = [], 0
+                if not text:
+                    return
+                if sent + len(text) > stream_cap:
+                    room = max(0, stream_cap - sent)
+                    text = text[:room]
+                    sent = stream_cap
+                    truncated = True
+                    on_output(text, True)
+                else:
+                    sent += len(text)
+                    on_output(text, False)
+                last_send = now_t
+
+            def feed(data):
+                nonlocal seen_guard, pre, raw_line, ready_len
+                if not on_output or truncated or not data:
+                    return
+                if not seen_guard:
+                    pre += data
+                    if pre.startswith(g_start):
+                        seen_guard = True
+                        data = pre[len(g_start):]
+                        pre = b""
+                    elif g_mid in pre:
+                        seen_guard = True
+                        data = pre.split(g_mid, 1)[1]
+                        pre = b""
+                    else:
+                        if len(pre) > cap:
+                            pre = pre[-len(g_mid) - 64:]
+                        return
+                raw_line += data
+                while b"\n" in raw_line:
+                    line, raw_line = raw_line.split(b"\n", 1)
+                    s = line.decode("utf-8", "replace") + "\n"
+                    ready.append(s)
+                    ready_len += len(s)
+                if len(raw_line) >= RUN_OUTPUT_LINE_CAP:
+                    s = raw_line.decode("utf-8", "replace")
+                    raw_line = b""
+                    ready.append(s)
+                    ready_len += len(s)
+                flush(force=False)
+
             for chunk in iter(lambda: proc.stdout.read1(65536), b""):
                 if size[0] < cap:
                     chunks.append(chunk)
                 size[0] += len(chunk)
+                feed(chunk)
+            if on_output and seen_guard and not truncated:
+                if raw_line:
+                    s = raw_line.decode("utf-8", "replace")
+                    raw_line = b""
+                    ready.append(s)
+                    ready_len += len(s)
+                flush(force=True)
 
         deadline = deadline or time.monotonic() + self.conf["timeout"]
         if time.monotonic() >= deadline:

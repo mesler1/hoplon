@@ -205,7 +205,7 @@ t set -g history-limit 50000
 t set -g mouse on
 t set -g focus-events on
 t set -g pane-border-status top
-# The right column's active pane shows its tabs (tui/dock.py) instead of its title when there are two or more.
+# A column's active pane shows its tabs (tui/dock.py) instead of its title when there are two or more.
 t set -g pane-border-format ' #{?#{@hoplon_tabs},#{@hoplon_tabs},#{@hoplon_title}} '
 t set -g pane-border-lines single
 # The palette (tui/palette.py, "bronze on iron"): the header a bronze band with dark text (palette.band), the
@@ -275,6 +275,8 @@ echo "bind -n MouseUp1Status if -F \"#{==:#{mouse_status_range},model}\" { run-s
 for n in 1 2 3 4 5 6 7 8 9; do
   echo "bind -n M-$n if -F \"#{==:#{pane_id},$shell}\" { send-keys M-$n } { run-shell -b \"$req menu open $n\" }"
 done >> "$state/menu.conf"
+# Alt+v: cycle conversation-column tabs (chat, sandbox, ...). In the shell pane it stays the shell's.
+echo "bind -n M-v if -F \"#{==:#{pane_id},$shell}\" { send-keys M-v } { run-shell -b \"$req view next\" }" >> "$state/menu.conf"
 t set-environment -g HOPLON_TUI_STATE "$state"
 t source-file "$state/menu.conf"
 t set-environment -g HOPLON_TUI_TOGGLE "$here/shell-toggle"

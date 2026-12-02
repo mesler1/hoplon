@@ -101,7 +101,9 @@ anything can set the variable. When hoplon only detects a container (`/run/.cont
 the variable, it takes it to have network.
 
 tmux's status line shows hoplon's path (`📦🌐hoplon`) when hoplon itself is sandboxed, `⊡ model's runs sandboxed` when
-only the model's runs are, `▲ no sandbox` otherwise, and `⏵ sandbox p3 12s` during a run. A running card counts its seconds. Ctrl-C on an
+only the model's runs are, `▲ no sandbox` otherwise, and `⏵ sandbox p3 12s` during a run. A running card counts its seconds,
+and the conversation column's `sandbox` tab (`/view sandbox`, `Alt+v`, or click the tab bar) shows masked output live
+(with a `⏵` badge on the tab while a run is going) and keeps earlier runs in its scrollback. Ctrl-C on an
 empty input, or `/stop`, stops the run: hoplon-tui sends hoplon the `stop` message, which works in
 remote mode too (an older hoplon without it gets a SIGINT here, and in remote mode its run ends at
 its time limit). `/sandbox` prints all of it, with the image or host OS, network and limits.
