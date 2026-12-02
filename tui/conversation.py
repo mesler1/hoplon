@@ -60,7 +60,8 @@ COMMANDS = {
     "/panel": "show or hide the right column (the info panel, tool set panes and your panels, as tabs); "
               "/panel NAME opens one of your panels",
     "/tab": "[NAME]: the next tab in the right column, or the one named",
-    "/view": "[NAME]: the next tab in the conversation column (chat, sandbox, …), or the one named (also Alt+v)",
+    "/view": "[NAME]: the next tab in the conversation column (chat, sandbox, audit, …), or the one named (also Alt+v)",
+    "/audit": "open the audit log timeline tab in the conversation column",
     "/plan": "[clear]: show the approved plan, or drop it so everything asks again",
     "/stop": "stop the sandboxed run going on now, the command a card started in the shell pane, or hoplon's turn "
              "(Ctrl-C on an empty input does the same)",
@@ -1029,6 +1030,7 @@ class Model:
         self.runner = None         # the profile's sandbox, from hello and network events
         self.sandbox_runs = []     # live run records for the sandbox tab (kept even while the tab is hidden)
         self.sandbox_running = False
+        self.audit_scope = "session"
         self.context = None        # (used, limit)
         self.limit_source = None   # where the limit came from: setting, model list or default (a guess); None: not said
         self.doing = None          # what the reply streaming now is doing ("thinking · ~3,200 tokens"), or None
@@ -1059,6 +1061,22 @@ class Model:
             block.turn = self.turn
         self.blocks.append(block)
         return block
+
+    def audit_cards(self):
+        """Compact, masked/escaped card lookup for pairing audit entries with this session's proposals."""
+        out = {}
+        for cid, card in list(self.cards.items())[-400:]:
+            ev = card.ev
+            info = {"kind": ev.get("kind")}
+            for k in ("command", "path", "tool", "set", "reason", "network"):
+                if ev.get(k) is not None:
+                    info[k] = ev[k]
+            if isinstance(ev.get("diff"), str) and ev["diff"]:
+                info["diff"] = ev["diff"][:16384]
+            if isinstance(card.output, str) and card.output:
+                info["output"] = card.output[:16384]
+            out[cid] = info
+        return out
 
     def note(self, text, role=Q):
         self.add(Note(text, role, MARK[role] + " " if role in MARK else "  "))
@@ -1188,6 +1206,10 @@ class Model:
                 self.sandbox_running = any(r.get("running") for r in self.sandbox_runs)
                 self.panes.append(("sandbox", {"type": "run", "ev": ev}))
                 self.actions.append(("sandbox_tab", self.sandbox_running))
+        elif t == "audit":
+            if ev.get("scope") in ("session", "all"):
+                self.audit_scope = ev["scope"]
+            self.panes.append(("audit", dict(ev, cards=self.audit_cards())))
         elif t == "generated":
             n, secs = ev.get("tokens"), ev.get("seconds")
             if type(n) is int and n >= 0 and isinstance(secs, (int, float)) and secs >= 0:
@@ -1632,6 +1654,8 @@ class Model:
             self.actions.append(("tab", arg.strip()))
         elif cmd == "/view":
             self.actions.append(("view", arg.strip()))
+        elif cmd == "/audit":
+            self.actions.append(("audit_tab",))
         elif cmd == "/stop":
             self.stop()
         elif cmd == "/limit":
@@ -1749,6 +1773,19 @@ class Model:
             self.actions.append(("tab", msg["n"]))
         elif t == "tab" and isinstance(msg.get("name"), str) and NAME.fullmatch(msg["name"]) and self.shell:
             self.actions.append(("tab", msg["name"]))
+        elif t == "audit_fetch" and role == "audit":
+            scope = msg.get("scope", self.audit_scope)
+            if scope not in ("session", "all"):
+                scope = self.audit_scope
+            self.audit_scope = scope
+            before = msg.get("before")
+            if before is not None and (not isinstance(before, str) or len(before) > 64):
+                before = None
+            if "audit_log" in (self.hello or {}).get("features", []):
+                req = {"type": "audit", "scope": scope}
+                if before:
+                    req["before"] = before
+                self.outbox.append(req)
         else:
             for f in self.features:
                 if t in f.requests and (role is None or role in f.requests[t]):
@@ -2934,6 +2971,29 @@ class App:
         if self.shell:
             self.shell.active_conv_pane = pane
             self.shell.tmux("set", "-g", "@hoplon_conv_pane", pane)
+        if name == "audit":
+            self.request_audit_refresh()
+
+    def request_audit_refresh(self):
+        if "audit_log" in (self.m.hello or {}).get("features", []):
+            self.m.outbox.append({"type": "audit", "scope": self.m.audit_scope})
+
+    def ensure_audit_tab(self):
+        """Open the audit timeline tab in the conversation column (parked until selected)."""
+        if not self.conv_dock or not self.shell or not self.state_dir:
+            return
+        self.conv_dock.prune()
+        if self.conv_dock.tab("audit"):
+            return
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "audit_pane.py")
+        cmd = f"{shlex.quote(sys.executable)} {shlex.quote(script)}"
+        pid = self.shell.tmux("new-window", "-d", "-n", "tab audit",
+                              "-e", f"HOPLON_TUI_STATE={self.state_dir}",
+                              "-P", "-F", "#{pane_id}", cmd).strip()
+        if pid.startswith("%"):
+            self.shell.tmux("set", "-p", "-t", pid, "@hoplon_title",
+                            "audit · timeline · s scope · r refresh · Alt+v chat")
+            self.conv_dock.add("audit", pid, None, select=False)
 
     def ensure_sandbox_tab(self):
         """Open the watch-only live sandbox tab in the conversation column (parked until selected)."""
@@ -3684,9 +3744,11 @@ class App:
                 self.sent.pop(msg, None)                  # a pane (re)connected: send it everything
                 if msg == "sandbox":
                     self.hub.send("sandbox", {"type": "sync", "runs": list(self.m.sandbox_runs)})
+                elif msg == "audit":
+                    self.request_audit_refresh()
             elif role == "prompt":
                 self.from_prompt(msg)
-            elif role in ("panel", "files", "pipe"):        # the Hub let through only what the role may send
+            elif role in ("panel", "files", "pipe", "audit"):   # the Hub let through only what the role may send
                 self.m.request(msg, role)
             elif role.startswith("tools:") and self.m.feature("tools"):
                 self.m.feature("tools").request(self.m, role, msg)
@@ -3725,6 +3787,13 @@ class App:
                 self.switch_tab(action[1])
             elif action[0] == "view":
                 self.switch_view(action[1])
+            elif action[0] == "audit_tab":
+                if self.conv_dock:
+                    self.ensure_audit_tab()
+                    if self.conv_dock.tab("audit"):
+                        self.conv_dock.select("audit")
+                else:
+                    self.m.note("there are no conversation tabs in this session", R)
             elif action[0] == "sandbox_tab":
                 if self.conv_dock:
                     if action[1] or self.m.sandbox_runs:
@@ -3758,6 +3827,8 @@ class App:
                     self.lay_out((ev.get("profile") or {}).get("layout"))
                     if ev.get("runner") and not (ev["runner"] or {}).get("problem"):
                         self.ensure_sandbox_tab()
+                    if "audit_log" in (ev.get("features") or []):
+                        self.ensure_audit_tab()
         for msg in self.m.outbox:
             self.child.send(msg)
         self.m.outbox = []

@@ -112,6 +112,8 @@ RETRY_429_DEFAULT = 2          # base backoff seconds when Retry-After is absent
 DEFAULT_MIN_INTERVAL = 1.0     # default minimum seconds between requests to remote (non-loopback) endpoints
 MIN_INTERVAL_MAX = 300         # maximum allowed min_interval in seconds (0 turns pacing off)
 AUDIT_MAX_BYTES = 10 * 1024 * 1024   # rotate audit.log -> audit.log.1 at 10 MiB
+AUDIT_PAGE_DEFAULT = 500       # entries per JSON audit page
+AUDIT_PAGE_MAX = 2000
 LOG_QUERY_CAP = 16384          # max characters returned by hoplon_log
 KEEP_TURNS = 2                 # user turns kept word for word by :compact
 SUMMARY_WORDS = 300
@@ -640,6 +642,51 @@ class Audit:
                 if isinstance(rec, dict):
                     out.append(rec)
         return out
+
+    @staticmethod
+    def _redact_obj(obj, values=(), depth=0):
+        if depth > 12:
+            return obj
+        if isinstance(obj, str):
+            return redact(obj, values)[0]
+        if isinstance(obj, list):
+            return [Audit._redact_obj(x, values, depth + 1) for x in obj]
+        if isinstance(obj, dict):
+            return {k: Audit._redact_obj(v, values, depth + 1) for k, v in obj.items()}
+        return obj
+
+    def page(self, session_id=None, scope="session", limit=AUDIT_PAGE_DEFAULT, before=None, values=()):
+        """Return one masked, paginated slice of audit.log (including .1) for the timeline tab.
+        For scope=='session', tracks pid->session chronologically from 'start' events so PID reuse never leaks
+        entries from another session."""
+        limit = max(1, min(int(limit), AUDIT_PAGE_MAX))
+        before_ts = parse_iso_ts(before) if isinstance(before, str) and before else None
+        pid_session = {}
+        matched = []
+        for rec in self.records():
+            ev = rec.get("event")
+            pid = rec.get("pid")
+            if ev == "start" and isinstance(rec.get("session"), str) and pid is not None:
+                pid_session[pid] = rec["session"]
+            rec_sess = rec.get("session") if isinstance(rec.get("session"), str) else pid_session.get(pid)
+            if scope == "session" and session_id is not None and rec_sess != session_id:
+                continue
+            if before:
+                rts = rec.get("ts")
+                if before_ts is not None:
+                    t = parse_iso_ts(rts)
+                    if t is None or t >= before_ts:
+                        continue
+                elif isinstance(rts, str) and rts >= before:
+                    continue
+            entry = dict(rec)
+            if rec_sess and "session" not in entry:
+                entry["session"] = rec_sess
+            matched.append(entry)
+        total = len(matched)
+        entries = [self._redact_obj(e, values) for e in matched[-limit:]]
+        oldest = entries[0].get("ts") if entries else None
+        return {"entries": entries, "total": total, "has_more": total > len(entries), "oldest_ts": oldest}
 
     def query(self, mode="summary", event=None, group_by="event", since_hours=168, endpoint=None, model=None,
               error_only=False, limit=20):
