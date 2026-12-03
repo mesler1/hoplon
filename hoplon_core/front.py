@@ -1494,6 +1494,18 @@ class Repl:
                   "(see docs/sandbox.md)")
         if self.e.box:
             print("  profile sandbox: " + box_line(self.e))
+            info = self.e.box.info()
+            if not info.get("problem"):
+                print(f"  working directory: {one_line(info['work_dir'])[0]}"
+                      + (" (same path as the project)" if info.get("same_path") else ""))
+                if info.get("modules"):
+                    mounts = info.get("module_mounts") or []
+                    vars_ = info.get("module_vars") or []
+                    print("  module trees (ro): " + (", ".join(one_line(m)[0] for m in mounts) if mounts else "none detected"))
+                    if vars_:
+                        print("  module variables:  " + ", ".join(one_line(v)[0] for v in vars_))
+                    for p, why in info.get("module_skipped") or []:
+                        print(f"  module skipped:    {one_line(p)[0]} ({one_line(why)[0]})")
 
     def run(self):
         try:
@@ -2032,6 +2044,10 @@ def parse_args(argv):
     ap.add_argument("--coding-anywhere", action="store_true",
                     help="--coding, also where it is normally refused (your home directory, credential "
                          "directories); prints what that exposes")
+    ap.add_argument("-m", "--modules", action="store_true",
+                    help="mount loaded environment module trees read-only in sandboxed runs and pass their search paths")
+    ap.add_argument("--same-path", action="store_true",
+                    help="mount the project at its own host path inside sandboxed runs instead of /work")
     ap.add_argument("--json", action="store_true", help="JSON Lines over stdio, for wrappers")
     ap.add_argument("--config-stdin", action="store_true",
                     help="with --json: read the endpoint, profile and session token from the first line of stdin "
@@ -2184,8 +2200,15 @@ def main(argv=None):
         attachments = [(f"file {f}", read_attachment(f)) for f in args.file]
         coding = ("--coding-anywhere" if args.coding_anywhere else "--coding" if args.coding else
                   f"profile {persona.name}" if persona and persona.coding else None)
+        sandbox_overrides = None
+        if args.modules or args.same_path:
+            if persona and persona.sandbox:
+                sandbox_overrides = {"modules": bool(args.modules), "same_path": bool(args.same_path)}
+            else:
+                flags = " and ".join(f for f, on in (("--modules", args.modules), ("--same-path", args.same_path)) if on)
+                notices.append(f"{flags} has no effect: this profile has no sandbox")
         engine = Engine(cfg, endpoint, session, ui, coding=coding, profile=persona, anywhere=args.coding_anywhere,
-                        tool_sets=tool_sets, offered=offered)
+                        tool_sets=tool_sets, offered=offered, sandbox_overrides=sandbox_overrides)
         if isinstance(ui, TtyUI):       # hooks only run for a person at the terminal, the UI chosen above
             engine.notifier = Notifier.start(engine)
         for n in notices:

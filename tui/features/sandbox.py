@@ -46,6 +46,16 @@ class SandboxInfo(Feature):
             note("the model's sandbox: " + ", ".join(parts), c.W if r.get("network") else c.D)
             note("  it runs on a throwaway copy of the project, with secret-looking files hidden"
                  + ("" if m.coding else "; it is used in coding mode (/coding on)"))
+            if r.get("same_path") and r.get("work_dir"):
+                note(f"  working directory: {clean(r['work_dir'])} (same path as the project)")
+            if r.get("modules"):
+                mounts = r.get("module_mounts") or []
+                vars_ = r.get("module_vars") or []
+                note("  module trees (ro): " + (", ".join(clean(x) for x in mounts) if mounts else "none detected"))
+                if vars_:
+                    note("  module variables:  " + ", ".join(clean(x) for x in vars_))
+                for p, why in r.get("module_skipped") or []:
+                    note(f"  module skipped:    {clean(p)} ({clean(why)})", c.W)
             note("  /network on|off switches its network for this session; /view sandbox (or Alt+v) watches runs live")
         card = m.running_card()
         if card:

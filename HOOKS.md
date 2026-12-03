@@ -78,36 +78,11 @@ the container.
 A hook cannot make anything writable, change the sandbox's flags, or open the network. The verbs
 do not allow it, and the hook's process is separate from the launcher's.
 
-### The modules hook
+### Environment modules
 
-`sandbox/hooks/modules.sh` makes software from environment modules (Lmod, Environment Modules,
-EasyBuild) work inside the sandbox. Load your modules in your own shell, then start the sandbox. `sandbox/run`'s
-container is for the tests and for a shell in the same sandbox; running hoplon itself in it is not a supported way to
-run hoplon, because the model's sandboxed runs can't start there (see docs/sandbox.md). Making the modules work in the
-model's own runs is a separate change.
-
-```bash
-mkdir -p ~/.local/share/hoplon-sandbox/hooks
-ln -s /path/to/hoplon/sandbox/hooks/modules.sh ~/.local/share/hoplon-sandbox/hooks/
-module load gcc/13 openmpi
-sandbox/run shell
-```
-
-- It looks at `PATH`, `LD_LIBRARY_PATH`, `LIBRARY_PATH`, `CPATH`, `C_INCLUDE_PATH`,
-  `CPLUS_INCLUDE_PATH`, `PKG_CONFIG_PATH`, `CMAKE_PREFIX_PATH` and `MANPATH`.
-- For each entry outside `/usr`, `/etc` and your home directory, it asks for the package's
-  prefix: `/apps/gcc/13/bin` becomes `ro /apps/gcc/13`. Then it asks for each variable with `path`.
-  It cannot tell which entries came from a module, so every such entry is mounted, whatever put
-  it on your `PATH`. The line `sandbox/run` prints lists them.
-- `HOPLON_MODULE_ROOTS` (colon-separated) names whole software trees to mount, such as `/apps`.
-- Any other variable whose value is a path under one of those prefixes is passed with `env`. That
-  covers `EBROOTGCC`, `MKLROOT`, `CUDA_HOME` and the like.
-- Entries under your home directory are left out. Mount such a tree yourself with
-  `HOPLON_SANDBOX_RO`.
-- It never asks for `/` or a top-level directory by itself: `/apps/bin` becomes `ro /apps/bin`,
-  not `ro /apps`. Name a whole tree in `HOPLON_MODULE_ROOTS` if you want it. `/opt` is refused even
-  then, because the sandbox keeps its own files in `/opt/hoplon`. `/opt/intel` works.
-- It has been tried with a made-up module tree, not yet on a real Lmod or EasyBuild system.
+Environment-module detection (Lmod, Environment Modules, EasyBuild, and `HOPLON_MODULE_ROOTS`) moved
+into hoplon itself so it applies directly to the model's sandboxed runs (`"sandbox": {"modules": true}`
+or `-m` / `--modules`, and `"same_path": true` or `--same-path`). See `docs/sandbox.md`.
 
 ## The notify hook (observe)
 

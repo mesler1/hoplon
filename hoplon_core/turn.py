@@ -400,7 +400,7 @@ class Engine(Gate):
     """The loop: send, turn tool calls into proposals, collect decisions, send again."""
 
     def __init__(self, cfg, endpoint, session, ui, client=None, coding=None, profile=None, anywhere=False,
-                 tool_sets=(), offered=None):
+                 tool_sets=(), offered=None, sandbox_overrides=None):
         """coding: None, or where the request for coding mode came from ("--coding", "profile NAME").
         anywhere: the user passed --coding-anywhere, which allows coding mode where it is normally refused.
         tool sets: names of the tool sets to enable; one that is missing, unblessed or refused is skipped with a notice.
@@ -423,7 +423,12 @@ class Engine(Gate):
         self._compact_skip_below = None
         self.sandbox = sandbox_info()
         self.runs_in = where_path(self.sandbox)
-        self.box = Sandbox(profile.sandbox, os.getcwd(), ui.notice) if profile and profile.sandbox else None
+        box_conf = dict(profile.sandbox) if profile and profile.sandbox else None
+        if box_conf and sandbox_overrides:
+            for k in ("modules", "same_path"):
+                if sandbox_overrides.get(k):
+                    box_conf[k] = True
+        self.box = Sandbox(box_conf, os.getcwd(), ui.notice) if box_conf else None
         if self.box:
             self.box.excused, self.box.where = cfg.not_secret, self.runs_in
         self.notifier = None     # the notify hook, set by main() when a person is at the terminal
@@ -894,6 +899,15 @@ class Engine(Gate):
     def where(self):
         """The system prompt's "Where things are": what the model's tools reach, as it is now."""
         sandbox = WHERE_RUNS.replace("{host}", WHERE_HOST[bool(self.box and self.box.conf.get("image"))])
+        if self.box:
+            wd = self.box.work_dir
+            if self.box.conf.get("same_path"):
+                sandbox += f" Its working directory is {wd} (the project's own path); use paths relative to the project."
+            else:
+                sandbox += " Its working directory is /work; use paths relative to the project."
+            if self.box.conf.get("modules") and self.box.modules["mounts"]:
+                trees = ", ".join(self.box.modules["mounts"])
+                sandbox += f" Loaded module trees ({trees}) are mounted read-only with their search paths."
         if self.work:
             runs = sandbox.replace("{what}", "the copy").replace("{net}", "offline")
             live, standins = WHERE_LIVE_WORK, WHERE_STANDINS_WORK
