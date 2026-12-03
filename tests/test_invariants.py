@@ -21,7 +21,8 @@ def proposal(kind, n=1):
                       items=["i"], summary="s", reason="r",
                       what="w", files=["f.log"], suggest="", folder="/f", names=["s"], about=[""],
                       exists=False, lines=1, content="x\n", diff="", size=1, set="s", argv="true", access="read",
-                      source="~/.config/hoplon/tools/s")
+                      source="~/.config/hoplon/tools/s", scope="user", name="m", title="t", text="# t\n\nx\n",
+                      provenance="p", recent_sources=[])
 
 
 def source(*parts):
@@ -37,7 +38,8 @@ def source(*parts):
 class TestTable(unittest.TestCase):
     def test_every_tool_hoplon_offers_has_a_kind(self):
         offered = [t["function"]["name"] for t in G.TOOLS + [G.SEARCH_TOOL, G.RUN_TOOL, G.WORK_PLAN_TOOL, G.FINISH_TOOL, G.RETRY_TOOL,
-                                                    G.SAMPLES_TOOL, G.SKILLS_TOOL, G.HOPLON_LOG_TOOL]]
+                                                    G.SAMPLES_TOOL, G.SKILLS_TOOL, G.HOPLON_LOG_TOOL,
+                                                    G.MEMORY_READ_TOOL, G.MEMORY_PROPOSE_TOOL]]
         self.assertEqual(sorted(set(offered)), sorted(G.INTRINSICS))
         self.assertEqual(sorted(G.BY_TOOL), sorted(G.INTRINSICS))
 
@@ -247,7 +249,7 @@ class TestFrontCommands(unittest.TestCase):
     # front ends can't drift into taking different things.
     FORMS = {"coding": "on", "edits": "reset", "network": "", "fixtures": "add a.txt", "leftovers": "",
              "skills": "", "skill": "x on", "tool_sets": "", "tool_set": "x off", "models": "",
-             "model": "m", "clear": "", "compact": "-e", "log": "unlock", "not_secret": "a.txt", "panels": "", "profile": "save mine", "merge": "diff"}
+             "model": "m", "clear": "", "compact": "-e", "log": "unlock", "memory": "", "not_secret": "a.txt", "panels": "", "profile": "save mine", "merge": "diff"}
 
     def test_each_repl_form_is_a_message_json_accepts(self):
         self.assertEqual(sorted(self.FORMS), sorted(G.FRONT_COMMANDS))

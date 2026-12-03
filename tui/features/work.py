@@ -131,6 +131,9 @@ class Work(Feature):
         self.waiting = None
         m.note(f"merged {core.one_row(str(ev.get('branch', '?')))} into {core.one_row(str(ev.get('merged', '?')))} "
                f"as {core.one_row(str(ev.get('commit', '?')))[:12]}, and deleted the branch", core.D)
+        mf = m.feature("memory")
+        if mf and mf.pending_work and not m.ask:
+            mf.ask_next_deferred(m)
 
     def ask_merge(self, m):
         w = self.waiting
@@ -152,6 +155,9 @@ class Work(Feature):
             m.note(f"kept {w['branch']}: /merge merges it later, or yourself:", core.Q)
             for c in w["commands"]:
                 m.note(f"    {core.one_row(c)}")
+            mf = m.feature("memory")
+            if mf and mf.pending_work and not m.ask:
+                mf.ask_next_deferred(m)
 
     def action(self, app, action):
         app.view_text(f"{self.core.clean(action[1])}\n")
@@ -168,6 +174,11 @@ class Work(Feature):
         if state == "ended":
             self.ended(m, ev)
             self.since = self.item_since = None
+            pm = ev.get("pending_memories")
+            if isinstance(pm, list) and pm:
+                mf = m.feature("memory")
+                if mf:
+                    mf.queue_work_memories(m, pm)
             return
         if state == "started":
             self.since, self.item_since, self.took = now, None, {}

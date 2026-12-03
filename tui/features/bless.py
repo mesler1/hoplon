@@ -31,7 +31,7 @@ def popup_command(core, path):
 
 class Bless(Feature):
     name = "bless"
-    commands = {"/bless": "PATH: bless an endpoint, profile, skill, tool set, panel or the notify hook, in a popup "
+    commands = {"/bless": "PATH: bless an endpoint, profile, skill, tool set, panel, hook or memory file, in a popup "
                           "running hoplon --bless"}
     actions = ("bless",)
 
@@ -65,7 +65,7 @@ class Bless(Feature):
                    ("blessed it: it is used from now on" if code == 0 else
                     f"ended with code {code}: nothing was blessed"), c.D if code == 0 else c.W)
         feats = (app.m.hello or {}).get("features") or []
-        for kind in ("skills", "tool_sets", "panels"):          # fresh listings, so the new state shows at once
+        for kind in ("skills", "tool_sets", "panels", "memory"):   # fresh listings, so the new state shows at once
             if kind in feats:
                 app.m.send({"type": kind})
         return code

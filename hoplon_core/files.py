@@ -26,6 +26,11 @@ def is_hidden(parts):
     return any(p.startswith(".") or secret_name(p) for p in parts)
 
 
+def is_memory_path(parts):
+    """True if parts targets or enters .hoplon/memory, which is off-limits to direct file tools."""
+    return any(parts[i] == ".hoplon" and parts[i + 1] == "memory" for i in range(len(parts) - 1))
+
+
 class DiskError(ValueError):
     """A failure that reveals something about what is on disk (a symlink, a file where a directory was expected)."""
 

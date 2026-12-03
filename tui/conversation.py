@@ -778,7 +778,9 @@ class Card(Block):
                 "finish": f"item {row(ev.get('n', '?'))}: {row(ev.get('summary', ''))}",
                 "retry": f"item {row(ev.get('n', '?'))}",
                 "log": f"{row(ev.get('mode', 'summary'))}"
-                       + (f" ({row(ev['event_filter'])})" if ev.get("event_filter") else "")}.get(k if isinstance(k, str) else None, "")
+                       + (f" ({row(ev['event_filter'])})" if ev.get("event_filter") else ""),
+                "memory_read": f"{row(ev.get('scope', '?'))}/{row(ev.get('name', '?'))}",
+                "memory": f"{'update' if ev.get('exists') else 'save'} {row(ev.get('scope', '?'))}/{row(ev.get('name', '?'))}"}.get(k if isinstance(k, str) else None, "")
         if k == "sandbox" and ev.get("network") and self.state == "waiting":
             return f"NETWORK ON · {tool_label(ev)}"       # first, so a narrow card can't cut it off
         return tool_label(ev) + (f" · {what}" if what else "")
@@ -883,6 +885,26 @@ class Card(Block):
             for st in ev.get("steps") or []:
                 out.append((f"{st.get('n', '?'):>2}. {step_text(st)}", ""))
                 out.append((f"    {clean(st.get('why', ''))}", Q))
+        elif k == "memory":
+            key = f"{one_row(str(ev.get('scope', '?')))}/{one_row(str(ev.get('name', '?')))}"
+            out.append((f"memory {key} (blessed on accept)", A))
+            if ev.get("provenance"):
+                out.append((f"model says from: {one_row(str(ev['provenance']))}", Q))
+            recent = ", ".join(one_row(str(s)) for s in ev.get("recent_sources") or ()) or "none recorded"
+            out.append((f"turn sources:    {recent}", Q))
+            if ev.get("exists") and ev.get("diff"):
+                diff = clean(ev["diff"]).rstrip("\n").split("\n")
+                if len(diff) >= 2 and diff[0].startswith("--- a/") and diff[1].startswith("+++ b/"):
+                    diff = diff[2:]
+                for ln in diff:
+                    out.append((ln, D if ln.startswith("+") else R if ln.startswith("-") else Q if ln.startswith("@") else ""))
+            else:
+                out += [("+" + ln, D) for ln in clean(str(ev.get("text", ""))).rstrip("\n").split("\n")]
+        elif k == "memory_read":
+            if ev.get("source"):
+                out.append((f"from {one_row(str(ev['source']))}", Q))
+            if ev.get("stale"):
+                out.append((f"stale?: {', '.join(one_row(str(s)) for s in ev['stale'])}", W))
         if k in ("command", "sandbox", "tool", "plan") and (found := card_non_ascii(ev)):
             out.append((f"non-ASCII characters: {', '.join(found)}", W))
         return out
@@ -918,12 +940,19 @@ class Card(Block):
             return mark(f"{base}/{run}" if base else run)
         if k == "external":
             return "▲ panel" if self.ev.get("origin") == "panel" else "▲ runs live"
-        return {"tool": "▲ runs live", "samples": "▲→⊡ from your side"}.get(k if isinstance(k, str) else None, "")
+        return {"tool": "▲ runs live", "samples": "▲→⊡ from your side", "memory": "⊡→▲ memory"}.get(k if isinstance(k, str) else None, "")
 
     def lines(self, w):
         if self.state == "auto":
-            why = "work session" if self.ev.get("work") or self.ev.get("kind") in ("finish", "retry") else \
-                "coding mode: no approval needed"
+            k = self.ev.get("kind")
+            if k == "memory_read":
+                why = "memory: read-only"
+            elif k == "memory":
+                why = "work session: deferred until session ends"
+            elif self.ev.get("work") or k in ("finish", "retry"):
+                why = "work session"
+            else:
+                why = "coding mode: no approval needed"
             return [[("  ↳ ", Q), (fit(f"{self.title()}  ({why})", w - 4), Q)]]
         role = self.STATE_ROLE.get(self.state, Q)
         inner = max(w - 4, 8)
@@ -1121,6 +1150,10 @@ class Model:
             self.ask = {"kind": kind, "ids": [i for i in ev["ids"] if isinstance(i, str)],
                         "question": f"Remove the {n} stale leftover{'s' if n != 1 else ''} marked ✗ "
                                     "(not those marked !)?"}
+        elif kind == "memory_forget" and isinstance(ev, dict) and ev.get("scope") in ("user", "project") \
+                and isinstance(ev.get("name"), str) and ev["name"]:
+            self.ask = {"kind": kind, "scope": ev["scope"], "name": ev["name"],
+                        "question": f"Forget memory {clean(ev['scope'])}/{clean(ev['name'])}?"}
 
     def feature(self, name):
         return next((f for f in self.features if f.name == name), None)
@@ -1188,7 +1221,8 @@ class Model:
         elif t == "result":
             card = self.cards.get(ev.get("id"))
             if card:
-                card.state = {"ok": "done", "stopped": "stopped", "skipped": "stopped"}.get(ev.get("status"), "error")
+                card.state = {"ok": "done", "stopped": "stopped", "skipped": "stopped",
+                              "deferred": "auto"}.get(ev.get("status"), "error")
                 card.detail = ev.get("detail") or ""
                 if isinstance(ev.get("output"), str):
                     card.output = ev["output"]
@@ -1828,7 +1862,7 @@ class Model:
             msg["edits"] = {str(n): c for n, c in edits.items()}
         self.send(msg)
 
-    def decide(self, accept, not_secret=False):
+    def decide(self, accept, not_secret=False, edited_text=None):
         """not_secret: you allowed a secret-looking read and said it holds none, so hoplon won't ask about it again
         until the file changes. An accept of a card whose drawing left something out, which you haven't viewed in
         full, is refused (False): approving what you couldn't see isn't a review."""
@@ -1850,7 +1884,11 @@ class Model:
         else:
             card.state = "accepted" if accept else "declined"
         card.changed()
-        extra = {"not_secret": True} if accept and not_secret and card.ev.get("secret") else {}
+        extra = {}
+        if accept and not_secret and card.ev.get("secret"):
+            extra["not_secret"] = True
+        if accept and isinstance(edited_text, str) and card.ev.get("kind") == "memory":
+            extra["edited_text"] = edited_text
         self.send(answer(card, "decision", decision="accept" if accept else "decline", **extra))
         return True
 
@@ -2630,11 +2668,15 @@ class App:
                 return ([[(ask["question"], W)], [("  s", A), (" save them, then quit   ", ""), ("d", A),
                                                    (" discard them and quit   ", ""), ("c", A), (" stay", "")]], None,
                         "s save, then quit · d discard and quit · c or Esc stay")
-            if ask["kind"] in ("fixtures_use", "fixtures_clear", "leftovers_clean", "not_secret"):
+            if ask["kind"] in ("fixtures_use", "fixtures_clear", "leftovers_clean", "not_secret", "memory_forget"):
                 yes = {"fixtures_use": "use them", "fixtures_clear": "delete it",
-                       "not_secret": "it holds none"}.get(ask["kind"], "remove them")
+                       "not_secret": "it holds none", "memory_forget": "forget it"}.get(ask["kind"], "remove them")
                 return ([[(ask["question"], A)], [("  y", A), (f" {yes}   ", ""), ("n", A), (" no", "")]], None,
                         f"y {yes} · n or Esc no")
+            if ask["kind"] == "memory_defer":
+                return ([[(ask["question"], W)], [("  y", A), (" save & bless   ", ""), ("e", A), (" edit first   ", ""),
+                                                   ("n", A), (" decline", "")]], None,
+                        "y save & bless · e edit · n or Esc decline")
             lines = [[(ask["question"], A)],
                      [("  y", A), (" review it in your editor, then send   ", ""), ("s", A), (" send it as it is   ", ""),
                       ("n", A), (" keep it to yourself", "")]]
@@ -2686,6 +2728,10 @@ class App:
                 return lines, None, "y send it once · a send it, and stop asking until it changes · n or Esc don't send it · v view"
             elif isinstance(c.ev.get("to"), str):
                 lines.append([(f"  Allowing sends it to the planner, at {one_row(c.ev['to'])}", W)])
+            if c.ev.get("kind") == "memory":
+                lines.append([("  y", A), (" save & bless   ", ""), ("e", A), (" edit first   ", ""),
+                              ("n", A), (" no   ", ""), ("v", A), (" view it all", "")])
+                return lines, None, "y save & bless · e edit · n or Esc decline · v view in full"
             lines.append([("  y", A), (" yes   ", ""), ("n", A), (" no   ", ""), ("v", A), (" view it all", "")])
             return lines, None, "y allow · n or Esc decline · v view in full"
         rows, cur = self.ed.view(w)
@@ -2806,6 +2852,8 @@ class App:
             if k in ("y", "Y"):
                 if self.ready(m.pending[0]):
                     m.decide(True)
+            elif k in ("e", "E") and m.pending[0].ev.get("kind") == "memory":
+                self.edit_memory_card()
             elif k in ("a", "A") and m.pending[0].ev.get("secret"):
                 if self.ready(m.pending[0]):
                     m.decide(True, not_secret=True)
@@ -3303,6 +3351,18 @@ class App:
                 m.send({"type": "not_secret", "marks": [{"path": ask["path"], "sha256": ask["sha256"]}]})
             else:
                 m.note(f"{clean(ask['path'])}: not marked")
+        elif ask["kind"] == "memory_forget":
+            m.ask = None
+            if k == "y":
+                m.send({"type": "memory", "action": "forget", "scope": ask["scope"], "name": ask["name"]})
+            else:
+                m.note(f"memory {clean(ask['scope'])}/{clean(ask['name'])}: kept")
+        elif ask["kind"] == "memory_defer":
+            mf = m.feature("memory")
+            if mf:
+                mf.answer_deferred(self, ask, k)
+            else:
+                m.ask = None
         elif ask["kind"] == "leftovers_clean":
             m.ask = None
             if k == "y":
@@ -3629,6 +3689,49 @@ class App:
             sys.stdout.write("\x1b[?2004h")
             sys.stdout.flush()
             self.scr.refresh()
+
+    def edit_markdown(self, text, title):
+        """Open Markdown memory text in the user's editor; preserves '#' headings, strips '<!--' lines."""
+        fd, path = tempfile.mkstemp(prefix="hoplon-mem-", suffix=".md")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                header = f"<!-- {one_row(title)}. Save an empty file to cancel. Lines starting with '<!--' are ignored. -->\n"
+                f.write(header + text)
+            curses.endwin()
+            sys.stdout.write("\x1b[?2004l")
+            sys.stdout.flush()
+            try:
+                rc = self.run_here(editor_argv(path))
+            except OSError as e:
+                self.m.note(f"could not start your editor: {e}", R)
+                return None
+            if rc != 0:
+                self.m.note(f"your editor exited with code {rc}; nothing was used", R)
+                return None
+            with open(path, encoding="utf-8", errors="replace") as f:
+                kept = [ln for ln in f.read().splitlines() if not ln.lstrip().startswith("<!--")]
+            out = "\n".join(kept).strip()
+            return out + "\n" if out else ""
+        finally:
+            os.unlink(path)
+            sys.stdout.write("\x1b[?2004h")
+            sys.stdout.flush()
+            self.scr.refresh()
+
+    def edit_memory_card(self):
+        """Edit a pending propose_memory card's text in $EDITOR, then accept with edited_text."""
+        card = self.m.pending[0]
+        scope, name = card.ev.get("scope", "?"), card.ev.get("name", "?")
+        edited = self.edit_markdown(str(card.ev.get("text", "")), f"Memory {scope}/{name}")
+        if edited is None:
+            return
+        if not edited.strip():
+            self.m.decide(False)
+            self.m.note(f"{card.id}: empty memory text; proposal declined")
+            return
+        card.seen = True
+        self.m.decide(True, edited_text=edited)
 
     def edit_plan(self):
         """The plan in the user's editor: delete a step's line to leave it out, change a command to approve that

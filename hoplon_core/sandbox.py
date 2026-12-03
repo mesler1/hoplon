@@ -681,7 +681,7 @@ class Sandbox:
                     if e.is_symlink():
                         continue
                     if e.is_dir():
-                        if secret_name(e.name):
+                        if secret_name(e.name) or r == ".hoplon/memory" or r.endswith("/.hoplon/memory"):
                             dirs.append(r)
                         elif e.name == ".git":
                             if self.secret_file(os.path.join(e.path, "config"), values, r + "/config"):
@@ -1419,6 +1419,7 @@ class Work:
                                     # coding mode, the conversation if the planner is elsewhere, queued attachments
         self.written = set()        # paths written or edited in the copy, from its top: checked at the end, so a
                                     # file git ignores isn't lost with the copy
+        self.pending_memories = []  # candidate memories proposed during the work session, reviewed when it ends
 
     def fresh(self, renew=False):
         """A new item or a fresh attempt: a new budget of steps. renew: the user has just spoken (a message, or the
