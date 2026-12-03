@@ -160,6 +160,7 @@ class TestBundledTriggerWords(unittest.TestCase):
         "multi-user": ("multi-user", "share"),
         "parallel-fs": ("lustre", "gpfs"),
         "rust": ("rust",),
+        "sandbox-prep": ("sandbox", "plan", "fixtures"),
         "security-review": ("security",),
         "slurm": ("slurm", "cluster"),
         "tui-testing": ("tui", "curses"),
