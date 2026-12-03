@@ -159,9 +159,12 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 endpoint or profile (none, unblessed, chan
 
 ## Searching files
 
-In coding mode the model also has `search_files`: a literal string (not a regular expression), optionally
-under a directory and only in files whose name matches a `glob` such as `*.py`, case-insensitive if it asks.
-It runs without asking, like a read, and gets back each matching line as `path:line: text`. It looks only where
-an automatic read would: hidden files and directories and symlinks are skipped, and so are binary files, files
-over the read limit and files that look like they hold secrets (it is told how many). It stops after 2000 files,
-200 matches or 5 seconds, and each line is cut to 200 characters around the match.
+`search_files` is hoplon's built-in read-only grep tool, offered alongside `read_file` and `list_dir`: it
+asks for your approval outside coding mode and runs automatically in coding mode. It searches one file or a
+directory for a literal string (default) or a regular expression (`regex: true`, with ReDoS guards against
+backreferences and nested quantifiers), optionally filtered by a filename `glob` such as `*.py`,
+case-insensitive (`ignore_case: true`), with context lines (`context: 0..5`, like `grep -C`), or file paths
+only (`files_only: true`, like `grep -l`). It looks only where an automatic read would: hidden files and
+directories and symlinks are skipped, and so are binary files, files over the read limit and files that look
+like they hold secrets (it is told how many). It stops after 2000 files, 200 matches or 5 seconds, and each
+line is cut to 200 characters around the match.

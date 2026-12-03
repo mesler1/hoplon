@@ -203,6 +203,22 @@ class Spinner:
                       f"{r.get('bytes', 0):,} bytes" if r.get("phase") == "tool" else self.label)
 
 
+def _search_label(f):
+    pat = show_exact(f.get("pattern", ""))
+    what = f"/{pat}/{'i' if f.get('ignore_case') else ''}" if f.get("regex") else pat
+    opts = []
+    if f.get("glob"):
+        opts.append(one_line(str(f["glob"]))[0])
+    if f.get("ignore_case") and not f.get("regex"):
+        opts.append("-i")
+    if f.get("context"):
+        opts.append(f"-C {f['context']}")
+    if f.get("files_only"):
+        opts.append("-l")
+    path = one_line(str(f.get("path", ".")))[0] or "."
+    return f"{what} in {path}" + (f" ({', '.join(opts)})" if opts else "")
+
+
 class TtyUI(PlainUI):
     """A human at a terminal: ask about each file proposal."""
     performs = True
@@ -255,7 +271,7 @@ class TtyUI(PlainUI):
         elif p.kind == "sandbox":
             eprint(f"  [{p.id}] {tagged(p.kind, p.fields)}sandbox, offline: {one_line(p.fields['reason'])[0]}\n    $ {show_exact(p.fields['command'])}")
         elif p.kind == "search":
-            eprint(f"  (coding mode) search {show_exact(p.fields['pattern'])} in {one_line(p.fields['path'])[0]}")
+            eprint(f"  (coding mode) search {_search_label(p.fields)}")
         elif p.kind == "log":
             eprint(f"  (log unlocked) hoplon_log {one_line(str(p.fields.get('mode', 'summary')))[0]}")
         elif p.kind == "finish":
@@ -284,6 +300,8 @@ class TtyUI(PlainUI):
                 head = f"Read {path} ({size})?"
             elif p.kind == "list":
                 head = f"List directory {path}?"
+            elif p.kind == "search":
+                head = f"Search {_search_label(f)}?"
             elif p.kind == "write":
                 if f["exists"] and f.get("undiffable"):
                     mode = f.get("mode")
