@@ -161,13 +161,15 @@ class TestReviewScreens(Tmp):
         plain = subprocess.run([sys.executable, SCRIPT, "--list-profiles"], capture_output=True, text=True, env=env,
                                stdin=subprocess.DEVNULL, timeout=30)
         self.assertNotIn(ESC, plain.stdout)
-        self.assertEqual(len(plain.stdout.splitlines()), 1)
-        self.assertIn("d\\x1b[2J\\nline2", plain.stdout)
+        p_lines = [ln for ln in plain.stdout.splitlines() if ln.startswith("p ")]
+        self.assertEqual(len(p_lines), 1)
+        self.assertIn("d\\x1b[2J\\nline2", p_lines[0])
         # A wrapper gets the value itself, JSON-encoded; escaping it for display is the wrapper's job.
         js = subprocess.run([sys.executable, SCRIPT, "--list-profiles", "--json"], capture_output=True, text=True,
                             env=env, stdin=subprocess.DEVNULL, timeout=30)
         self.assertNotIn(ESC, js.stdout)
-        self.assertEqual(json.loads(js.stdout)["profiles"][0]["description"], "d\x1b[2J\nline2")
+        p_row = next(r for r in json.loads(js.stdout)["profiles"] if r["name"] == "p")
+        self.assertEqual(p_row["description"], "d\x1b[2J\nline2")
 
     def test_http_500_body_with_escape_sequence(self):
         with FakeAPI([], status=500, error_message="boom " + ESC + "[2J\x07") as api:

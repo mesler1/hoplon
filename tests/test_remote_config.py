@@ -33,7 +33,7 @@ class TestRemoteConfigExport(Tmp):
         out = json.loads(r.stdout)
         self.assertEqual((out["endpoint_name"], out["base_path"], out["profile"]), ("test", "/v1", None))
         self.assertEqual(out["endpoint"], {"name": "test", "base_url": "https://llm.example/v1", "model": "fake-model",
-                                           "context_limit": 100000})
+                                           "context_limit": 100000, "min_interval": 1.0})
         for secret in ("SECRET_KEY_VAR", "blue-secret", "px:3128", "ca.pem"):
             self.assertNotIn(secret, r.stdout)
 

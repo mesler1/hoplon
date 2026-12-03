@@ -26,10 +26,12 @@ programs with exactly these inputs.
 ## Where a set comes from
 
 hoplon looks for tool sets in `~/.config/hoplon/tools/`, then in each directory of config.json's `tool_dirs`,
-and finally in `.hoplon/tools/` in the current project (or its git repository root), in order. The first set
-of a name it finds is the one used; a set of the same name further along is hidden by it (so home always takes
-precedence over a project copy). Skills (`.hoplon/skills/`) and panels (`.hoplon/panels/`) follow the same
-rule, and project copies still require blessing with `hoplon --bless` before they can be used.
+then in `.hoplon/tools/` in the current project (or its git repository root), and finally in hoplon's own
+shipped `tools/` directory, in order. The first set of a name it finds is the one used; a set of the same
+name further along is hidden by it (so home always takes precedence over a project or shipped copy). Skills
+(`.hoplon/skills/` and hoplon's `skills/`), panels (`.hoplon/panels/` and hoplon's `panels/`) and profiles
+(hoplon's `profiles/`) follow the same rule, and project and shipped copies still require blessing with
+`hoplon --bless` before they can be used.
 Listings say where each set was found, short, with your home as `~`: `from ~/.config/hoplon/tools/slurm`, or
 `from hoplon/tools/slurm` for the copy shipped with hoplon. A hidden copy is named on that line too: `; ~/more/slurm
 has a set of this name too, hidden`. To use the other copy, rename one of them. In remote mode the sets come from

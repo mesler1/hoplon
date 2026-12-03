@@ -691,13 +691,23 @@ class ToolSet:
 
 
 def hoplon_dir():
-    """The directory hoplon runs from, whose tools/ and panels/ are the copies shipped with it; None when that isn't
-    known (the bundle read from stdin, as in remote mode)."""
+    """The directory hoplon runs from, whose skills/, tools/, profiles/ and panels/ are the copies shipped with it;
+    None when that isn't known (the bundle read from stdin, as in remote mode)."""
     f = globals().get("__file__")
     if not isinstance(f, str):
         return None
     d = os.path.dirname(os.path.realpath(f))
     return d if os.path.isdir(os.path.join(d, "hoplon_core")) else None
+
+
+def bundled_dir(kind):
+    """The shipped directory for kind (skills, tools, profiles, panels) under hoplon's own root, or None when
+    hoplon's root isn't known (remote mode) or doesn't have that directory."""
+    top = hoplon_dir()
+    if not top:
+        return None
+    d = os.path.join(top, kind)
+    return d if not os.path.islink(d) and os.path.isdir(d) else None
 
 
 def project_hoplon_roots(cwd=None):
@@ -754,11 +764,13 @@ def source_path(path):
 
 
 def find_tool_sets(cfg):
-    """Every tool set in cfg.tool_dirs and project .hoplon/tools/, by name. The first directory that has a name
-    wins: ~/.config/hoplon/tools, then config.json's tool_dirs, then .hoplon/tools in the project. A set of the
-    same name found later is not used; the one in use lists where it is (hidden)."""
+    """Every tool set in cfg.tool_dirs, project .hoplon/tools/, and hoplon's bundled tools/, by name. The first
+    directory that has a name wins: ~/.config/hoplon/tools, then config.json's tool_dirs, then .hoplon/tools in
+    the project, then hoplon's own tools/. A set of the same name found later is not used; the one in use lists
+    where it is (hidden)."""
     seen = {}
-    for d in list(cfg.tool_dirs) + project_hoplon_dirs("tools"):
+    bundled = bundled_dir("tools")
+    for d in list(cfg.tool_dirs) + project_hoplon_dirs("tools") + ([bundled] if bundled else []):
         try:
             names = sorted(os.listdir(d))
         except OSError:
@@ -833,9 +845,11 @@ class Panel:
 
 
 def find_panels(cfg):
-    """Every panel in ~/.config/hoplon/panels/ and project .hoplon/panels/, by name (home takes precedence)."""
+    """Every panel in ~/.config/hoplon/panels/, project .hoplon/panels/, and hoplon's bundled panels/, by name
+    (home takes precedence over project, which takes precedence over bundled)."""
     seen = {}
-    for d in [os.path.join(cfg.home, "panels")] + project_hoplon_dirs("panels"):
+    bundled = bundled_dir("panels")
+    for d in [os.path.join(cfg.home, "panels")] + project_hoplon_dirs("panels") + ([bundled] if bundled else []):
         try:
             names = sorted(os.listdir(d))
         except OSError:

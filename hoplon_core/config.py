@@ -185,7 +185,8 @@ class Skill:
 
 def find_skills(cfg):
     seen = {}
-    for d in list(cfg.skill_dirs) + project_hoplon_dirs("skills"):
+    bundled = bundled_dir("skills")
+    for d in list(cfg.skill_dirs) + project_hoplon_dirs("skills") + ([bundled] if bundled else []):
         try:
             names = sorted(os.listdir(d))
         except OSError:
@@ -438,6 +439,11 @@ def _locate(cfg, kind, name):
     for path, entry in sorted(cfg.blessed().items()):
         if entry.get("kind") == kind and entry.get("name") == name and os.path.exists(path):
             return path
+    bundled = bundled_dir(kind + "s")
+    if bundled:
+        p = os.path.join(bundled, name + ".json")
+        if os.path.exists(p):
+            return os.path.abspath(p)
     return None
 
 
@@ -675,6 +681,15 @@ def list_named(cfg, kind):
     for path, entry in sorted(cfg.blessed().items()):
         if entry.get("kind") == kind and entry.get("name") not in found and os.path.exists(path):
             found[entry.get("name")] = path
+    bundled = bundled_dir(kind + "s")
+    if bundled:
+        try:
+            names = sorted(os.listdir(bundled))
+        except OSError:
+            names = []
+        for n in names:
+            if n.endswith(".json") and n[:-5] not in found:
+                found[n[:-5]] = os.path.abspath(os.path.join(bundled, n))
     rows = []
     for name, path in sorted(found.items()):
         try:
