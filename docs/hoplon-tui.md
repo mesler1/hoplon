@@ -144,8 +144,15 @@ blessed there, because the blessing happened here. Test it against a SLES contai
 stopped one if the host has rootless podman and `HOPLON_TEST_REMOTE_IMAGE`, default `docker.io/library/alpine:3`, pulled; it works in a
 `mktemp -d` directory there and removes it).
 
-Limits: the host's login shell must be POSIX-like, its sshd must allow TCP forwarding (`AllowTcpForwarding`), and
-`python3`, `python3.13` ... `python3.10` is searched in that order for 3.10 or newer (SLES: `zypper install python311`).
+Limits: the host's login shell must be POSIX-like, its sshd must allow remote TCP forwarding (`AllowTcpForwarding yes`
+or `AllowTcpForwarding remote`, and not `DisableForwarding yes`; the launcher names `AllowTcpForwarding` if the reverse
+forward is refused), and `python3`, `python3.13` ... `python3.10` is searched in that order for 3.10 or newer (SLES:
+`zypper install python311`). With `--as USER`, narrow sudoers rules work without `NOPASSWD: ALL`: the launcher checks
+`sudo -n -H -u USER -- python3*` directly (no `true`, `sh` or `test` needed) and uses that Python to check `--dir`;
+allowing `python3*` and `bash` runs both hoplon and the shell pane as `USER` (if sudoers allows only `python3*`, hoplon
+still runs as `USER` and the launcher prints a note that the shell pane needs `bash`). Password and second-factor (MFA)
+prompts happen once at the ssh master before tmux starts; subsequent commands reuse the master socket with
+`ControlMaster=no` and `BatchMode=yes`.
 Another user of that host can reach the forwarded port, which is why the token matters (SECURITY.md).
 
 ## Files that look like secrets

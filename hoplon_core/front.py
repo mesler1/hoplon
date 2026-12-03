@@ -1349,7 +1349,7 @@ Commands (on an empty buffer):
   :profile save [NAME]  save those into ~/.config/hoplon/profiles/NAME.json, blessed (NAME: a new profile)
   :merge [diff]   merge the last work session's branch into yours, once git finds no conflict; diff: look first
   :profile reload  after you edit and bless the profile: its persona from the next message on
-  :sandbox        where hoplon and your commands run: in a sandbox or on this host
+  :sandbox [shell]  where hoplon and your commands run, or open a shell in the model's sandbox
   :help           this text            :quit         leave"""
 
 
@@ -1470,7 +1470,13 @@ class Repl:
             print("  " + HOOK_BANNER.format(short_path(self.e.notifier.path)))
         print("Type :help for commands. A line with only '..' sends.")
 
-    def do_sandbox(self):
+    def do_sandbox(self, arg=""):
+        if arg == "shell":
+            self.e.sandbox_shell(":sandbox shell")
+            return
+        if arg:
+            print("usage: :sandbox or :sandbox shell")
+            return
         sb = self.e.sandbox
         print(f"hoplon runs {where_runs(sb)}")
         if sb:
@@ -1506,6 +1512,7 @@ class Repl:
                         print("  module variables:  " + ", ".join(one_line(v)[0] for v in vars_))
                     for p, why in info.get("module_skipped") or []:
                         print(f"  module skipped:    {one_line(p)[0]} ({one_line(why)[0]})")
+                print("  :sandbox shell opens an interactive shell in it (throwaway copy, secrets hidden)")
 
     def run(self):
         try:
@@ -1646,7 +1653,7 @@ class Repl:
             elif cmd == "help":
                 print(HELP)
             elif cmd == "sandbox":
-                self.do_sandbox()
+                self.do_sandbox(arg)
             elif cmd == "run":
                 self.do_run(arg)
             elif cmd == "sh":
@@ -2048,6 +2055,11 @@ def parse_args(argv):
                     help="mount loaded environment module trees read-only in sandboxed runs and pass their search paths")
     ap.add_argument("--same-path", action="store_true",
                     help="mount the project at its own host path inside sandboxed runs instead of /work")
+    ap.add_argument("--sandbox-shell", action="store_true",
+                    help="open an interactive shell in the profile's sandbox container (throwaway copy, secrets hidden)")
+    ap.add_argument("--sandbox-network", choices=("on", "off"), help=argparse.SUPPRESS)
+    ap.add_argument("--sandbox-root", metavar="DIR", help=argparse.SUPPRESS)
+    ap.add_argument("--sandbox-fixtures", metavar="DIR", help=argparse.SUPPRESS)
     ap.add_argument("--json", action="store_true", help="JSON Lines over stdio, for wrappers")
     ap.add_argument("--config-stdin", action="store_true",
                     help="with --json: read the endpoint, profile and session token from the first line of stdin "
@@ -2075,6 +2087,66 @@ def parse_args(argv):
     return ap.parse_args(argv)
 
 
+def run_sandbox_shell_cli(cfg, args):
+    """hoplon --sandbox-shell: open an interactive shell in the profile's sandbox container, started by the user."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise HoplonError("--sandbox-shell needs a terminal", EXIT_USAGE, "sandbox")
+    pname = args.profile or cfg.default_profile
+    persona = select_named(cfg, "profile", pname) if pname else None
+    if not (persona and persona.sandbox):
+        raise HoplonError("there is no sandbox: the profile has no 'sandbox'", EXIT_USAGE, "no_sandbox")
+    values = ()
+    ep_name = args.endpoint or persona.endpoint or cfg.default_endpoint
+    if ep_name:
+        try:
+            ep = select_endpoint(cfg, ep_name)
+            k = ep.key()
+            values = (k,) if k else ()
+        except HoplonError:
+            pass
+    conf = dict(persona.sandbox)
+    if args.modules:
+        conf["modules"] = True
+    if args.same_path:
+        conf["same_path"] = True
+    if args.sandbox_network is not None:
+        conf["network"] = args.sandbox_network == "on"
+    root = os.getcwd()
+    if args.sandbox_root:
+        if not os.path.isdir(args.sandbox_root):
+            raise HoplonError(f"--sandbox-root is not a directory: {args.sandbox_root}", EXIT_USAGE, "sandbox")
+        root = args.sandbox_root
+    box = Sandbox(conf, root, eprint)
+    box.display_root = os.path.realpath(os.getcwd())
+    if conf.get("modules"):
+        box.modules = detect_modules(work_target=box.work_dir)
+    box.excused = cfg.not_secret
+    box.where = where_path(sandbox_info())
+    problem = box.problem()
+    if problem:
+        raise HoplonError(f"the model's sandbox can't run here: {problem}", EXIT_USAGE, "sandbox")
+    fixtures_dir = None
+    if args.sandbox_fixtures:
+        real_fx = os.path.realpath(args.sandbox_fixtures)
+        fx_base = os.path.realpath(cfg.fixtures_dir)
+        if not _path_inside(real_fx, fx_base) or real_fx == fx_base or not os.path.isdir(real_fx):
+            raise HoplonError("invalid fixtures directory for --sandbox-shell", EXIT_USAGE, "fixtures")
+        fx = Fixtures(cfg.fixtures_dir, os.getcwd(), "shell")
+        fx.dir = real_fx
+        rows = fx.scan(values)
+        if not rows or any(r["flag"] for r in rows):
+            raise HoplonError("the samples folder failed secret checks and was not mounted", EXIT_USAGE, "fixtures")
+        fixtures_dir = real_fx
+    cfg.audit.log("sandbox_shell", source="--sandbox-shell", engine=box.engine, image=box.conf["image"],
+                  network=box.network, work_dir=box.work_dir, modules=bool(box.conf.get("modules")),
+                  fixtures=bool(fixtures_dir))
+    ran, rc, note = box.shell(values, fixtures=fixtures_dir, require_tty=True)
+    cfg.audit.log("sandbox_shell_exit", source="--sandbox-shell", ran=ran, exit=rc, note=note or None)
+    if not ran:
+        raise HoplonError(note or "the sandbox shell did not start", EXIT_USAGE, "sandbox")
+    return EXIT_OK if rc is None else rc
+
+
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if args.bundle:
@@ -2096,6 +2168,8 @@ def main(argv=None):
             if not sys.stdin.isatty():
                 raise HoplonError("--new-endpoint needs a terminal: it asks you questions", EXIT_USAGE)
             return EXIT_OK if new_endpoint(cfg) else EXIT_ERROR
+        if args.sandbox_shell:
+            return run_sandbox_shell_cli(cfg, args)
         if args.remote_config:
             if args.session:
                 raise HoplonError("--remote-config takes only -e, -p, -k and --tools", EXIT_USAGE)

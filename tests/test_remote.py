@@ -803,5 +803,334 @@ class TestVersion(Tmp):
         self.assertEqual(G.VERSION, G.full_version(G.build()))
 
 
+class TestRemoteEdgeCases(Tmp):
+    """Remote launcher checks for AllowTcpForwarding no/local, password/MFA prompts at the ssh master,
+    and --as with narrow sudoers rules (without NOPASSWD: ALL)."""
+
+    def _make_launcher_env(self, fake_bin=None, tag="0"):
+        root = self.path(f"env-{tag}")
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        home, path = make_home(root, "http://127.0.0.1:1/v1", key_env="REMOTE_EDGE_KEY")
+        bless_path(home, path)
+        runtime = tempfile.mkdtemp(prefix="hr-", dir="/tmp")
+        os.chmod(runtime, 0o700)
+        self.addCleanup(shutil.rmtree, runtime, True)
+        env = dict(os.environ, XDG_CONFIG_HOME=os.path.dirname(home), XDG_RUNTIME_DIR=runtime,
+                   REMOTE_EDGE_KEY=KEY, HOPLON_TUI_SOCKET=f"hoplon-edge-{os.getpid()}-{tag}")
+        env.pop("TMUX", None)
+        env.pop("SSH_AUTH_SOCK", None)
+        if fake_bin:
+            env["PATH"] = fake_bin + os.pathsep + env["PATH"]
+        return env, runtime
+
+    def _write_fake_tmux(self, fake_bin, dump_path):
+        """A fake tmux that satisfies version checks, dumps remote.json on start-server, and exits cleanly."""
+        p = os.path.join(fake_bin, "tmux")
+        with open(p, "w") as f:
+            f.write(f"""#!/usr/bin/env python3
+import glob, os, shutil, sys
+args = sys.argv[1:]
+if "-V" in args:
+    print("tmux 3.4")
+    sys.exit(0)
+if "has-session" in args:
+    sys.exit(1)
+if "display" in args or "split-window" in args:
+    print("%1")
+    sys.exit(0)
+if "attach" in args:
+    rt = os.environ.get("XDG_RUNTIME_DIR", "")
+    for rj in glob.glob(os.path.join(rt, "hoplon-tui.*", "remote.json")):
+        shutil.copyfile(rj, {dump_path!r})
+    sys.exit(0)
+sys.exit(0)
+""")
+        os.chmod(p, 0o755)
+
+    def _start_local_sshd(self, allow_tcp_forwarding, key_passphrase=""):
+        sshd = shutil.which("sshd") or ("/usr/sbin/sshd" if os.path.exists("/usr/sbin/sshd") else None)
+        if not (sshd and shutil.which("ssh") and shutil.which("ssh-keygen")):
+            self.skipTest("needs sshd, ssh, and ssh-keygen")
+        d = self.path("sshd-" + allow_tcp_forwarding + ("-pass" if key_passphrase else ""))
+        os.makedirs(d, mode=0o700)
+        hkey = os.path.join(d, "host_key")
+        ukey = os.path.join(d, "user_key")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", hkey], check=True)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", key_passphrase, "-f", ukey], check=True)
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        cfg = os.path.join(d, "sshd_config")
+        with open(cfg, "w") as f:
+            f.write(f"Port {port}\nListenAddress 127.0.0.1\nHostKey {hkey}\n"
+                    f"AuthorizedKeysFile {ukey}.pub\nPidFile {d}/sshd.pid\n"
+                    f"UsePAM no\nStrictModes no\nPasswordAuthentication no\n"
+                    f"AllowTcpForwarding {allow_tcp_forwarding}\n")
+        proc = subprocess.Popen([sshd, "-D", "-e", "-f", cfg], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        def _stop():
+            proc.terminate()
+            proc.wait(5)
+            proc.stdout.close()
+            proc.stderr.close()
+        self.addCleanup(_stop)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+                return port, ukey
+            except OSError:
+                if proc.poll() is not None:
+                    self.skipTest(f"local sshd exited early: {proc.stderr.read().strip()}")
+                time.sleep(0.1)
+        self.skipTest("local sshd did not listen in time")
+
+    def test_allow_tcp_forwarding_no_and_local_are_named_and_cleaned_up(self):
+        """Real unprivileged sshd with AllowTcpForwarding no and local: launcher names AllowTcpForwarding and cleans up."""
+        for mode in ("no", "local"):
+            port, ukey = self._start_local_sshd(mode)
+            env, runtime = self._make_launcher_env(tag=mode)
+            opts = ["-F", "/dev/null", "-p", str(port), "-i", ukey, "-o", "StrictHostKeyChecking=no",
+                    "-o", "UserKnownHostsFile=/dev/null", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes"]
+            r = subprocess.run([os.path.join(REPO, "tui", "hoplon-tui"), "-e", "test", "--remote", "127.0.0.1",
+                                "--", *opts], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 1, (mode, r.stderr))
+            self.assertIn("AllowTcpForwarding", r.stderr, mode)
+            self.assertEqual(os.listdir(runtime), [], f"state dir not cleaned up for AllowTcpForwarding {mode}")
+
+    def test_real_sshd_passphrase_prompt_at_master_then_no_reprompt(self):
+        """Real sshd with a passphrase-protected key: ssh -M prompts once on the PTY before tmux starts."""
+        import pty
+        import select
+        port, ukey = self._start_local_sshd("yes", key_passphrase="s3cret-passphrase")
+        fake_bin = self.path("fakebin-pass")
+        os.makedirs(fake_bin)
+        dump = self.path("remote-pass.json")
+        self._write_fake_tmux(fake_bin, dump)
+        env, runtime = self._make_launcher_env(fake_bin=fake_bin)
+        opts = ["-F", "/dev/null", "-p", str(port), "-i", ukey, "-o", "StrictHostKeyChecking=no",
+                "-o", "UserKnownHostsFile=/dev/null", "-o", "IdentitiesOnly=yes"]
+        master, slave = pty.openpty()
+        proc = subprocess.Popen([os.path.join(REPO, "tui", "hoplon-tui"), "-e", "test", "--remote", "127.0.0.1",
+                                 "--", *opts], env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        os.close(slave)
+        buf = b""
+        sent_pass = False
+        deadline = time.monotonic() + 30
+        try:
+            while time.monotonic() < deadline:
+                rlist, _, _ = select.select([master], [], [], 0.2)
+                if rlist:
+                    try:
+                        chunk = os.read(master, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    buf += chunk
+                    if not sent_pass and b"passphrase" in buf.lower():
+                        os.write(master, b"s3cret-passphrase\n")
+                        sent_pass = True
+                if proc.poll() is not None and not rlist:
+                    break
+            proc.wait(timeout=10)
+        finally:
+            os.close(master)
+        text = buf.decode("utf-8", "replace")
+        self.assertTrue(sent_pass, f"expected passphrase prompt; got:\n{text}")
+        self.assertEqual(proc.returncode, 0, text)
+        self.assertTrue(os.path.exists(dump), f"remote.json not written; got:\n{text}")
+        with open(dump) as f:
+            info = json.load(f)
+        self.assertIn("ControlMaster=no", info["ssh"])
+        self.assertIn("BatchMode=yes", info["ssh"])
+        self.assertEqual(os.listdir(runtime), [])
+
+    def _install_fake_ssh(self, fake_bin, mode, log_path):
+        """Install a fake ssh binary simulating password/MFA prompts and narrow sudoers rules."""
+        p = os.path.join(fake_bin, "ssh")
+        with open(p, "w") as f:
+            f.write(f"""#!/usr/bin/env python3
+import json, os, shlex, socket, sys
+
+MODE = {mode!r}
+LOG = {log_path!r}
+args = sys.argv[1:]
+with open(LOG, "a") as lf:
+    lf.write(json.dumps(args) + "\\n")
+
+def opt_val(flag):
+    for i, a in enumerate(args):
+        if a == flag and i + 1 < len(args):
+            return args[i + 1]
+    return None
+
+cm = opt_val("-S")
+if "-M" in args:
+    if MODE == "mfa":
+        with open("/dev/tty", "r+b", buffering=0) as tty:
+            tty.write(b"me@host's password: ")
+            pw = tty.readline().decode().strip()
+            tty.write(b"Verification code: ")
+            otp = tty.readline().decode().strip()
+        if pw != "topsecret" or otp != "654321":
+            sys.stderr.write("Permission denied (keyboard-interactive).\\n")
+            sys.exit(255)
+    # Create a real Unix socket so `[ -S "$state/cm" ]` is True in remote_cleanup
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(cm)
+    sys.exit(0)
+
+o_cmd = opt_val("-O")
+if o_cmd == "check":
+    sys.exit(0 if cm and os.path.exists(cm) else 255)
+if o_cmd == "exit":
+    if cm and os.path.exists(cm):
+        os.unlink(cm)
+    sys.exit(0)
+if o_cmd == "forward":
+    print("Allocated port 43210 for remote forward to 127.0.0.1:0")
+    sys.exit(0)
+
+# Remote command execution: last arg is the command string
+remote_cmd = args[-1]
+if MODE in ("sudo_py_only", "sudo_py_and_bash", "sudo_denied"):
+    if not remote_cmd.startswith("sudo -n -H -u svc -- "):
+        sys.stderr.write("unexpected non-sudo command\\n")
+        sys.exit(1)
+    rest = remote_cmd[len("sudo -n -H -u svc -- "):]
+    words = shlex.split(rest)
+    prog = words[0]
+    if MODE == "sudo_denied":
+        sys.stderr.write("sudo: a password is required\\n")
+        sys.exit(1)
+    allowed = {{"python3.11"}} if MODE == "sudo_py_only" else {{"python3.11", "bash"}}
+    if prog not in allowed:
+        sys.stderr.write(f"sudo: sorry, user me is not allowed to execute '{{prog}}' as svc\\n")
+        sys.exit(1)
+    if prog == "python3.11":
+        # Run with the local python3 so -I -c checks (version and os.path.isdir) execute genuinely
+        os.execv(sys.executable, [sys.executable, *words[1:]])
+    sys.exit(0)
+
+# Normal mode (e.g. mfa): run remote shell command locally
+os.execv("/bin/sh", ["/bin/sh", "-c", remote_cmd])
+""")
+        os.chmod(p, 0o755)
+
+    def test_password_and_mfa_prompts_at_ssh_master_before_tmux(self):
+        """Multi-step password + MFA prompt runs on the user's TTY before tmux; later calls never re-prompt."""
+        import pty
+        import select
+        fake_bin = self.path("fakebin-mfa")
+        os.makedirs(fake_bin)
+        log = self.path("ssh-mfa.log")
+        dump = self.path("remote-mfa.json")
+        self._install_fake_ssh(fake_bin, "mfa", log)
+        self._write_fake_tmux(fake_bin, dump)
+        env, runtime = self._make_launcher_env(fake_bin=fake_bin)
+        master, slave = pty.openpty()
+        proc = subprocess.Popen([os.path.join(REPO, "tui", "hoplon-tui"), "-e", "test", "--remote", "me@host"],
+                                env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        os.close(slave)
+        buf = b""
+        sent_pw = sent_otp = False
+        deadline = time.monotonic() + 30
+        try:
+            while time.monotonic() < deadline:
+                rlist, _, _ = select.select([master], [], [], 0.2)
+                if rlist:
+                    try:
+                        chunk = os.read(master, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    buf += chunk
+                    if not sent_pw and b"password:" in buf:
+                        os.write(master, b"topsecret\n")
+                        sent_pw = True
+                    if sent_pw and not sent_otp and b"Verification code:" in buf:
+                        os.write(master, b"654321\n")
+                        sent_otp = True
+                if proc.poll() is not None and not rlist:
+                    break
+            proc.wait(timeout=10)
+        finally:
+            os.close(master)
+        text = buf.decode("utf-8", "replace")
+        self.assertTrue(sent_pw and sent_otp, text)
+        self.assertEqual(proc.returncode, 0, text)
+        with open(log) as f:
+            calls = [json.loads(ln) for ln in f if ln.strip()]
+        # Exactly one master connection; every remote_q call passes ControlMaster=no and BatchMode=yes; forward passes ClearAllForwardings=no
+        self.assertEqual(sum(1 for c in calls if "-M" in c), 1)
+        fwd_calls = [c for c in calls if "-O" in c and "forward" in c]
+        self.assertEqual(len(fwd_calls), 1)
+        self.assertIn("ClearAllForwardings=no", fwd_calls[0])
+        remote_q_calls = [c for c in calls if "-M" not in c and "-O" not in c]
+        self.assertTrue(remote_q_calls)
+        for c in remote_q_calls:
+            self.assertIn("ControlMaster=no", c)
+            self.assertIn("BatchMode=yes", c)
+        self.assertEqual(os.listdir(runtime), [])
+
+    def test_narrow_sudoers_rules_for_as_user(self):
+        """--as works when sudoers allows only python3.11 (or python3.11 + bash) and refuses true, sh, and test."""
+        proj = self.path("proj")
+        os.makedirs(proj)
+        # 1. Sudoers allows ONLY python3.11 (refuses true, sh, test, python3, bash)
+        fake_bin = self.path("fakebin-sudo-py")
+        os.makedirs(fake_bin)
+        log = self.path("ssh-sudo-py.log")
+        dump = self.path("remote-sudo-py.json")
+        self._install_fake_ssh(fake_bin, "sudo_py_only", log)
+        self._write_fake_tmux(fake_bin, dump)
+        env, runtime = self._make_launcher_env(fake_bin=fake_bin, tag="py")
+        r = subprocess.run([os.path.join(REPO, "tui", "hoplon-tui"), "-e", "test", "--remote", "me@host",
+                            "--as", "svc", "--dir", proj], env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("allows python3.11 but not bash", r.stderr)
+        with open(dump) as f:
+            info = json.load(f)
+        self.assertEqual((info["as"], info["python"], info["dir"]), ("svc", "python3.11", proj))
+        self.assertEqual(os.listdir(runtime), [])
+        # Never invoked sudo true, sudo sh, or sudo test
+        with open(log) as f:
+            all_cmds = [json.loads(ln)[-1] for ln in f if ln.strip()]
+        for forbidden in ("sudo -n -u svc true", "-- sh -c", "-- test -d"):
+            self.assertFalse(any(forbidden in c for c in all_cmds), (forbidden, all_cmds))
+
+        # 2. Sudoers allows python3.11 AND bash: succeeds with no warning
+        fake_bin2 = self.path("fakebin-sudo-both")
+        os.makedirs(fake_bin2)
+        log2 = self.path("ssh-sudo-both.log")
+        dump2 = self.path("remote-sudo-both.json")
+        self._install_fake_ssh(fake_bin2, "sudo_py_and_bash", log2)
+        self._write_fake_tmux(fake_bin2, dump2)
+        env2, runtime2 = self._make_launcher_env(fake_bin=fake_bin2, tag="both")
+        r2 = subprocess.run([os.path.join(REPO, "tui", "hoplon-tui"), "-e", "test", "--remote", "me@host",
+                             "--as", "svc", "--dir", proj], env=env2, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=30)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertNotIn("but not bash", r2.stderr)
+        self.assertEqual(os.listdir(runtime2), [])
+
+        # 3. Sudoers requires a password: clear error naming sudo -n and cleans up
+        fake_bin3 = self.path("fakebin-sudo-deny")
+        os.makedirs(fake_bin3)
+        log3 = self.path("ssh-sudo-deny.log")
+        self._install_fake_ssh(fake_bin3, "sudo_denied", log3)
+        env3, runtime3 = self._make_launcher_env(fake_bin=fake_bin3, tag="deny")
+        r3 = subprocess.run([os.path.join(REPO, "tui", "hoplon-tui"), "-e", "test", "--remote", "me@host",
+                             "--as", "svc"], env=env3, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=30)
+        self.assertEqual(r3.returncode, 1)
+        self.assertIn("--as needs sudo to svc without a password on me@host (sudo -n)", r3.stderr)
+        self.assertIn("password is required", r3.stderr)
+        self.assertEqual(os.listdir(runtime3), [])
+
+
 if __name__ == "__main__":
     unittest.main()

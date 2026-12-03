@@ -324,6 +324,19 @@ _GUARD = ('for p in "$@"; do if [ -d "$p" ]; then [ -z "$(ls -A "$p")" ] || { ec
           'elif [ -s "$p" ]; then echo "$HOPLON_GUARD $p"; exit 97; fi; done; '
           'printf "%s\\n" "$HOPLON_GUARD"; HOME=/tmp; export HOME; c=$HOPLON_CMD; '
           'unset HOPLON_CMD HOPLON_GUARD; exec /bin/sh -c "$c"')
+# Same hidden-path guard for a user-started interactive shell (:sandbox shell / /sandbox shell / --sandbox-shell).
+_SHELL_GUARD = ('for p in "$@"; do if [ -d "$p" ]; then [ -z "$(ls -A "$p")" ] || { echo "hoplon: refused: $p was not hidden" >&2; exit 97; }; '
+                'elif [ -s "$p" ]; then echo "hoplon: refused: $p was not hidden" >&2; exit 97; fi; done; '
+                'HOME=/tmp; HISTFILE=/tmp/.sh_history; export HOME HISTFILE; '
+                'unset HOPLON_CMD HOPLON_GUARD; '
+                'if [ -x /bin/bash ]; then PS1="[sandbox] \\w\\$ " exec /bin/bash --noprofile --norc -i; '
+                'else PS1="[sandbox] $ " exec /bin/sh -i; fi')
+
+
+def _safe_term(environ=None):
+    """Sanitized TERM for interactive sandbox shells, or None."""
+    term = (os.environ if environ is None else environ).get("TERM", "")
+    return term if re.fullmatch(r"[A-Za-z0-9_.+-]{1,64}", term) else None
 
 
 FIXTURES_FILES = 200            # files one samples folder may hold
@@ -703,7 +716,7 @@ class Sandbox:
         except OSError:
             return False
 
-    def _apptainer_env(self, command, guard):
+    def _apptainer_env(self, command=None, guard=None, shell=False):
         """Environment for apptainer exec: passes HOPLON_* (and detected module vars) via APPTAINERENV_* (which
         survives --cleanenv without --env's comma-splitting) and strips any host APPTAINERENV_*/SINGULARITYENV_*
         (and proxy vars when offline)."""
@@ -717,12 +730,17 @@ class Sandbox:
             env[k] = v
         for k, v in self.modules["env"].items():
             env[f"APPTAINERENV_{k}"] = v
-        env["APPTAINERENV_HOPLON_CMD"] = command
-        env["APPTAINERENV_HOPLON_GUARD"] = guard
+        if shell:
+            term = _safe_term()
+            if term:
+                env["APPTAINERENV_TERM"] = term
+        else:
+            env["APPTAINERENV_HOPLON_CMD"] = command
+            env["APPTAINERENV_HOPLON_GUARD"] = guard
         env["APPTAINERENV_HOPLON_WHERE"] = f"{self.where}/{run_step(self.network)}"
         return env
 
-    def apptainer_argv(self, files, dirs, empty, fixtures=None, host=None, workcopy=None, worktmp=None):
+    def apptainer_argv(self, files, dirs, empty, fixtures=None, host=None, workcopy=None, worktmp=None, shell=False):
         """host: (root, mount flags) from host_root(scratch, engine="apptainer"), for a sandbox with no image."""
         wd = self.work_dir
         net = ["--net", "--network=none"] if not self.network else []
@@ -737,15 +755,18 @@ class Sandbox:
         else:
             image = os.path.expanduser(self.conf["image"])
         work = [f"--workdir={worktmp}"] if worktmp else []
+        entry = ["/bin/sh", "-c", _SHELL_GUARD, "hoplon-shell"] if shell else ["/bin/sh", "-c", _GUARD, "hoplon-guard"]
         return ([self.apptainer, "--silent", "exec", "--containall", "--cleanenv", "--no-home",
                  "--no-mount", "bind-paths,cwd", "--no-privs", f"--pwd={wd}"]
-                + work + net + limits + mounts + [image, "/bin/sh", "-c", _GUARD, "hoplon-guard"]
+                + work + net + limits + mounts + [image] + entry
                 + [f"{wd}/{p}" for p in files + dirs])
 
-    def argv(self, name, command, files, dirs, empty, guard, fixtures=None, host=None, workcopy=None, worktmp=None):
+    def argv(self, name, command, files, dirs, empty, guard, fixtures=None, host=None, workcopy=None, worktmp=None,
+             shell=False):
         """host: (root, mount flags) from host_root, for a sandbox with no image."""
         if self.engine == "apptainer":
-            return self.apptainer_argv(files, dirs, empty, fixtures, host, workcopy=workcopy, worktmp=worktmp)
+            return self.apptainer_argv(files, dirs, empty, fixtures, host, workcopy=workcopy, worktmp=worktmp,
+                                       shell=shell)
         wd = self.work_dir
         net = ["--network=none", "--http-proxy=false"] if not self.network else []
         limits = [f"--memory={self.conf['memory']}", f"--pids-limit={self.conf['pids']}"] if self.limits else []
@@ -759,13 +780,84 @@ class Sandbox:
             mounts, base, pull = host[1] + mounts, ["--rootfs", host[0]], []
         else:
             base, pull = [self.conf["image"]], ["--pull=never"]
-        return ([self.podman, "--log-level=error", "run", "--rm", f"--name={name}"] + pull + ["--init",
+        tty = ["-it"] if shell else []
+        if shell:
+            term = _safe_term()
+            env_flags = [f"--env=TERM={term}"] if term else []
+            entry = ["/bin/sh", "-c", _SHELL_GUARD, "hoplon-shell"]
+        else:
+            env_flags = [f"--env=HOPLON_CMD={command}", f"--env=HOPLON_GUARD={guard}"]
+            entry = ["/bin/sh", "-c", _GUARD, "hoplon-guard"]
+        return ([self.podman, "--log-level=error", "run", "--rm"] + tty + [f"--name={name}"] + pull + ["--init",
                  "--userns=keep-id", f"--user={os.getuid()}:{os.getgid()}", "--read-only", f"--tmpfs=/tmp:rw,size={SANDBOX_TMP},mode=1777",
                  "--cap-drop=all", "--security-opt=no-new-privileges", f"--workdir={wd}",
-                 "--env=HOME=/tmp", f"--env=HOPLON_CMD={command}", f"--env=HOPLON_GUARD={guard}",
-                 f"--env=HOPLON_WHERE={self.where}/{run_step(self.network)}"]
-                + mod_env + net + limits + mounts + base + ["/bin/sh", "-c", _GUARD, "hoplon-guard"]
+                 "--env=HOME=/tmp", f"--env=HOPLON_WHERE={self.where}/{run_step(self.network)}"]
+                + env_flags + mod_env + net + limits + mounts + base + entry
                 + [f"{wd}/{p}" for p in files + dirs])
+
+    def shell_argv(self, name, files, dirs, empty, fixtures=None, host=None, workcopy=None, worktmp=None):
+        """Interactive container argv: identical to run_in_sandbox, plus TTY and _SHELL_GUARD."""
+        return self.argv(name, "", files, dirs, empty, "", fixtures=fixtures, host=host,
+                         workcopy=workcopy, worktmp=worktmp, shell=True)
+
+    def shell(self, values=(), fixtures=None, banner=True, require_tty=True):
+        """Open an interactive shell in the same container as run_in_sandbox, started only by the user.
+        Returns (ran, exit_code_or_None, note)."""
+        if require_tty and not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return False, None, "sandbox shell needs a terminal"
+        problem = self.problem()
+        if problem:
+            return False, None, problem
+        files, dirs = self.masks(values)
+        bad = [p for p in files + dirs if any(c in p for c in ":,")]
+        if bad:
+            return False, None, f"can't hide {show_exact(bad[0])}: its name contains ':' or ','"
+        if len(files) + len(dirs) > SANDBOX_MASKS:
+            return False, None, f"more than {SANDBOX_MASKS} files look like secrets, too many to hide"
+        self.counter += 1
+        is_apptainer = self.engine == "apptainer"
+        hidden = len(files) + len(dirs)
+        if banner:
+            parts = [self.engine, box_name(self.conf), "network ON" if self.network else "offline",
+                     f"throwaway copy at {self.work_dir}"]
+            if fixtures:
+                parts.append("samples at /fixtures (ro)")
+            if self.modules["mounts"]:
+                parts.append(f"{len(self.modules['mounts'])} module tree(s) ro")
+            note = self.mask_note(hidden)
+            if note:
+                parts.append(note)
+            eprint(f"hoplon: sandbox shell ({', '.join(parts)}) — changes are discarded; exit to return")
+        with tempfile.TemporaryDirectory(prefix="hoplon-empty-") as empty, \
+                tempfile.TemporaryDirectory(prefix="hoplon-root-") as scratch:
+            host = (None if self.conf["image"]
+                    else host_root(scratch, engine=self.engine, work_dir=self.work_dir,
+                                   extra_dirs=self.modules["mounts"]))
+            workcopy = os.path.join(scratch, "work") if is_apptainer else None
+            os.chmod(empty, 0o500)
+            if is_apptainer:
+                _copy_throwaway(self.root, workcopy, set(files), set(dirs))
+            try:
+                name = f"hoplon-shell-{os.getpid()}-{self.counter}-{secrets.token_hex(6)}"
+                if is_apptainer:
+                    worktmp = os.path.join(scratch, "apttmp-shell")
+                    os.makedirs(worktmp, mode=0o700, exist_ok=True)
+                    os.chmod(worktmp, 0o700)
+                    argv = self.shell_argv(name, files, dirs, empty, fixtures=fixtures, host=host,
+                                           workcopy=workcopy, worktmp=worktmp)
+                    env = self._apptainer_env(shell=True)
+                else:
+                    argv = self.shell_argv(name, files, dirs, empty, fixtures=fixtures, host=host)
+                    env = None
+                rc = subprocess.call(argv, env=env)
+            finally:
+                if workcopy:
+                    _rmtree_force(workcopy)
+                if is_apptainer:
+                    _rmtree_force(os.path.join(scratch, "apttmp-shell"))
+        if rc == _GUARD_EXIT:
+            return False, rc, "refused: a secret-looking path was not hidden in the sandbox, so the shell did not start"
+        return True, rc, self.mask_note(hidden)
 
     def _cgroup_refused(self, rc, out):
         if self.engine == "apptainer":

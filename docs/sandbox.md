@@ -172,6 +172,21 @@ builds need toolchains loaded with `module load` (Lmod, Environment Modules, Eas
 What was mounted and which variables were passed appear on the info panel (`WHERE`) and in `:sandbox`
 / `/sandbox`. Offline isolation, secret masking, throwaway copies, and limits stay unchanged.
 
+**Opening a shell in the model's sandbox (`:sandbox shell` / `/sandbox shell`).** To inspect what
+the model's builds and tests see, you can start an interactive shell in the exact same container as
+`run_in_sandbox`:
+
+- In the REPL: `:sandbox shell`
+- In `hoplon-tui`: `/sandbox shell` (opens in a tmux popup, using the session's current network
+  setting, module trees, `same_path`, active work-session copy, and approved samples; not available
+  in remote mode)
+- From a terminal: `hoplon --sandbox-shell [-p PROFILE] [-m] [--same-path]`
+
+Only the user can start it — the model has no tool for it. It runs the same throwaway copy, secret
+masking (`_SHELL_GUARD` verifies every hidden path is empty before starting the shell), read-only
+root, and offline/network setting as `run_in_sandbox`, and records `sandbox_shell` /
+`sandbox_shell_exit` in the audit log. Changes made inside it are discarded when you exit.
+
 ## Running hoplon itself in a container (not supported)
 
 **This is not a supported way to run hoplon.** From inside `sandbox/run hoplon` hoplon can't start the model's

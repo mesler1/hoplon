@@ -125,7 +125,7 @@ if [ -n "${__hoplon_rc:-}" ]; then
     # hoplon-tui --remote: reuse its ssh connection (no new login), in its directory, as its user. sudo closes
     # the descriptors a process substitution would use, so bash makes it itself, inside the sudo.
     inner="bash -c 'exec bash --rcfile <(printf %s \"\$1\" | base64 -d) -i' hoplon-ssh $rc"
-    [ -z "${HOPLON_TUI_SSH_CM:-}" ] || via=(-S "$HOPLON_TUI_SSH_CM")
+    [ -z "${HOPLON_TUI_SSH_CM:-}" ] || via=(-S "$HOPLON_TUI_SSH_CM" -o ControlMaster=no)
     [ -z "${HOPLON_TUI_SSH_AS:-}" ] || inner="sudo -n -H -u $(printf %q "$HOPLON_TUI_SSH_AS") -- $inner"
     inner="exec $inner"
     [ -z "${HOPLON_TUI_SSH_DIR:-}" ] || inner="cd -- $(printf %q "$HOPLON_TUI_SSH_DIR") && $inner"
