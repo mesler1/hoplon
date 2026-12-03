@@ -4553,13 +4553,47 @@ class TestHoplonTui(TmuxCase):
             while time.time() < end and "⏵" in self.tmux("show", "-pv", "-t", sb_pane, "@hoplon_tabs"):
                 time.sleep(0.1)
             self.assertNotIn("⏵", self.tmux("show", "-pv", "-t", sb_pane, "@hoplon_tabs"))
-            # Switch back to chat via Alt+v (sent at terminal so tmux handles M-v binding)
+            # Switch back to chat via /view chat (with chat, sandbox, audit all open) and verify Alt+v cycles
             self.at_terminal("\x1bv")
+            end = time.time() + 5
+            while time.time() < end and self.tmux("show", "-gv", "@hoplon_conv_pane").strip() == sb_pane:
+                time.sleep(0.1)
+            self.assertNotEqual(self.tmux("show", "-gv", "@hoplon_conv_pane").strip(), sb_pane)
+            self.type("/view chat")
             end = time.time() + 5
             while time.time() < end and self.tmux("show", "-gv", "@hoplon_conv_pane").strip() != conv_pane:
                 time.sleep(0.1)
             self.assertEqual(self.tmux("show", "-gv", "@hoplon_conv_pane").strip(), conv_pane)
             self.wait_for("all done")
+
+    def test_audit_timeline_tab_in_tmux(self):
+        with FakeAPI([reply("hello from model")]) as api:
+            self.start(api, args="-e test --no-panel")
+            end = time.time() + 10
+            while time.time() < end and "audit" not in self.panes():
+                time.sleep(0.1)
+            self.assertIn("audit", self.panes())
+            conv_pane = self.panes()["hoplon"]
+            audit_pane = self.panes()["audit"]
+            self.type("hi")
+            self.wait_for("hello from model")
+            # Switch to the audit timeline tab via /audit
+            self.type("/audit")
+            end = time.time() + 10
+            while time.time() < end and self.tmux("show", "-gv", "@hoplon_conv_pane").strip() != audit_pane:
+                time.sleep(0.1)
+            self.assertEqual(self.tmux("show", "-gv", "@hoplon_conv_pane").strip(), audit_pane)
+            self.wait_for("[this session]", pane="audit")
+            self.wait_for("req fake-model", pane="audit")
+            # Toggle scope to all sessions via 's'
+            self.tmux("send-keys", "-t", audit_pane, "s")
+            self.wait_for("[all sessions]", pane="audit")
+            # Switch back to chat via /view chat
+            self.type("/view chat")
+            end = time.time() + 5
+            while time.time() < end and self.tmux("show", "-gv", "@hoplon_conv_pane").strip() != conv_pane:
+                time.sleep(0.1)
+            self.assertEqual(self.tmux("show", "-gv", "@hoplon_conv_pane").strip(), conv_pane)
 
 
 class TestConversationTabs(unittest.TestCase):

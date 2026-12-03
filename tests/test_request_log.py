@@ -440,5 +440,129 @@ class TestRateLimitPacing(Guard):
         self.assertEqual(exported["endpoint"]["min_interval"], 1.5)
 
 
+class TestAuditTimeline(Guard):
+    def setUp(self):
+        super().setUp()
+        self.proj = self.mkdir(self.home, "proj")
+        self.cfg = G.Config(self.home)
+        self.cfg.ensure()
+
+    def test_audit_page_scopes_by_pid_session_pages_and_masks(self):
+        secret = "sk-secret-key-audit-timeline-99999"
+        # Rotated .1 holds an earlier session with PID 42; current log reuses PID 42 for sess-B
+        old_rows = [
+            {"ts": "2026-12-01T10:00:00Z", "event": "start", "pid": 42, "session": "sess-A", "mode": "json"},
+            {"ts": "2026-12-01T10:05:00Z", "event": "auto_edit", "pid": 42, "path": "old.py"},
+            {"ts": "2026-12-01T11:00:00Z", "event": "start", "pid": 42, "session": "sess-B", "mode": "json"},
+            {"ts": "2026-12-01T11:02:00Z", "event": "file_op", "pid": 42, "op": "read", "path": "a.py"},
+        ]
+        cur_rows = [
+            {"ts": "2026-12-02T14:01:00Z", "event": "sandbox_exit", "pid": 42, "id": "p32",
+             "exit": 1, "seconds": 2.0, "note": f"leak {secret}"},
+            {"ts": "2026-12-02T14:02:00Z", "event": "request", "pid": 99, "session": "sess-B",
+             "model": "gpt-4o", "http": 200, "ms": 450},
+        ]
+        with open(self.cfg.audit.path + ".1", "w") as f:
+            for r in old_rows:
+                f.write(json.dumps(r) + "\n")
+        with open(self.cfg.audit.path, "w") as f:
+            for r in cur_rows:
+                f.write(json.dumps(r) + "\n")
+
+        # Session scope for sess-B excludes sess-A even though PID 42 was reused
+        p1 = self.cfg.audit.page(session_id="sess-B", scope="session", limit=2, values=(secret,))
+        self.assertEqual(p1["total"], 4)
+        self.assertTrue(p1["has_more"])
+        self.assertEqual([e["event"] for e in p1["entries"]], ["sandbox_exit", "request"])
+        self.assertNotIn(secret, json.dumps(p1["entries"]))
+        self.assertIn("[REDACTED endpoint key]", p1["entries"][0]["note"])
+        # Load older page using before=oldest_ts
+        p2 = self.cfg.audit.page(session_id="sess-B", scope="session", limit=2, before=p1["oldest_ts"],
+                                 values=(secret,))
+        self.assertFalse(p2["has_more"])
+        self.assertEqual([e["event"] for e in p2["entries"]], ["start", "file_op"])
+        self.assertTrue(all(e["session"] == "sess-B" for e in p2["entries"]))
+        # All scope includes sess-A too
+        all_p = self.cfg.audit.page(session_id="sess-B", scope="all", limit=20, values=(secret,))
+        self.assertEqual(all_p["total"], 6)
+        self.assertEqual(all_p["entries"][1]["session"], "sess-A")
+
+    def test_json_audit_message_feature_and_validation(self):
+        eng, _ = self.engine(self.proj)
+        eng.audit.log("auto_edit", id="p1", path="web/server.py")
+        inp = io.StringIO(
+            json.dumps({"type": "audit", "scope": "session"}) + "\n"
+            + json.dumps({"type": "audit", "scope": "all", "limit": 1}) + "\n"
+            + json.dumps({"type": "audit", "scope": "bogus"}) + "\n"
+        )
+        out = io.StringIO()
+        ui = G.JsonUI(inp=inp, out=out)
+        eng.ui = ui
+        G.run_json(eng, ui, None, ())
+        events = [json.loads(ln) for ln in out.getvalue().splitlines() if ln.strip()]
+        hello = next(e for e in events if e.get("type") == "hello")
+        self.assertIn("audit_log", hello["features"])
+        audits = [e for e in events if e.get("type") == "audit"]
+        self.assertEqual(len(audits), 2)
+        self.assertEqual(audits[0]["scope"], "session")
+        self.assertTrue(any(e.get("event") == "auto_edit" for e in audits[0]["entries"]))
+        self.assertEqual((audits[1]["scope"], len(audits[1]["entries"])), ("all", 1))
+        errs = [e for e in events if e.get("type") == "error"]
+        self.assertEqual(errs[0]["code"], "bad_message")
+
+    def test_audit_pane_grouping_formatting_pairing_and_ipc(self):
+        import audit_pane as AP
+        import ipc as IPC
+        entries = [
+            {"ts": "2026-12-01T09:10:00Z", "event": "start", "pid": 1, "mode": "json",
+             "endpoint": {"name": "e", "model": "m"}, "profile": "coder"},
+            {"ts": "2026-12-02T14:02:00Z", "event": "auto_edit", "pid": 1, "id": "p31", "path": "web/server.py"},
+            {"ts": "2026-12-02T14:03:00Z", "event": "sandbox_exit", "pid": 1, "id": "p32",
+             "exit": 1, "seconds": 2.0, "command": {"sha256": "deadbeef" * 8, "len": 15}},
+            {"ts": "2026-12-02T14:04:00Z", "event": "request", "pid": 1, "model": "gpt-4o",
+             "http": 429, "error_kind": "rate_limited", "retries": 1},
+        ]
+        cards = {
+            "p32": {"kind": "sandbox", "command": "pytest -q\x1b[2J", "reason": "run tests",
+                    "output": "FAIL test_x\nline 2\nline 3\nline 4\nline 5\n"},
+        }
+        days = AP.group_timeline(entries)
+        self.assertEqual(len(days), 2)
+        self.assertGreater(days[0][0], days[1][0])             # newest day first
+        latest_hkey, _, latest_items = days[0][1][0]
+        summ = AP.hour_summary([e for _, e in latest_items])
+        self.assertIn("3 entries", summ)
+        self.assertIn("1 run", summ)
+        self.assertIn("1 edit", summ)
+        self.assertIn("1 request", summ)
+        # One-line summaries
+        l_edit, _ = AP.entry_line(entries[1], cards)
+        self.assertIn("p31 edit web/server.py · auto", l_edit)
+        l_run, _ = AP.entry_line(entries[2], cards)
+        self.assertIn("p32 📦run exit 1 · 2.0 s", l_run)
+        l_429, _ = AP.entry_line(entries[3], cards)
+        self.assertIn("429 rate_limited", l_429)
+        # In-place & full modal formatting with paired card + escaping
+        compact = "\n".join(AP.format_entry(entries[2], cards, full=False))
+        self.assertIn("pytest -q\\x1b[2J", compact)
+        self.assertNotIn("\x1b", compact)
+        self.assertIn("double-click or press v", compact)
+        modal = "\n".join(AP.format_entry(entries[2], cards, full=True))
+        self.assertIn("── output ──", modal)
+        self.assertIn("line 5", modal)
+        # Unpaired command shows hash + length note instead of raw JSON
+        unpaired = "\n".join(AP.format_entry(entries[2], {}, full=False))
+        self.assertIn("15 chars", unpaired)
+        self.assertIn("deadbeef", unpaired)
+        # build_rows expands hour and entry in place + shows load-older row
+        rows = AP.build_rows(entries, {latest_hkey}, {latest_items[1][0]}, cards, 80, has_more=True)
+        rendered = "\n".join("".join(t for t, _ in segs) for segs, _ in rows)
+        self.assertIn("p32 📦run exit 1 · 2.0 s", rendered)
+        self.assertIn("pytest -q", rendered)
+        self.assertIn("Load older entries", rendered)
+        # IPC role "audit" may only send audit_fetch
+        self.assertEqual(IPC.ROLES["audit"], {"audit_fetch"})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -592,7 +592,7 @@ class JsonUI:
                 self.queue_attach(msg)
             elif t == "attach_image":
                 self.queue_image(msg)
-            elif t in ("trace", "system"):
+            elif t in ("trace", "system", "audit"):
                 inspect(self.engine, self, msg)
             elif t in ("shell_run", "shell_run_exit"):
                 log_shell_event(self.engine, self, msg)
@@ -1771,11 +1771,30 @@ def read_attachment(path):
 # JSON mode driver
 
 def inspect(engine, ui, msg):
-    """trace and system: what was sent to the endpoint and what came back, or what the next request will
-    carry besides the conversation. Read only, so allowed while proposals are pending."""
+    """trace, system, and audit: read-only inspection, so allowed while proposals are pending."""
     if msg.get("type") == "system":
         ui.emit({"type": "system", "system": engine.system()["content"], "tools": engine.tools(),
                  "model": engine.endpoint.model, "params": getattr(engine.client, "params", {})})
+        return
+    if msg.get("type") == "audit":
+        scope = msg.get("scope", "session")
+        if scope not in ("session", "all"):
+            ui.error("audit 'scope' must be \"session\" or \"all\"", "bad_message")
+            return
+        limit = msg.get("limit", AUDIT_PAGE_DEFAULT)
+        if type(limit) is not int or not 1 <= limit <= AUDIT_PAGE_MAX:
+            ui.error(f"audit 'limit' must be a whole number from 1 to {AUDIT_PAGE_MAX}", "bad_message")
+            return
+        before = msg.get("before")
+        if before is not None and (not isinstance(before, str) or len(before) > 64):
+            ui.error("audit 'before' must be an ISO timestamp string", "bad_message")
+            return
+        page = engine.audit.page(session_id=engine.session.id, scope=scope, limit=limit, before=before,
+                                 values=engine.secrets())
+        ev = {"type": "audit", "scope": scope, "session": engine.session.id, **page}
+        if before:
+            ev["append"] = True
+        ui.emit(ev)
         return
     trace = list(getattr(engine.client, "trace", []))
     lo, hi = msg.get("from"), msg.get("to")
@@ -1836,7 +1855,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                           "unregister_tools", "profile", "merge",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
                           "models", "tool_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress",
-                          "shell_run", "auto_compact", "log", "run_output"],
+                          "shell_run", "auto_compact", "log", "run_output", "audit_log"],
              "endpoint": engine.endpoint.info(), "context": engine.context_info(),
              "profile": dict({"name": engine.profile.name, "description": engine.profile.description},
                              **({"layout": engine.profile.layout} if engine.profile.layout else {}))
@@ -1974,7 +1993,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                          "redacted": counts, "sha256": digest})
             except (ValueError, OSError) as err:
                 ui.error(f"cannot read {path}: {err}", "bad_path", path=path)
-        elif t in ("trace", "system"):
+        elif t in ("trace", "system", "audit"):
             inspect(engine, ui, msg)
         elif t in ("shell_run", "shell_run_exit"):
             log_shell_event(engine, ui, msg)

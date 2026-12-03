@@ -100,6 +100,7 @@ touch the system, and each part uses only the parts before it.
 | Credentials in `base_url` are refused | `client.py: Endpoint.__init__` | `test_audit_claims.TestAuditClaims.test_credentials_in_base_url_are_refused` |
 | The key is masked under any variable name | `gate.py: Gate.secrets`<br>`base.py: redact` | `test_masking.TestEndpointKey.test_masked_under_an_unknown_variable_name` |
 | The key is masked in wrapper attachments | `front.py: JsonUI.queue_attach` | `test_masking.TestEndpointKey.test_json_attach` |
+| Audit log pages sent to the timeline tab are masked against session secrets | `base.py: Audit.page` | `test_request_log.TestAuditTimeline.test_audit_page_scopes_by_pid_session_pages_and_masks` |
 
 ## 5. Unexpected code execution and sandbox escape
 

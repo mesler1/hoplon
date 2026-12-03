@@ -29,6 +29,7 @@ ROLES = {
     "panel": {"coding", "skill", "skills", "command"},
     "menu": {"share", "menu", "mark", "tabs", "tab"},
     "sandbox": set(),        # watching only: live view of sandboxed runs never sends anything back
+    "audit": {"audit_fetch"},  # audit timeline tab may only request audit log pages (scope/refresh/older)
     "files": set(),          # the files feature adds what this pane may ask for
     "pipe": set(),           # hoplon-share in the shell pane; the shared feature adds what it may send
 }

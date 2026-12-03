@@ -164,21 +164,23 @@ a project's test fixtures, full of fake keys, into the sandbox. A name that is a
 (`.env`, `id_rsa`, `*.key`) can't be marked. A sandboxed run's card says how many files your list let
 through.
 
-## Conversation tabs and live sandbox view
+## Conversation tabs: live sandbox view and audit timeline
 
-When a profile has a working sandbox, the conversation column gets tabs using the same tab bar as the right column:
-`chat` (the conversation) and `sandbox` (a live, watch-only view of the model's sandboxed runs).
+The conversation column uses the same tab bar as the right column:
+`chat` (the conversation), `audit` (the audit log timeline), and `sandbox` (when the profile has a working sandbox).
 
-- **Switch tabs** with `/view` (next tab), `/view chat` or `/view sandbox`, `Alt+v`, or a click on the conversation
-  column's top border.
-- **Live output:** each `run_in_sandbox` run — and each work-session item check or profile test — appears as it runs
-  with its command, work item number (when in a work session), masked output as it arrives, and exit code. Earlier runs
-  stay in scrollback; scroll with `↑`/`↓`, `PgUp`/`PgDn`, `g`/`G`, or the mouse wheel (scrolling up pauses auto-follow
-  until you return to the bottom).
-- **Watching only & masked first:** the sandbox tab connects on a receive-only IPC role, so nothing typed there reaches
-  the container, hoplon, or the model. The core masks secrets before sending `run_output` events.
-- **Running indicator:** while a run is going, the `sandbox` tab shows a `⏵` badge in the tab strip so you can see it
-  from `chat`; it keeps collecting while hidden.
+- **Switch tabs** with `/view` (next tab), `/view chat`, `/view sandbox`, `/view audit` (or `/audit`), `Alt+v`, or a
+  click on the conversation column's top border.
+- **Live sandbox tab:** each `run_in_sandbox` run — and each work-session item check or profile test — appears as it
+  runs with its command, work item number (when in a work session), masked output as it arrives, and exit code. Earlier
+  runs stay in scrollback; scroll with `↑`/`↓`, `PgUp`/`PgDn`, `g`/`G`, or the mouse wheel (scrolling up pauses
+  auto-follow until you return to the bottom). It connects on a receive-only IPC role, so nothing typed there reaches
+  the container, hoplon, or the model, and shows a `⏵` badge in the tab strip while a run is going.
+- **Audit timeline tab (`/audit`):** shows hoplon's audit log grouped by day and hour with entry counts and kind
+  breakdowns (works in remote mode too via hoplon's `audit` message). Click or press `Enter` on an hour to expand its
+  one-line entries, click or press `Enter` on an entry to expand formatted details in place (paired with this session's
+  proposal cards for readable commands and output), or double-click / press `v` for a full-screen modal popup. Press `s`
+  (or click the top header) to switch between this session and all sessions, `r` to refresh, and `m` to load older pages.
 
 ## The right column
 
