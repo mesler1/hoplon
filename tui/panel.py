@@ -64,6 +64,18 @@ def view(st, w, sel):
         add([("model's runs  ", Q), ("⊡ sandboxed · ", D),
              (fit("ONLINE" if run.get("network") else "offline", V - 14), W if run.get("network") else D)])
         add([(" " * L, ""), (fit(clean(run.get("image") or "this host's OS"), V), Q)])
+        if run.get("same_path") and run.get("work_dir"):
+            add([(" " * L, ""), (fit("path: " + clean(run["work_dir"]), V), Q)])
+        if run.get("modules"):
+            mounts = run.get("module_mounts") or []
+            if mounts:
+                add([(" " * L, ""), (fit(f"modules (ro): {len(mounts)} {'tree' if len(mounts) == 1 else 'trees'}", V), Q)])
+                for mdir in mounts[:3]:
+                    add([(" " * L, ""), (fit("  " + clean(mdir), V), Q)])
+                if len(mounts) > 3:
+                    add([(" " * L, ""), (fit(f"  … +{len(mounts) - 3} more (/sandbox)", V), Q)])
+            else:
+                add([(" " * L, ""), (fit("modules: none detected", V), Q)])
         add([(" " * L, ""), (fit("each run asks · /network" if run.get("network") else "/network switches", V), Q)])
     else:
         add([("model's runs  ", Q), (fit("none: they're only proposed", V), Q)])

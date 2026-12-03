@@ -152,6 +152,26 @@ supported (`"engine": "podman"`, `"apptainer"`, or `"auto"`). With `"auto"`, hop
 for local `.sif` or path images and otherwise prefers podman, falling back to Apptainer if podman is
 not installed.
 
+**Matching your environment (`modules` and `same_path`, opt-in).** On a cluster or workstation where
+builds need toolchains loaded with `module load` (Lmod, Environment Modules, EasyBuild), a profile's
+`"sandbox"` can opt in to two settings (both `false` by default, or switched on for one session with
+`-m` / `--modules` and `--same-path` on `hoplon` or `hoplon-tui`):
+
+- `"modules": true` (`-m` / `--modules`): detects loaded module package trees from `PATH`,
+  `LD_LIBRARY_PATH`, `LIBRARY_PATH`, `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
+  `PKG_CONFIG_PATH`, `CMAKE_PREFIX_PATH`, `MANPATH`, and `HOPLON_MODULE_ROOTS` (colon-separated whole
+  trees such as `/apps`). Each directory is checked (never `$HOME`, `/proc`, `/sys`, `/dev`, `/run`,
+  world-writable directories, or sandbox-owned mountpoints), mounted read-only at its own path, and
+  only search-path entries inside `/usr`, `/etc`, or those mounted trees (plus root variables such as
+  `EBROOT*`, `MKLROOT`, `CUDA_HOME`) are passed into the container. With a container image, module
+  trees are mounted only if the user opted in and work when the image's OS matches the host's.
+- `"same_path": true` (`--same-path`): mounts the project (or in a work session, the private copy) at
+  the project's own host path instead of `/work` so compiler errors, stack traces, and generated paths
+  match outside the sandbox.
+
+What was mounted and which variables were passed appear on the info panel (`WHERE`) and in `:sandbox`
+/ `/sandbox`. Offline isolation, secret masking, throwaway copies, and limits stay unchanged.
+
 ## Running hoplon itself in a container (not supported)
 
 **This is not a supported way to run hoplon.** From inside `sandbox/run hoplon` hoplon can't start the model's

@@ -3880,6 +3880,10 @@ def parse_args(argv):
     ap.add_argument("--coding", action="store_true", help="let the model read and list files here without asking")
     ap.add_argument("--coding-anywhere", action="store_true",
                     help="--coding, also where it is normally refused; hoplon says what that exposes")
+    ap.add_argument("-m", "--modules", action="store_true",
+                    help="mount loaded environment module trees read-only in sandboxed runs and pass their search paths")
+    ap.add_argument("--same-path", action="store_true",
+                    help="mount the project at its own host path inside sandboxed runs instead of /work")
     ap.add_argument("--no-panel", action="store_true", help="start without the info panel (/panel shows it)")
     ap.add_argument("--files", action="store_true", help="start with the file tree shown (/files shows or hides it)")
     ap.add_argument("--remote", metavar="[USER@]HOST",
@@ -3923,6 +3927,10 @@ def hoplon_args(a):
         out.append("--coding-anywhere")
     elif a.coding:
         out.append("--coding")
+    if a.modules:
+        out.append("--modules")
+    if a.same_path:
+        out.append("--same-path")
     return out
 
 

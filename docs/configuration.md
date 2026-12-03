@@ -101,7 +101,6 @@ tools/man/                  read-only manual page tools: man -k, man -f, man [se
 tools/slurm/                read-only Slurm tools: sinfo, squeue, scontrol show, sacct
 tools/systemd/              read-only systemd tools: systemctl status/list/failed/timers, journalctl
 sandbox/run                podman sandbox for the tests (running hoplon in it is not supported), on this machine's OS
-sandbox/hooks/modules.sh   sandbox hook: makes loaded environment modules work inside the sandbox
 hooks/notify-desktop       example notify hook: a desktop notification when hoplon waits for you
 tests/                     offline suite, live endpoint test, harness self-check
 ```

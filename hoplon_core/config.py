@@ -397,6 +397,10 @@ class Profile:
             if b["network"]:
                 lines.append("  [!] the sandbox starts with the network ON: code the model writes could send your "
                              "project anywhere, so each run asks first")
+            if b.get("modules"):
+                lines.append("  [!] sandbox mounts your loaded module trees read-only and passes their search paths")
+            if b.get("same_path"):
+                lines.append("  sandbox:  mounts the project at its own host path instead of /work")
         if self.live_timeout is not None:
             lines.append(f"  live:     {f'{self.live_timeout} s' if self.live_timeout else 'NO'} time limit for commands "
                          "that run outside the sandbox (live_timeout)")

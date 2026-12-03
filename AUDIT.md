@@ -113,6 +113,7 @@ touch the system, and each part uses only the parts before it.
 | No network, capabilities dropped, read-only root | `sandbox.py: Sandbox.argv` | `test_sandbox_runner.TestArgv.test_offline` |
 | Apptainer runs contained, offline, without host home, bind paths, or privileges | `sandbox.py: Sandbox.apptainer_argv` | `test_sandbox_runner.TestApptainer.test_apptainer_argv_isolation` |
 | Apptainer uses a throwaway copy without secret bytes, never mounting the real project | `sandbox.py: _copy_throwaway` | `test_sandbox_runner.TestApptainer.test_throwaway_copy_hides_secrets_and_protects_project` |
+| Opt-in module mounts are read-only and refuse home, kernel/session, and world-writable trees | `sandbox.py: detect_modules` | `test_sandbox_runner.TestModulesAndSamePath.test_detect_modules_enforces_security_boundaries` |
 | Secret names and contents are covered | `sandbox.py: Sandbox.masks` | `test_sandbox_runner.TestMasks.test_secret_names_and_contents_are_hidden` |
 | The guard refuses a run if a secret is still there | `sandbox.py: Sandbox.run` | `test_sandbox_runner.TestRun.test_guard_refuses_when_a_secret_is_still_there` |
 | Live sandbox output is masked before leaving the core, and capped | `sandbox.py: Sandbox.run` | `test_sandbox_runner.TestRun.test_live_output_is_masked_and_rate_limited` |

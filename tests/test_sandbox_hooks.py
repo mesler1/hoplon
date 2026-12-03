@@ -1,4 +1,4 @@
-"""Tests for the sandbox hooks in sandbox/run and for sandbox/hooks/modules.sh. podman is a fake
+"""Tests for the sandbox hooks in sandbox/run. podman is a fake
 that logs what it was given. Run: python3 -m unittest discover -s tests"""
 
 import os
@@ -11,7 +11,6 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 RUN = os.path.join(ROOT, "sandbox", "run")
-MODULES = os.path.join(ROOT, "sandbox", "hooks", "modules.sh")
 BASH = shutil.which("bash") or "/bin/bash"
 
 FAKE_PODMAN = """#!/bin/sh
@@ -441,121 +440,6 @@ class TestEnvRequests(SandboxCase):
                 self.assertIn(f"{d}:{d}:ro", args)
                 self.assertIn("FOO_ROOT", args)
                 self.assertNotIn("secret", "\n".join(args))
-
-
-def make_modules(case):
-    """A fake module tree: T/apps/gcc/13/{bin,lib64}, T/apps/openmpi/4/bin, a home bin directory."""
-    t = case.p("t")
-    for rel in ("apps/gcc/13/bin", "apps/gcc/13/lib64", "apps/gcc/13/lib/pkgconfig",
-                "apps/openmpi/4/bin", "apps/openmpi/4/share/man", "apps/tool", "home/mybin", "elsewhere"):
-        os.makedirs(os.path.join(t, rel))
-    return t
-
-
-class TestModulesHook(SandboxCase):
-    def setUp(self):
-        super().setUp()
-        self.t = make_modules(self)
-        self.home = os.path.join(self.t, "home")
-        t = self.t
-        self.env = {
-            "PATH": ":".join([f"{t}/apps/gcc/13/bin", f"{t}/apps/openmpi/4/bin", "relative/bin", "",
-                              f"{t}/home/mybin", f"{t}/apps/gcc/13/bin", "/usr/bin", "/etc"]),
-            "LD_LIBRARY_PATH": f"{t}/apps/gcc/13/lib64:{t}/apps/openmpi/4/bin",
-            "MANPATH": f"{t}/apps/openmpi/4/share/man:/usr/share/man",
-            "PKG_CONFIG_PATH": f"{t}/apps/gcc/13/lib/pkgconfig",
-            "EBROOTGCC": f"{t}/apps/gcc/13",
-            "OTHER_ROOT": f"{t}/elsewhere",
-            "USRVAR": "/usr/share",
-            "LISTVAR": f"{t}/apps/gcc/13:{t}/apps/gcc/13/bin",
-            "HOME": self.home,
-        }
-
-    def modules(self, env=None):
-        e = dict(self.env, **(env or {}))
-        return subprocess.run([BASH, MODULES, "selfcheck"], env=e, capture_output=True, text=True,
-                              timeout=60, stdin=subprocess.DEVNULL)
-
-    def test_script_is_executable(self):
-        self.assertTrue(os.stat(MODULES).st_mode & stat.S_IXUSR)
-
-    def test_requests(self):
-        t = self.t
-        r = self.modules()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stderr, "")
-        self.assertEqual(r.stdout.splitlines(), [
-            f"ro {t}/apps/gcc/13",
-            f"ro {t}/apps/openmpi/4",
-            "path PATH", "path LD_LIBRARY_PATH", "path PKG_CONFIG_PATH", "path MANPATH",
-            "env EBROOTGCC",
-        ])
-
-    def test_module_roots_cover_their_entries(self):
-        t = self.t
-        r = self.modules({"HOPLON_MODULE_ROOTS": f"{t}/apps:/:{t}/missing:relative"})
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(), [
-            f"ro {t}/apps",
-            "path PATH", "path LD_LIBRARY_PATH", "path PKG_CONFIG_PATH", "path MANPATH",
-            "env EBROOTGCC",
-        ])
-
-    def test_root_does_not_hide_entries_outside_it(self):
-        t = self.t
-        r = self.modules({"HOPLON_MODULE_ROOTS": f"{t}/apps/openmpi", "PATH": f"{t}/apps/gcc/13/bin:/usr/bin",
-                          "LD_LIBRARY_PATH": "", "MANPATH": "", "PKG_CONFIG_PATH": ""})
-        self.assertEqual(r.stdout.splitlines(), [
-            f"ro {t}/apps/openmpi", f"ro {t}/apps/gcc/13", "path PATH", "env EBROOTGCC"])
-
-    def test_entry_without_a_known_leaf_is_its_own_prefix(self):
-        t = self.t
-        r = self.modules({"PATH": f"{t}/apps/tool:/usr/bin", "LD_LIBRARY_PATH": "", "MANPATH": "",
-                          "PKG_CONFIG_PATH": ""})
-        self.assertEqual(r.stdout.splitlines(), [f"ro {t}/apps/tool", "path PATH"])
-
-    def test_never_asks_for_root_or_a_top_level_directory(self):
-        r = self.modules({"PATH": "/tmp:/:/usr/bin", "LD_LIBRARY_PATH": "", "MANPATH": "",
-                          "PKG_CONFIG_PATH": "", "EBROOTGCC": "/tmp"})
-        self.assertEqual(r.stdout.splitlines(), ["path PATH"])
-
-    def test_nothing_set_prints_nothing(self):
-        r = subprocess.run([BASH, MODULES], env={"HOME": self.home},
-                           capture_output=True, text=True, timeout=60)
-        self.assertEqual((r.returncode, r.stdout), (0, ""))
-
-    def test_refused_names_are_never_printed(self):
-        t = self.t
-        r = self.modules({"LD_PRELOAD": f"{t}/apps/gcc/13/lib64/x", "PYTHONPATH": f"{t}/apps/gcc/13",
-                          "XDG_CONFIG_HOME": f"{t}/apps/gcc/13", "HOPLON_SANDBOX": f"{t}/apps/gcc/13",
-                          "LD_AUDIT": f"{t}/apps/gcc/13", "bad-name": f"{t}/apps/gcc/13"})
-        self.assertEqual(r.stdout.splitlines()[-1], "env EBROOTGCC")
-        self.assertNotIn("env LD_", r.stdout)
-        self.assertNotIn("PYTHONPATH", r.stdout)
-        self.assertNotIn("bad-name", r.stdout)
-
-    def test_end_to_end_through_the_launcher(self):
-        t = self.t
-        os.symlink(MODULES, os.path.join(self.hooks, "modules.sh"))
-        fake_dir = os.path.dirname(self.bin)
-        env = dict(self.env)
-        env["PATH"] = self.bin + os.pathsep + env["PATH"]
-        env["MANPATH"] = ""
-        r = self.run_sandbox(env=env, log_vars="PATH EBROOTGCC LD_LIBRARY_PATH")
-        args, penv = self.ok(r)
-        for d in (f"{t}/apps/gcc/13", f"{t}/apps/openmpi/4"):
-            self.assertIn(f"{d}:{d}:ro", args)
-        self.assertIn(f"-e EBROOTGCC", " ".join(args))
-        self.assertEqual(penv["EBROOTGCC"], f"{t}/apps/gcc/13")
-        self.assertEqual(penv["LD_LIBRARY_PATH"], f"{t}/apps/gcc/13/lib64:{t}/apps/openmpi/4/bin")
-        parts = penv["PATH"].split(":")
-        self.assertEqual(parts[:3], [self.bin, f"{t}/apps/gcc/13/bin", f"{t}/apps/openmpi/4/bin"])
-        self.assertNotIn("", parts)
-        self.assertNotIn("relative/bin", parts)
-        self.assertNotIn(f"{t}/home/mybin", parts)
-        self.assertIn("sandbox/run: hook modules.sh: ro ", r.stderr)
-        self.assertNotIn(f"{t}/apps/gcc/13/bin:", " ".join(args))
-        self.assertNotIn(fake_dir + "/zzz", args)
 
 
 class TestTightening(SandboxCase):

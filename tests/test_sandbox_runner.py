@@ -953,5 +953,167 @@ class TestRealApptainerHostOS(Tmp):
             self.assertEqual(f.read(), "hi\n")
 
 
+class TestModulesAndSamePath(Tmp):
+    def _make_tree(self):
+        t = os.path.realpath(self.path("cluster"))
+        for rel in ("apps/gcc/13/bin", "apps/gcc/13/lib64", "apps/gcc/13/lib/pkgconfig",
+                    "apps/openmpi/4/bin", "apps/openmpi/4/share/man", "apps/tool",
+                    "apps/writable/bin", "home/mybin", "elsewhere", "proj"):
+            p = os.path.join(t, rel)
+            os.makedirs(p, exist_ok=True)
+            os.chmod(p, 0o755)
+        for parent in (t, os.path.join(t, "apps"), os.path.join(t, "apps/gcc"),
+                       os.path.join(t, "apps/gcc/13"), os.path.join(t, "apps/openmpi"),
+                       os.path.join(t, "apps/openmpi/4")):
+            os.chmod(parent, 0o755)
+        os.chmod(os.path.join(t, "apps/writable"), 0o777)
+        return t
+
+    def test_config_validation_and_profile_summary(self):
+        c = conf()
+        self.assertEqual((c["modules"], c["same_path"]), (False, False))
+        c2 = conf(modules=True, same_path=True, image=None)
+        self.assertEqual((c2["modules"], c2["same_path"]), (True, True))
+        for bad in ({"modules": "yes"}, {"modules": 1}, {"same_path": "yes"}, {"same_path": 1}):
+            with self.assertRaises(G.HoplonError, msg=bad):
+                conf(**bad)
+        text, _ = G.Profile({"name": "hpc", "coding": True,
+                             "sandbox": {"modules": True, "same_path": True}}, "hpc.json").summary()
+        self.assertIn("loaded module trees read-only", text)
+        self.assertIn("its own host path instead of /work", text)
+
+    def test_detect_modules_infers_prefixes_roots_and_vars(self):
+        t = self._make_tree()
+        env = {
+            "HOME": f"{t}/home",
+            "PATH": ":".join([f"{t}/apps/gcc/13/bin", f"{t}/apps/openmpi/4/bin", "relative/bin", "",
+                              f"{t}/home/mybin", f"{t}/apps/gcc/13/bin", "/usr/bin"]),
+            "LD_LIBRARY_PATH": f"{t}/apps/gcc/13/lib64:{t}/apps/openmpi/4/bin",
+            "MANPATH": f"{t}/apps/openmpi/4/share/man:/usr/share/man",
+            "PKG_CONFIG_PATH": f"{t}/apps/gcc/13/lib/pkgconfig",
+            "EBROOTGCC": f"{t}/apps/gcc/13",
+            "MKLROOT": f"{t}/apps/openmpi/4",
+            "OTHER_ROOT": f"{t}/elsewhere",
+            "USRVAR": "/usr/share",
+            "LISTVAR": f"{t}/apps/gcc/13:{t}/apps/gcc/13/bin",
+            "LD_PRELOAD": f"{t}/apps/gcc/13/lib64",
+            "LD_AUDIT": f"{t}/apps/gcc/13/lib64",
+            "PYTHONPATH": f"{t}/apps/gcc/13",
+            "XDG_CONFIG_HOME": f"{t}/apps/gcc/13",
+            "HOPLON_SANDBOX": f"{t}/apps/gcc/13",
+            "APPTAINERENV_X": f"{t}/apps/gcc/13",
+        }
+        res = G.detect_modules(env)
+        self.assertEqual(res["mounts"], [f"{t}/apps/gcc/13", f"{t}/apps/openmpi/4"])
+        self.assertEqual(res["env"]["EBROOTGCC"], f"{t}/apps/gcc/13")
+        self.assertEqual(res["env"]["MKLROOT"], f"{t}/apps/openmpi/4")
+        self.assertEqual(res["env"]["LD_LIBRARY_PATH"], f"{t}/apps/gcc/13/lib64:{t}/apps/openmpi/4/bin")
+        self.assertEqual(res["env"]["PKG_CONFIG_PATH"], f"{t}/apps/gcc/13/lib/pkgconfig")
+        self.assertIn(f"{t}/apps/gcc/13/bin", res["env"]["PATH"].split(":"))
+        self.assertNotIn("relative/bin", res["env"]["PATH"].split(":"))
+        self.assertNotIn(f"{t}/home/mybin", res["env"]["PATH"].split(":"))
+        for bad_var in ("OTHER_ROOT", "USRVAR", "LISTVAR", "LD_PRELOAD", "LD_AUDIT",
+                        "PYTHONPATH", "XDG_CONFIG_HOME", "HOPLON_SANDBOX", "APPTAINERENV_X", "HOME"):
+            self.assertNotIn(bad_var, res["env"])
+        # HOPLON_MODULE_ROOTS mounts the whole tree once and covers its sub-packages
+        res_root = G.detect_modules(dict(env, HOPLON_MODULE_ROOTS=f"{t}/apps:/:relative"))
+        self.assertEqual(res_root["mounts"], [f"{t}/apps"])
+        self.assertEqual(res_root["env"]["EBROOTGCC"], f"{t}/apps/gcc/13")
+
+    def test_detect_modules_enforces_security_boundaries(self):
+        t = self._make_tree()
+        env = {
+            "HOME": f"{t}/home",
+            "HOPLON_MODULE_ROOTS": ":".join([f"{t}/apps/writable", f"{t}/home", "/proc", "/dev", "/sys", "/run", "/tmp", "/"]),
+            "PATH": ":".join([f"{t}/apps/writable/bin", f"{t}/home/mybin", f"{t}/proj", "/usr/bin"]),
+        }
+        res = G.detect_modules(env, work_target=f"{t}/proj")
+        self.assertEqual(res["mounts"], [])
+        self.assertTrue(any("writable by other users" in why for _, why in res["skipped"]))
+        self.assertNotIn(f"{t}/apps/writable/bin", res["env"].get("PATH", "").split(":"))
+        self.assertNotIn(f"{t}/home/mybin", res["env"].get("PATH", "").split(":"))
+
+    def test_same_path_podman_and_apptainer_argv_and_work_session(self):
+        t = self._make_tree()
+        proj = f"{t}/proj"
+        copy_wd = os.path.realpath(self.path("workcopy"))
+        os.makedirs(copy_wd, exist_ok=True)
+        env = {"HOME": f"{t}/home", "PATH": f"{t}/apps/gcc/13/bin:/usr/bin", "EBROOTGCC": f"{t}/apps/gcc/13"}
+        # Podman host-OS mode with modules + same_path
+        with mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "none"}), \
+                mock.patch.object(G.shutil, "which", side_effect=lambda n: f"/usr/bin/{n}" if n == "podman" else None):
+            box = G.Sandbox(conf(image=None, modules=True, same_path=True), proj, lambda m: None, environ=env)
+            self.assertIsNone(box.problem())
+            self.assertEqual(box.work_dir, proj)
+            host = G.host_root(self.path("hr"), engine="podman", work_dir=box.work_dir,
+                               extra_dirs=box.modules["mounts"])
+            self.assertTrue(os.path.isdir(os.path.join(host[0], proj.lstrip("/"))))
+            self.assertTrue(os.path.isdir(os.path.join(host[0], f"{t}/apps/gcc/13".lstrip("/"))))
+            argv = box.argv("h-1", "gcc --version", [".env"], [], "/tmp/e", "g1", host=host)
+            self.assertIn(f"--volume={proj}:{proj}:O", argv)
+            self.assertIn(f"--workdir={proj}", argv)
+            self.assertIn(f"--volume=/dev/null:{proj}/.env:ro", argv)
+            self.assertIn(f"--volume={t}/apps/gcc/13:{t}/apps/gcc/13:ro", argv)
+            self.assertIn(f"--env=EBROOTGCC={t}/apps/gcc/13", argv)
+            self.assertEqual(argv[-1], f"{proj}/.env")
+            # Work session: copy_wd mounted at display_root (the project's real path!)
+            box.root = copy_wd
+            w_argv = box.argv("h-2", "make", [], [], "/tmp/e", "g2", host=host)
+            self.assertIn(f"--volume={copy_wd}:{proj}:O", w_argv)
+            self.assertIn(f"--workdir={proj}", w_argv)
+            # Dangerous system paths refused for same_path
+            bad_box = G.Sandbox(conf(image=None, same_path=True), "/usr/local", lambda m: None, environ=env)
+            self.assertIn("overlaps a system or sandbox directory", bad_box.problem() or "")
+        # Apptainer host-OS mode with modules + same_path
+        with mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "none"}), \
+                mock.patch.object(G.shutil, "which", side_effect=lambda n: f"/usr/bin/{n}" if n == "apptainer" else None):
+            abox = G.Sandbox(conf(engine="apptainer", image=None, modules=True, same_path=True),
+                             proj, lambda m: None, environ=env)
+            a_host = G.host_root(self.path("ahr"), engine="apptainer", work_dir=abox.work_dir,
+                                 extra_dirs=abox.modules["mounts"])
+            a_argv = abox.argv("h-3", "gcc --version", [".env"], [], "/tmp/e", "g3", host=a_host,
+                               workcopy="/tmp/wc", worktmp="/tmp/wt")
+            self.assertIn(f"--bind=/tmp/wc:{proj}:rw", a_argv)
+            self.assertIn(f"--pwd={proj}", a_argv)
+            self.assertIn(f"--bind=/dev/null:{proj}/.env:ro", a_argv)
+            self.assertIn(f"--bind={t}/apps/gcc/13:{t}/apps/gcc/13:ro", a_argv)
+            a_env = abox._apptainer_env("gcc --version", "g3")
+            self.assertEqual(a_env["APPTAINERENV_EBROOTGCC"], f"{t}/apps/gcc/13")
+            self.assertIn(f"{t}/apps/gcc/13/bin", a_env["APPTAINERENV_PATH"])
+
+    def test_cli_flags_and_prompt_and_tui_display(self):
+        tui_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tui")
+        if tui_dir not in sys.path:
+            sys.path.insert(0, tui_dir)
+        import conversation as C
+        import panel as PANEL
+        # CLI forwarding in hoplon-tui
+        args = C.parse_args(["-p", "coder", "-m", "--same-path"])
+        forwarded = C.hoplon_args(args)
+        self.assertIn("--modules", forwarded)
+        self.assertIn("--same-path", forwarded)
+        # Panel WHERE section and /sandbox command show mounted modules and same_path
+        runner = {"engine": "podman", "image": None, "network": False, "timeout": 300, "memory": "4g",
+                  "pids": 1024, "work_dir": "/projects/cfd", "same_path": True, "modules": True,
+                  "module_mounts": ["/apps/gcc/13", "/apps/openmpi/4"],
+                  "module_vars": ["EBROOTGCC", "LD_LIBRARY_PATH", "PATH"],
+                  "module_skipped": [["/apps/bad", "writable by other users"]], "problem": None}
+        lines, _ = PANEL.view({"session": {}, "runner": runner, "context": [0, 1000]}, 60, 0)
+        panel_text = "\n".join("".join(t for t, _ in row) for row in lines)
+        self.assertIn("path: /projects/cfd", panel_text)
+        self.assertIn("modules (ro): 2 trees", panel_text)
+        self.assertIn("/apps/gcc/13", panel_text)
+        m = C.Model()
+        m.hello = {"version": "3.0.0", "endpoint": {"name": "e", "model": "m"}, "coding": True,
+                   "runner": runner, "sandbox": None, "features": []}
+        m.runner, m.coding = runner, True
+        m.submit("/sandbox")
+        notes = "\n".join(getattr(b, "text", "") for b in m.blocks)
+        self.assertIn("working directory: /projects/cfd (same path as the project)", notes)
+        self.assertIn("module trees (ro): /apps/gcc/13, /apps/openmpi/4", notes)
+        self.assertIn("module variables:  EBROOTGCC, LD_LIBRARY_PATH, PATH", notes)
+        self.assertIn("module skipped:    /apps/bad (writable by other users)", notes)
+
+
 if __name__ == "__main__":
     unittest.main()

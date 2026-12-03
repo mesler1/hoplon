@@ -9,7 +9,7 @@
 # --------------------------------------------------------------------------
 # Sandbox runner: commands the model runs itself, in a container, on a throwaway copy of the project
 
-SANDBOX_KEYS = {"engine", "image", "network", "timeout", "memory", "pids"}
+SANDBOX_KEYS = {"engine", "image", "network", "timeout", "memory", "pids", "modules", "same_path"}
 WORK_KEYS = {"test", "steps_per_item", "time_limit", "planner"}
 WORK_STEPS = 20                # model steps one plan item may take in a work session, by default
 WORK_STEPS_MAX = 500
@@ -42,9 +42,167 @@ HOST_RO = ("/usr", "/etc")
 HOST_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
 HOST_OS = "this host's OS (/usr and /etc, read-only)"
 REMOTE_IMAGE_SCHEMES = ("docker://", "library://", "oras://", "shub://", "http://", "https://")
+# Environment-module detection (#108): search-path variables, package leaf subdirectories (longest first),
+# and variables that must never be forwarded from the host into a sandboxed run.
+MODULE_PATH_VARS = ("PATH", "LD_LIBRARY_PATH", "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH",
+                    "CPLUS_INCLUDE_PATH", "PKG_CONFIG_PATH", "CMAKE_PREFIX_PATH", "MANPATH")
+MODULE_LEAVES = ("lib64/pkgconfig", "lib/pkgconfig", "libdata/pkgconfig", "share/pkgconfig",
+                 "share/man", "share/info", "sbin", "bin", "lib64", "lib32", "libexec", "lib", "include", "man")
+MODULE_REFUSED_ENV = {"HOME", "XDG_CONFIG_HOME", "HOPLON_SANDBOX", "HOPLON_CMD", "HOPLON_GUARD",
+                      "HOPLON_WHERE", "PATH", "PYTHONPATH", "PWD", "OLDPWD", "_", "HOPLON_MODULE_ROOTS"}
+SANDBOX_OWN_DIRS = ("/proc", "/sys", "/dev", "/run", "/tmp", "/var/tmp", "/work", "/fixtures", "/usr", "/etc")
+SANDBOX_NEVER_UNDER = ("/proc", "/sys", "/dev", "/run")
+SAME_PATH_UNDER_FORBIDDEN = ("/proc", "/sys", "/dev", "/run", "/usr", "/etc", "/fixtures") + HOST_LINKS
 
 
-def host_root(parent, engine="podman"):
+def _path_inside(path, parent):
+    """True when path equals parent or is a subdirectory/file under parent."""
+    p = parent.rstrip("/") or "/"
+    return path == p or (p == "/" and path.startswith("/")) or path.startswith(p + "/")
+
+
+def _is_top_level(path):
+    """True for '/' or a single top-level directory such as '/opt' or '/tmp'."""
+    parts = [x for x in path.split("/") if x]
+    return len(parts) <= 1
+
+
+def _module_package_dir(path):
+    """Strip a well-known package leaf (bin, lib64, share/man, ...) from path; refuse '/' or single top-level."""
+    for leaf in MODULE_LEAVES:
+        if path.endswith("/" + leaf):
+            cand = path[:-(len(leaf) + 1)]
+            if cand and not _is_top_level(cand):
+                return cand
+            return path
+    return path
+
+
+def _module_dir_problem(raw, home_real, work_target, allow_top=False):
+    """Validate a candidate read-only module tree; returns (realpath, None) or (raw, reason)."""
+    if not isinstance(raw, str) or not raw.startswith("/") or any(c in " \t\r\n,:" or ord(c) < 32 for c in raw):
+        return raw, "not an absolute path (or contains whitespace, ':' or ',')"
+    if not os.path.isdir(raw):
+        return raw, "not an existing directory"
+    real = os.path.realpath(raw)
+    if not real.startswith("/") or any(c in " \t\r\n,:" or ord(c) < 32 for c in real):
+        return real, "resolves to a path with whitespace, ':' or ','"
+    if real == "/" or (not allow_top and _is_top_level(real)):
+        return real, "too broad (top-level directory)"
+    if _path_inside(home_real, real) or _path_inside(real, home_real):
+        return real, "is, contains, or is inside your home directory"
+    own = set(SANDBOX_OWN_DIRS) | ({work_target} if work_target else set())
+    for d in own:
+        if _path_inside(d, real):
+            return real, f"would cover the sandbox's own {d}"
+    for d in SANDBOX_NEVER_UNDER:
+        if _path_inside(real, d):
+            return real, f"is under {d}, which is never mounted from the host"
+    if work_target and _path_inside(real, work_target):
+        return real, f"is inside the project path {work_target}"
+    try:
+        st = os.lstat(real)
+    except OSError as e:
+        return real, f"cannot stat: {e.strerror or e}"
+    if not stat.S_ISDIR(st.st_mode):
+        return real, "not a directory"
+    if st.st_mode & 0o002:
+        return real, "writable by other users"
+    return real, None
+
+
+def detect_modules(environ=None, work_target="/work"):
+    """Detect loaded environment modules (Lmod, Environment Modules, EasyBuild) and HOPLON_MODULE_ROOTS from environ.
+    Returns {"mounts": [ro_dirs], "env": {var: value}, "skipped": [(path, reason)]}. Never mounts $HOME, /proc,
+    /sys, /dev, /run, world-writable directories, or paths covering sandbox-owned mountpoints."""
+    env_in = os.environ if environ is None else environ
+    home_real = os.path.realpath(env_in.get("HOME") or os.path.expanduser("~") or "/nonexistent")
+    mounts, seen, skipped = [], set(), []
+
+    def covered(p):
+        return any(_path_inside(p, m) for m in mounts)
+
+    def add_mount(cand, allow_top=False, record_skip=True):
+        real, why = _module_dir_problem(cand, home_real, work_target, allow_top=allow_top)
+        if why:
+            if record_skip:
+                skipped.append((real, why))
+            return False
+        if real not in seen and not covered(real):
+            seen.add(real)
+            mounts.append(real)
+        return True
+
+    # 1. Explicit whole trees from HOPLON_MODULE_ROOTS
+    for r in (env_in.get("HOPLON_MODULE_ROOTS") or "").split(":"):
+        if not r:
+            continue
+        if not r.startswith("/") or not os.path.isdir(r):
+            continue
+        add_mount(r, allow_top=True, record_skip=True)
+
+    # 2. Package directories inferred from search-path variables
+    for var in MODULE_PATH_VARS:
+        val = env_in.get(var)
+        if not val:
+            continue
+        for entry in val.split(":"):
+            if not entry.startswith("/") or not os.path.exists(entry):
+                continue
+            rp = os.path.realpath(entry)
+            if _path_inside(rp, "/usr") or _path_inside(rp, "/etc") or _path_inside(rp, home_real):
+                continue
+            if covered(rp):
+                continue
+            pkg = _module_package_dir(rp)
+            if _is_top_level(pkg):
+                continue
+            add_mount(pkg, allow_top=False, record_skip=True)
+
+    # 3. Filtered search-path values (only entries covered by /usr, /etc, or mounted module trees)
+    def in_sandbox(rp):
+        return _path_inside(rp, "/usr") or _path_inside(rp, "/etc") or covered(rp)
+
+    env_out = {}
+    for var in MODULE_PATH_VARS:
+        val = env_in.get(var)
+        if not val:
+            continue
+        kept, kept_seen = [], set()
+        for entry in val.split(":"):
+            if not entry.startswith("/") or any(ord(c) < 32 for c in entry) or not os.path.exists(entry):
+                continue
+            rp = os.path.realpath(entry)
+            if not in_sandbox(rp):
+                continue
+            if entry not in kept_seen:
+                kept_seen.add(entry)
+                kept.append(entry)
+        if var == "PATH":
+            for base in ("/usr/local/bin", "/usr/bin", "/bin"):
+                if os.path.isdir(base) and base not in kept_seen:
+                    kept_seen.add(base)
+                    kept.append(base)
+        if kept:
+            env_out[var] = ":".join(kept)
+
+    # 4. Extra exported variables whose whole value is a single path inside a mounted module tree
+    for name in sorted(env_in):
+        if (not ENV_NAME_RE.fullmatch(name) or name in MODULE_REFUSED_ENV or name in MODULE_PATH_VARS
+                or name.startswith(("LD_", "APPTAINERENV_", "SINGULARITYENV_"))):
+            continue
+        val = env_in.get(name, "")
+        if (not isinstance(val, str) or not val.startswith("/") or ":" in val
+                or any(ord(c) < 32 for c in val) or not os.path.exists(val)):
+            continue
+        rp = os.path.realpath(val)
+        if covered(rp):
+            env_out[name] = val
+
+    return {"mounts": mounts, "env": env_out, "skipped": skipped}
+
+
+def host_root(parent, engine="podman", work_dir="/work", extra_dirs=()):
     """Make an empty root for a run on this host's OS in parent; returns (root, the mount flags that populate it)."""
     root = os.path.join(parent, "root")
     for d in ("proc", "sys", "dev", "run", "tmp", "var/tmp", "work", "fixtures") + tuple(p.lstrip("/") for p in HOST_RO):
@@ -57,6 +215,10 @@ def host_root(parent, engine="podman"):
         elif os.path.isdir(d):
             os.makedirs(root + d, exist_ok=True)
             flags.append(f"{flag}={d}:{d}:ro")
+    for d in (work_dir, *extra_dirs):
+        if not d or d == "/work" or d in HOST_RO or d in HOST_LINKS:
+            continue
+        os.makedirs(os.path.join(root, d.lstrip("/")), exist_ok=True)
     return root, flags
 
 
@@ -331,7 +493,8 @@ def parse_sandbox(data, path):
         raise HoplonError(f"{path}: unknown sandbox fields: {', '.join(sorted(unknown))}", EXIT_PROFILE)
     box = {"engine": data.get("engine", "auto"), "image": data.get("image"), "network": data.get("network", False),
            "timeout": data.get("timeout", SANDBOX_TIMEOUT), "memory": data.get("memory", SANDBOX_MEMORY),
-           "pids": data.get("pids", SANDBOX_PIDS)}
+           "pids": data.get("pids", SANDBOX_PIDS),
+           "modules": data.get("modules", False), "same_path": data.get("same_path", False)}
     if box["engine"] not in ("auto", "podman", "apptainer"):
         raise HoplonError(f"{path}: sandbox 'engine' must be \"auto\", \"podman\" or \"apptainer\"",
                          EXIT_PROFILE)
@@ -344,8 +507,9 @@ def parse_sandbox(data, path):
                 or (box["engine"] == "podman" and img.startswith(("/", "~")))):
             raise HoplonError(f"{path}: sandbox 'image' must be a local container image name or .sif path, or left "
                              "out to use this host's OS", EXIT_PROFILE)
-    if not isinstance(box["network"], bool):
-        raise HoplonError(f"{path}: sandbox 'network' must be true or false", EXIT_PROFILE)
+    for bkey in ("network", "modules", "same_path"):
+        if not isinstance(box[bkey], bool):
+            raise HoplonError(f"{path}: sandbox '{bkey}' must be true or false", EXIT_PROFILE)
     if type(box["timeout"]) is not int or not 1 <= box["timeout"] <= 3600:
         raise HoplonError(f"{path}: sandbox 'timeout' must be seconds, from 1 to 3600", EXIT_PROFILE)
     if not isinstance(box["memory"], str) or not re.fullmatch(r"[0-9]+[kmg]?", box["memory"]):
@@ -403,8 +567,9 @@ class Sandbox:
     running = False            # a container is running now: --json mode turns SIGINT into Ctrl-C only then
     stop = threading.Event()   # set by a stop message (--json) to stop the run going on now, as Ctrl-C does
 
-    def __init__(self, conf, root, notice):
+    def __init__(self, conf, root, notice, environ=None):
         self.conf, self.root, self.notice = conf, os.path.realpath(root), notice
+        self.display_root = self.root       # stays the project's real path even during a work session (same_path)
         self.podman = shutil.which("podman")
         self.apptainer = shutil.which("apptainer")
         want = conf["engine"]
@@ -423,6 +588,13 @@ class Sandbox:
         self.let_through = []               # set by masks()
         self.counter = 0
         self.where = "hoplon"               # hoplon's path (where_path); its runs get HOPLON_WHERE one step below
+        self.modules = (detect_modules(environ, work_target=self.work_dir)
+                        if conf.get("modules") else {"mounts": [], "env": {}, "skipped": []})
+
+    @property
+    def work_dir(self):
+        """Working directory inside the container: the project's own path with same_path, else /work."""
+        return self.display_root if self.conf.get("same_path") else "/work"
 
     def problem(self):
         """Why the sandbox can't run anything here, or None."""
@@ -438,6 +610,13 @@ class Sandbox:
             return "neither podman nor apptainer is installed"
         if any(c in self.root for c in ":,"):
             return f"the project's path contains ':' or ',', which {self.engine} can't mount"
+        if self.conf.get("same_path"):
+            wd = self.display_root
+            if any(c in ":," or ord(c) < 32 for c in wd):
+                return f"the project's path contains ':' or ',', which {self.engine} can't mount at the same path"
+            if wd == "/" or any(_path_inside(d, wd) for d in SANDBOX_OWN_DIRS) or any(
+                    _path_inside(wd, d) for d in SAME_PATH_UNDER_FORBIDDEN):
+                return f"same_path cannot mount the project at {wd}: it overlaps a system or sandbox directory"
         if self.engine == "apptainer" and self.conf["image"]:
             img = os.path.expanduser(self.conf["image"])
             if any(c in img for c in ":,"):
@@ -451,10 +630,18 @@ class Sandbox:
         return None
 
     def info(self):
-        return {"engine": self.engine or self.conf["engine"], "image": self.conf["image"],
-                "uses": box_name(self.conf), "network": self.network,
-                "timeout": self.conf["timeout"], "memory": self.conf.get("memory"), "pids": self.conf.get("pids"),
-                "problem": self.problem()}
+        out = {"engine": self.engine or self.conf["engine"], "image": self.conf["image"],
+               "uses": box_name(self.conf), "network": self.network,
+               "timeout": self.conf["timeout"], "memory": self.conf.get("memory"), "pids": self.conf.get("pids"),
+               "work_dir": self.work_dir, "same_path": bool(self.conf.get("same_path")),
+               "modules": bool(self.conf.get("modules")),
+               "problem": self.problem()}
+        if self.conf.get("modules"):
+            out["module_mounts"] = list(self.modules["mounts"])
+            out["module_vars"] = sorted(self.modules["env"])
+            if self.modules["skipped"]:
+                out["module_skipped"] = [list(x) for x in self.modules["skipped"]]
+        return out
 
     def masks(self, values=()):
         """Files and directories to hide in the sandbox, relative to the project: secret-looking names, and
@@ -517,8 +704,9 @@ class Sandbox:
             return False
 
     def _apptainer_env(self, command, guard):
-        """Environment for apptainer exec: passes HOPLON_* via APPTAINERENV_* (which survives --cleanenv without
-        --env's comma-splitting) and strips any host APPTAINERENV_*/SINGULARITYENV_* (and proxy vars when offline)."""
+        """Environment for apptainer exec: passes HOPLON_* (and detected module vars) via APPTAINERENV_* (which
+        survives --cleanenv without --env's comma-splitting) and strips any host APPTAINERENV_*/SINGULARITYENV_*
+        (and proxy vars when offline)."""
         drop_proxy = {"http_proxy", "https_proxy", "ftp_proxy", "all_proxy", "no_proxy"}
         env = {}
         for k, v in os.environ.items():
@@ -527,6 +715,8 @@ class Sandbox:
             if not self.network and k.lower() in drop_proxy:
                 continue
             env[k] = v
+        for k, v in self.modules["env"].items():
+            env[f"APPTAINERENV_{k}"] = v
         env["APPTAINERENV_HOPLON_CMD"] = command
         env["APPTAINERENV_HOPLON_GUARD"] = guard
         env["APPTAINERENV_HOPLON_WHERE"] = f"{self.where}/{run_step(self.network)}"
@@ -534,11 +724,13 @@ class Sandbox:
 
     def apptainer_argv(self, files, dirs, empty, fixtures=None, host=None, workcopy=None, worktmp=None):
         """host: (root, mount flags) from host_root(scratch, engine="apptainer"), for a sandbox with no image."""
+        wd = self.work_dir
         net = ["--net", "--network=none"] if not self.network else []
         limits = [f"--memory={self.conf['memory']}", f"--pids-limit={self.conf['pids']}"] if self.limits else []
-        mounts = [f"--bind={workcopy or self.root}:/work:rw"]
-        mounts += [f"--bind=/dev/null:/work/{f}:ro" for f in files]
-        mounts += [f"--bind={empty}:/work/{d}:ro" for d in dirs]
+        mounts = [f"--bind={d}:{d}:ro" for d in self.modules["mounts"]]
+        mounts += [f"--bind={workcopy or self.root}:{wd}:rw"]
+        mounts += [f"--bind=/dev/null:{wd}/{f}:ro" for f in files]
+        mounts += [f"--bind={empty}:{wd}/{d}:ro" for d in dirs]
         mounts += [f"--bind={fixtures}:/fixtures:ro"] if fixtures else []
         if host:
             mounts, image = host[1] + mounts, host[0]
@@ -546,19 +738,22 @@ class Sandbox:
             image = os.path.expanduser(self.conf["image"])
         work = [f"--workdir={worktmp}"] if worktmp else []
         return ([self.apptainer, "--silent", "exec", "--containall", "--cleanenv", "--no-home",
-                 "--no-mount", "bind-paths,cwd", "--no-privs", "--pwd=/work"]
+                 "--no-mount", "bind-paths,cwd", "--no-privs", f"--pwd={wd}"]
                 + work + net + limits + mounts + [image, "/bin/sh", "-c", _GUARD, "hoplon-guard"]
-                + [f"/work/{p}" for p in files + dirs])
+                + [f"{wd}/{p}" for p in files + dirs])
 
     def argv(self, name, command, files, dirs, empty, guard, fixtures=None, host=None, workcopy=None, worktmp=None):
         """host: (root, mount flags) from host_root, for a sandbox with no image."""
         if self.engine == "apptainer":
             return self.apptainer_argv(files, dirs, empty, fixtures, host, workcopy=workcopy, worktmp=worktmp)
+        wd = self.work_dir
         net = ["--network=none", "--http-proxy=false"] if not self.network else []
         limits = [f"--memory={self.conf['memory']}", f"--pids-limit={self.conf['pids']}"] if self.limits else []
-        mounts = [f"--volume={self.root}:/work:O"]
-        mounts += [f"--volume=/dev/null:/work/{f}:ro" for f in files]
-        mounts += [f"--volume={empty}:/work/{d}:ro" for d in dirs]
+        mod_env = [f"--env={k}={v}" for k, v in self.modules["env"].items()]
+        mounts = [f"--volume={d}:{d}:ro" for d in self.modules["mounts"]]
+        mounts += [f"--volume={self.root}:{wd}:O"]
+        mounts += [f"--volume=/dev/null:{wd}/{f}:ro" for f in files]
+        mounts += [f"--volume={empty}:{wd}/{d}:ro" for d in dirs]
         mounts += [f"--volume={fixtures}:/fixtures:ro"] if fixtures else []
         if host:
             mounts, base, pull = host[1] + mounts, ["--rootfs", host[0]], []
@@ -566,11 +761,11 @@ class Sandbox:
             base, pull = [self.conf["image"]], ["--pull=never"]
         return ([self.podman, "--log-level=error", "run", "--rm", f"--name={name}"] + pull + ["--init",
                  "--userns=keep-id", f"--user={os.getuid()}:{os.getgid()}", "--read-only", f"--tmpfs=/tmp:rw,size={SANDBOX_TMP},mode=1777",
-                 "--cap-drop=all", "--security-opt=no-new-privileges", "--workdir=/work",
+                 "--cap-drop=all", "--security-opt=no-new-privileges", f"--workdir={wd}",
                  "--env=HOME=/tmp", f"--env=HOPLON_CMD={command}", f"--env=HOPLON_GUARD={guard}",
                  f"--env=HOPLON_WHERE={self.where}/{run_step(self.network)}"]
-                + net + limits + mounts + base + ["/bin/sh", "-c", _GUARD, "hoplon-guard"]
-                + [f"/work/{p}" for p in files + dirs])
+                + mod_env + net + limits + mounts + base + ["/bin/sh", "-c", _GUARD, "hoplon-guard"]
+                + [f"{wd}/{p}" for p in files + dirs])
 
     def _cgroup_refused(self, rc, out):
         if self.engine == "apptainer":
@@ -610,7 +805,9 @@ class Sandbox:
         is_apptainer = self.engine == "apptainer"
         with tempfile.TemporaryDirectory(prefix="hoplon-empty-") as empty, \
                 tempfile.TemporaryDirectory(prefix="hoplon-root-") as scratch:
-            host = None if self.conf["image"] else host_root(scratch, engine=self.engine)
+            host = (None if self.conf["image"]
+                    else host_root(scratch, engine=self.engine, work_dir=self.work_dir,
+                                   extra_dirs=self.modules["mounts"]))
             workcopy = os.path.join(scratch, "work") if is_apptainer else None
             os.chmod(empty, 0o500)
             if is_apptainer:
