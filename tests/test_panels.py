@@ -43,15 +43,16 @@ class Core(Tmp):
 class TestFound(Core):
     def test_listed_with_its_state_and_blessed_as_a_whole(self):
         d = self.panel("todo")
-        rows = G.panel_rows(self.cfg)
-        self.assertEqual([(r["name"], r["status"], r["program"]) for r in rows], [("todo", "unblessed", "p.py")])
+        rows = {r["name"]: r for r in G.panel_rows(self.cfg)}
+        self.assertEqual((rows["todo"]["status"], rows["todo"]["program"]), ("unblessed", "p.py"))
+        self.assertEqual(rows["todo"]["hidden"], ["hoplon/panels/todo"])
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertTrue(G.bless(self.cfg, d, lambda q: True))
         self.assertIn("as you, outside the sandbox", out.getvalue())
-        self.assertTrue(G.panel_rows(self.cfg)[0]["blessed"])
+        self.assertTrue(next(r for r in G.panel_rows(self.cfg) if r["name"] == "todo")["blessed"])
         with open(os.path.join(d, "p.py"), "a") as f:
             f.write("# changed\n")
-        self.assertEqual(G.panel_rows(self.cfg)[0]["status"], "changed")
+        self.assertEqual(next(r for r in G.panel_rows(self.cfg) if r["name"] == "todo")["status"], "changed")
 
     def test_the_review_is_offered_first_and_shows_what_is_blessed(self):
         d = self.panel("todo")
@@ -79,7 +80,7 @@ class TestFound(Core):
 
     def test_the_example_is_valid(self):
         shutil.copytree(TODO, os.path.join(self.panels, "todo"))
-        row = G.panel_rows(self.cfg)[0]
+        row = next(r for r in G.panel_rows(self.cfg) if r["name"] == "todo")
         self.assertIsNone(row["error"])
         self.assertEqual(row["program"], "todo.py")
 
@@ -98,6 +99,7 @@ class TestFound(Core):
             gate.unregister("panel_todo_list")
 
     def test_a_panels_function_says_which_panel_and_where_it_was_found(self):
+        self.panel("todo")
         gate = self.gate()
         gate.register([{"name": "panel_todo_add", "panel": "todo", "description": "d"},
                        {"name": "editor_open", "description": "d"}])
@@ -409,7 +411,7 @@ class TestInstall(Core):
         name, dest = INSTALL(d, self.panels)
         self.assertEqual((name, dest), ("todo", os.path.join(self.panels, "todo")))
         self.assertEqual(sorted(os.listdir(dest)), ["panel.json", "todo.py"])
-        self.assertEqual(G.panel_rows(self.cfg)[0]["status"], "unblessed")
+        self.assertEqual(next(r for r in G.panel_rows(self.cfg) if r["name"] == "todo")["status"], "unblessed")
         self.assertEqual(sorted(os.listdir(self.panels)), ["todo"])         # no temporary directory left
 
     def test_a_new_version_replaces_the_old_and_needs_blessing_again(self):
@@ -419,7 +421,7 @@ class TestInstall(Core):
         with open(os.path.join(d, "todo.py"), "a") as f:
             f.write("# v2\n")
         INSTALL(d, self.panels)
-        self.assertEqual(G.panel_rows(self.cfg)[0]["status"], "changed")
+        self.assertEqual(next(r for r in G.panel_rows(self.cfg) if r["name"] == "todo")["status"], "changed")
         with open(os.path.join(dest, "todo.py")) as f:
             self.assertIn("# v2", f.read())
         self.assertEqual(sorted(os.listdir(self.panels)), ["todo"])
@@ -759,7 +761,7 @@ class TestInHoplonTui(TmuxCase):
                 self.proc.stdin.write(answer)
                 self.proc.stdin.flush()
             self.wait_for("blessed it")
-            self.assertTrue(G.panel_rows(G.Config(home))[0]["blessed"])
+            self.assertTrue(next(r for r in G.panel_rows(G.Config(home)) if r["name"] == "todo")["blessed"])
             time.sleep(1.0)                                       # the prompt pane has its focus back
             self.type("/panel todo")
             self.wait_for("open and locked")

@@ -693,7 +693,7 @@ class TestSkills(Tmp):
         self.assertIn("is unblessed", text)
         self.assertRegex(text, r"(?m)^\* slurm +blessed")
         self.assertIn("usage: :skill NAME on|off", text)
-        self.assertRegex(text, r"(?m)^\* slurm .*\n {6}" + re.escape(d) + "$")   # the path, under its line
+        self.assertRegex(text, r"(?m)^\* slurm .*\n {6}" + re.escape(d) + r"(?:; hoplon/skills/slurm hidden)?$")
 
 
 
@@ -799,7 +799,8 @@ class TestFirstRun(Tmp):
     def test_creates_config_tree(self):
         r = self.run_hoplon("--list-skills", "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(json.loads(r.stdout)["skills"], [])        # stdout stays clean JSON
+        skills = json.loads(r.stdout)["skills"]                     # stdout stays clean JSON (bundled skills, all unblessed)
+        self.assertTrue(skills and all(s["status"] == "unblessed" for s in skills))
         self.assertIn("hoplon: created", r.stderr)
         home = self.path("xdg", "hoplon")
         for d in ("", "endpoints", "profiles", "skills", "sessions"):
@@ -838,9 +839,11 @@ class TestFirstRun(Tmp):
                 f.write(f"# {name} help\n")
         bless_path(home, os.path.join(home, "skills", "slurm"))
         lines = self.run_hoplon("--list-skills").stdout.splitlines()
-        self.assertEqual(lines[1], "    to bless: hoplon --bless " + shlex.quote(os.path.join(home, "skills", "my-notes")))
-        self.assertEqual(lines[3], "    " + os.path.join(home, "skills", "slurm"))
-        self.assertTrue(lines[0].startswith("my-notes ") and lines[2].startswith("slurm "))
+        mi = next(i for i, ln in enumerate(lines) if ln.startswith("my-notes "))
+        si = next(i for i, ln in enumerate(lines) if ln.startswith("slurm "))
+        self.assertEqual(lines[mi + 1], "    to bless: hoplon --bless " + shlex.quote(os.path.join(home, "skills", "my-notes")))
+        self.assertTrue(lines[si + 1].startswith("    " + os.path.join(home, "skills", "slurm")))
+        self.assertIn("hoplon/skills/slurm hidden", lines[si + 1])
 
     def test_a_skill_with_a_bad_name_or_a_lying_description_cant_fake_the_listing(self):
         self.run_hoplon("--list-skills")

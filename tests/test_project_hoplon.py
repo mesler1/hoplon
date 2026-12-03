@@ -66,20 +66,20 @@ class TestProjectHoplonDiscovery(Tmp):
 
         for where in (self.proj, self.sub):
             os.chdir(where)
-            skills = G.skill_rows(self.cfg)
-            tools = G.tool_set_rows(self.cfg)
-            panels = G.panel_rows(self.cfg)
+            skills = {r["name"]: r for r in G.skill_rows(self.cfg)}
+            tools = {r["name"]: r for r in G.tool_set_rows(self.cfg)}
+            panels = {r["name"]: r for r in G.panel_rows(self.cfg)}
 
-            self.assertEqual([r["name"] for r in skills], ["proj-skill"])
-            self.assertEqual((skills[0]["status"], skills[0]["source"], skills[0]["path"]),
+            self.assertIn("proj-skill", skills)
+            self.assertEqual((skills["proj-skill"]["status"], skills["proj-skill"]["source"], skills["proj-skill"]["path"]),
                              ("unblessed", ".hoplon/skills/proj-skill", os.path.abspath(ps)))
 
-            self.assertEqual([r["name"] for r in tools], ["proj-tools"])
-            self.assertEqual((tools[0]["status"], tools[0]["source"], tools[0]["dir"]),
+            self.assertIn("proj-tools", tools)
+            self.assertEqual((tools["proj-tools"]["status"], tools["proj-tools"]["source"], tools["proj-tools"]["dir"]),
                              ("unblessed", ".hoplon/tools/proj-tools", os.path.abspath(pt)))
 
-            self.assertEqual([r["name"] for r in panels], ["proj-panel"])
-            self.assertEqual((panels[0]["status"], panels[0]["source"], panels[0]["dir"]),
+            self.assertIn("proj-panel", panels)
+            self.assertEqual((panels["proj-panel"]["status"], panels["proj-panel"]["source"], panels["proj-panel"]["dir"]),
                              ("unblessed", ".hoplon/panels/proj-panel", os.path.abspath(pp)))
 
     def test_home_takes_precedence_and_marks_project_copy_hidden(self):
@@ -93,16 +93,16 @@ class TestProjectHoplonDiscovery(Tmp):
         write_panel(os.path.join(self.proj, ".hoplon", "panels"), "shared", "project panel")
 
         os.chdir(self.proj)
-        s = G.skill_rows(self.cfg)[0]
+        s = next(r for r in G.skill_rows(self.cfg) if r["name"] == "shared")
         self.assertIn("Home skill", s["description"])
         self.assertEqual(s["hidden"], [".hoplon/skills/shared"])
         self.assertIn(".hoplon/skills/shared hidden", "\n".join(G.skill_lines([s])))
 
-        t = G.tool_set_rows(self.cfg)[0]
+        t = next(r for r in G.tool_set_rows(self.cfg) if r["name"] == "shared")
         self.assertEqual(t["description"], "home tools")
         self.assertEqual(t["hidden"], [".hoplon/tools/shared"])
 
-        p = G.panel_rows(self.cfg)[0]
+        p = next(r for r in G.panel_rows(self.cfg) if r["name"] == "shared")
         self.assertEqual(p["description"], "home panel")
         self.assertEqual(p["hidden"], [".hoplon/panels/shared"])
         self.assertIn(".hoplon/panels/shared hidden", "\n".join(G.panel_lines([p])))
@@ -112,7 +112,7 @@ class TestProjectHoplonDiscovery(Tmp):
         write_skill(os.path.join(real_dir, "skills"), "sneaky", "# Sneaky\n")
         os.symlink(real_dir, os.path.join(self.proj, ".hoplon"))
         os.chdir(self.proj)
-        self.assertEqual(G.find_skills(self.cfg), {})
+        self.assertNotIn("sneaky", G.find_skills(self.cfg))
 
     def test_blessed_project_skill_and_panel_work_over_json(self):
         with FakeAPI([reply("ok")]) as api:
@@ -135,9 +135,55 @@ class TestProjectHoplonDiscovery(Tmp):
             g.until("registered")
             g.close()
 
-        self.assertEqual(len(panels_ev["panels"]), 1)
-        self.assertEqual((panels_ev["panels"][0]["name"], panels_ev["panels"][0]["source"], panels_ev["panels"][0]["blessed"]),
-                         ("repo-view", ".hoplon/panels/repo-view", True))
+        row = next(r for r in panels_ev["panels"] if r["name"] == "repo-view")
+        self.assertEqual((row["name"], row["source"], row["blessed"]), ("repo-view", ".hoplon/panels/repo-view", True))
+
+    def test_bundled_hoplon_root_dirs_found_by_default_at_lowest_precedence(self):
+        """Shipped skills/, tools/, profiles/, and panels/ in hoplon's root are found by default, start unblessed,
+        and yield to user home, config *_dirs, and project .hoplon/ copies."""
+        os.chdir(self.proj)
+        skills = {r["name"]: r for r in G.skill_rows(self.cfg)}
+        tools = {r["name"]: r for r in G.tool_set_rows(self.cfg)}
+        panels = {r["name"]: r for r in G.panel_rows(self.cfg)}
+        profiles = {r["name"]: r for r in G.list_named(self.cfg, "profile")}
+
+        self.assertIn("bash", skills)
+        self.assertEqual((skills["bash"]["status"], skills["bash"]["source"]), ("unblessed", "hoplon/skills/bash"))
+        self.assertIn("git", tools)
+        self.assertEqual((tools["git"]["status"], tools["git"]["source"]), ("unblessed", "hoplon/tools/git"))
+        self.assertIn("todo", panels)
+        self.assertEqual((panels["todo"]["status"], panels["todo"]["source"]), ("unblessed", "hoplon/panels/todo"))
+        self.assertIn("coder", profiles)
+        self.assertEqual(profiles["coder"]["status"], "unblessed")
+        self.assertEqual(G.find_named(self.cfg, "profile", "coder"),
+                         os.path.abspath(os.path.join(REPO, "profiles", "coder.json")))
+
+        # Project .hoplon/ overrides bundled copy and lists bundled copy as hidden
+        write_skill(os.path.join(self.proj, ".hoplon", "skills"), "bash", "# Project bash\n")
+        write_tool_set(os.path.join(self.proj, ".hoplon", "tools"), "git", "project git")
+        write_panel(os.path.join(self.proj, ".hoplon", "panels"), "todo", "project todo")
+        s_bash = next(r for r in G.skill_rows(self.cfg) if r["name"] == "bash")
+        t_git = next(r for r in G.tool_set_rows(self.cfg) if r["name"] == "git")
+        p_todo = next(r for r in G.panel_rows(self.cfg) if r["name"] == "todo")
+        self.assertEqual((s_bash["source"], s_bash["hidden"]), (".hoplon/skills/bash", ["hoplon/skills/bash"]))
+        self.assertEqual((t_git["source"], t_git["hidden"]), (".hoplon/tools/git", ["hoplon/tools/git"]))
+        self.assertEqual((p_todo["source"], p_todo["hidden"]), (".hoplon/panels/todo", ["hoplon/panels/todo"]))
+
+        # Home overrides both project and bundled, and an explicitly blessed profile wins over bundled
+        custom_prof = self.path("custom", "coder.json")
+        os.makedirs(os.path.dirname(custom_prof), exist_ok=True)
+        with open(custom_prof, "w") as f:
+            json.dump({"name": "coder", "description": "custom coder"}, f)
+        bless_path(self.home, custom_prof)
+        self.assertEqual(G.find_named(self.cfg, "profile", "coder"), os.path.abspath(custom_prof))
+
+        # When hoplon_dir() is None (remote mode), no bundled directories are searched
+        from unittest import mock
+        with mock.patch.object(G, "hoplon_dir", return_value=None):
+            self.assertNotIn("slurm", G.find_skills(self.cfg))
+            self.assertNotIn("slurm", G.find_tool_sets(self.cfg))
+            self.assertNotIn("slurm", G.find_panels(self.cfg))
+            self.assertNotIn("sandbox-worker", {r["name"] for r in G.list_named(self.cfg, "profile")})
 
 
 if __name__ == "__main__":

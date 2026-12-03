@@ -6,7 +6,8 @@ own. You always have full use of it there. The model reaches it only while you u
 
 ## Where panels live
 
-Each panel is a directory under `~/.config/hoplon/panels/` (`$XDG_CONFIG_HOME/hoplon/panels/`), named for the panel:
+Each panel is a directory under `~/.config/hoplon/panels/` (`$XDG_CONFIG_HOME/hoplon/panels/`), project `.hoplon/panels/`,
+or hoplon's own `panels/` (searched in that order), named for the panel:
 a lowercase letter, then up to 30 lowercase letters, digits or `-`. It holds a `panel.json` and the program:
 
 ```json

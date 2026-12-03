@@ -1089,7 +1089,7 @@ def panel_lines(rows):
         out.append(f"    from {one_line(r['source'])[0]}{hid_note}")
         if not r["blessed"] and not r["error"]:
             out.append(f"    to bless: hoplon --bless {one_line(shlex.quote(r['dir']))[0]}")
-    return out or ["no panels found (in ~/.config/hoplon/panels/ or .hoplon/panels/; see docs/panels.md)"]
+    return out or ["no panels found (in ~/.config/hoplon/panels/, .hoplon/panels/, or hoplon/panels/; see docs/panels.md)"]
 
 
 def models_act(e, m, front):

@@ -609,7 +609,9 @@ class TestBlessing(ToolSetBase):
         self.assertIn(f"{os.path.join(self.home, 'commands')} is not read: tool sets live in "
                       f"{os.path.join(self.home, 'tools')} now", err.getvalue())
         self.assertEqual((cfg.default_tools, cfg.tool_dirs), ([], [os.path.join(self.home, "tools")]))
-        self.assertEqual([r["dir"] for r in G.tool_set_rows(cfg)], [self.dir])
+        dirs = [r["dir"] for r in G.tool_set_rows(cfg)]
+        self.assertIn(self.dir, dirs)
+        self.assertNotIn(old, dirs)
         with self.assertRaises(G.HoplonError) as cm:
             G.Profile({"name": "p", "commands": ["fake"]}, "p.json")
         self.assertIn("('commands' is now 'tools')", str(cm.exception))
@@ -637,11 +639,12 @@ class TestBlessing(ToolSetBase):
         write_json(os.path.join(self.home, "config.json"), {"tool_dirs": [self.path("more"), self.path("more")]})
         cfg = G.Config(self.home)
         found = G.find_tool_sets(cfg)["fake"]
-        self.assertEqual((found.path, found.source, found.hidden), (self.dir, G.source_path(self.dir), [more]))
-        row = G.tool_set_rows(cfg, ["fake"])[0]
-        self.assertEqual((row["source"], row["hidden"]), (G.source_path(self.dir), [more]))
+        more_src = G.source_path(more)
+        self.assertEqual((found.path, found.source, found.hidden), (self.dir, G.source_path(self.dir), [more_src]))
+        row = next(r for r in G.tool_set_rows(cfg, ["fake"]) if r["name"] == "fake")
+        self.assertEqual((row["source"], row["hidden"]), (G.source_path(self.dir), [more_src]))
         lines = G.tool_set_lines([row])
-        self.assertIn(f"    from {G.source_path(self.dir)}; {more} has a set of this name too, hidden", lines)
+        self.assertIn(f"    from {G.source_path(self.dir)}; {more_src} has a set of this name too, hidden", lines)
         self.assertIn(f"    {'queue':20} read-only", lines)
         self.assertIn(f"    {'kill':20} changes something, asks", lines)
         self.assertEqual(found.tools["queue"].source, G.source_path(self.dir))
@@ -1100,7 +1103,7 @@ class TestJson(ToolSetBase):
             self.assertIn("tool_sets", hello["features"])
             self.assertEqual(hello["tool_sets"], ["fake"])
             ev = g.until("tool_sets")
-            (row,) = ev["tool_sets"]
+            row = next(r for r in ev["tool_sets"] if r["name"] == "fake")
             self.assertEqual((row["name"], row["enabled"], row["blessed"], row["pane"], row["dir"]),
                              ("fake", True, True, None, os.path.join(self.home, "tools", "fake")))
             queue = next(c for c in row["tools"] if c["name"] == "queue")
