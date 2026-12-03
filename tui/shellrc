@@ -65,11 +65,16 @@ __hoplon_mark() {
 }
 # A command starts: bash prints PS0 after you press Enter and before the command runs.
 [ -n "$__hoplon_nonce" ] && PS0='$(__hoplon_mark)'"${PS0:-}"$'\e]6973;'"$__hoplon_nonce"$';S\a'
-# A step of a plan hoplon-tui runs on its own: nobody answers a pager or a prompt, so it gets no input and PAGER=cat,
-# for this command only. It runs in this shell, so a cd or a variable it sets still holds after it.
-__hoplon_batch() {
-  local -x PAGER=cat GIT_PAGER=cat
+# A command hoplon-tui runs from a card: its output is shared, so a pager would only wait for a q (git log, systemctl,
+# man, psql). Pagers are cat for this command only; it runs in this shell, so a cd or a variable it sets still holds.
+# One you approved keeps its input: you are watching, and it may ask for a password.
+__hoplon_run() {
+  local -x PAGER=cat GIT_PAGER=cat MANPAGER=cat SYSTEMD_PAGER=cat PSQL_PAGER=cat
   eval "$1"
+}
+# A step of a plan hoplon-tui runs on its own: nobody answers a pager or a prompt, so it gets no input either.
+__hoplon_batch() {
+  __hoplon_run "$1"
 } </dev/null
 # Continuation prompts accept bracketed input too, but must not receive a proposed command.
 [ -n "$__hoplon_nonce" ] && PS2='\['$'\e]6973;'"$__hoplon_nonce"$';P\a''\]'"${PS2:-}"
