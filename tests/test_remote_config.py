@@ -148,7 +148,7 @@ class TestRemoteConfigLine(Tmp):
         self.assertEqual(got["tool_sets"]["w"].source, "~/.config/hoplon/tools/w on your machine")
         self.assertEqual(got["tool_sets"]["w"].tools["x"].source, "~/.config/hoplon/tools/w on your machine")
         self.assertEqual(offered["tool_sets"]["pl"].source, "your machine")       # a sender that doesn't say where
-        self.assertEqual(self.parse()[2], {"skills": {}, "tool_sets": {}, "session": None})
+        self.assertEqual(self.parse()[2], {"skills": {}, "tool_sets": {}, "memories": {}, "session": None})
         with open(self.path("audit.log")) as f:
             rec = json.loads(f.readline())
         self.assertEqual(rec["skills"], {"s": offered["skills"]["s"].hash})

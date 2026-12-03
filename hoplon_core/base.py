@@ -140,7 +140,13 @@ def parse_min_interval(value, where, code=EXIT_PROFILE):
 
 INTRINSICS = ("propose_command", "read_file", "list_dir", "write_file", "edit_file", "propose_plan", "run_in_sandbox",
               "search_files", "propose_work_plan", "finish_item", "retry_item", "request_samples",
-              "suggest_skills", "hoplon_log")
+              "suggest_skills", "hoplon_log", "read_memory", "propose_memory")
+MEMORY_SCOPES = ("user", "project")
+MEMORY_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
+MEMORY_MAX_BYTES = 4096        # max bytes of one memory file
+MEMORY_INDEX_CAP = 80          # max blessed memories listed in the system prompt index
+MEMORY_INDEX_BYTES = 8192      # max bytes of the system prompt's # Memories index
+MEMORY_WORK_DEFER_MAX = 20     # max candidate memories queued during one work session
 PLAN_STEPS = 30                # steps one plan may have
 ENDPOINT_KEYS = {"name", "base_url", "model", "key_env", "key_file", "context_limit", "timeout", "min_interval",
                  "ca_bundle", "headers", "params", "allow_http", "proxy", "description", "aliases", "vision"}
@@ -790,7 +796,7 @@ def _hash_bytes(h, label, data):
     h.update(label.encode() + b"\0" + str(len(data)).encode() + b"\0" + data)
 
 
-def read_regular(path):
+def read_regular(path, cap=None):
     """Read a regular file once, refusing symlinks and special files, and return its bytes."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
@@ -799,7 +805,12 @@ def read_regular(path):
     with os.fdopen(fd, "rb") as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
             raise HoplonError(f"{path}: must be a regular file (not a symlink)")
-        return f.read()
+        if cap is None:
+            return f.read()
+        data = f.read(cap + 1)
+        if len(data) > cap:
+            raise HoplonError(f"{path}: exceeds {cap} bytes", EXIT_USAGE, "memory")
+        return data
 
 
 def snapshot_skill(path):

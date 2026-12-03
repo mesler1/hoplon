@@ -102,6 +102,28 @@ HOPLON_LOG_TOOL = _tool(
      "limit": {"type": "integer", "description": "Max entries in recent mode (1..50, default 20)."},
      "reason": _REASON}, ["reason"])
 
+MEMORY_READ_TOOL = _tool(
+    "read_memory",
+    "Read one blessed memory listed under '# Memories'. Memory is read-only context only; call this only when an "
+    "entry in the index is relevant to the current task.",
+    {"scope": {"type": "string", "enum": ["user", "project"], "description": "'user' or 'project'."},
+     "name": {"type": "string", "description": "Memory slug from the index (e.g. 'build-env')."},
+     "reason": _REASON}, ["scope", "name", "reason"])
+
+MEMORY_PROPOSE_TOOL = _tool(
+    "propose_memory",
+    "Propose saving or updating a durable memory across sessions (build steps, conventions, user preferences). "
+    "The user sees the full text (or diff), where it came from, and approves, edits, or declines it on a card; "
+    "nothing is saved silently. During a work session proposals are deferred until the session ends. Never include "
+    "secrets, tokens, keys, or passwords.",
+    {"scope": {"type": "string", "enum": ["user", "project"],
+               "description": "'user' (about this user, in ~/.config/hoplon/memory/) or 'project' (about this repo, in .hoplon/memory/)."},
+     "name": {"type": "string", "description": "Short lowercase slug (letters, digits, '-' or '_', up to 48 chars)."},
+     "title": {"type": "string", "description": "One-line summary shown in the '# Memories' index (at most 160 chars)."},
+     "content": {"type": "string", "description": "Concise Markdown body (durable facts only; no secrets)."},
+     "provenance": {"type": "string", "description": "One line stating where this came from (e.g. 'user told me in chat' or 'read Makefile')."},
+     "reason": _REASON}, ["scope", "name", "title", "content", "provenance", "reason"])
+
 # Offered only in a work session, in place of propose_plan and propose_command.
 WORK_PLAN_TOOL = _tool("propose_work_plan", "Propose the plan for this work session: the items, in order, each a "
                        "piece of the task you can finish and commit on its own, and optionally a sandbox check "
@@ -446,6 +468,8 @@ class Engine(Gate):
         self.offered = offered
         self.saved_choices = None   # the profile choices at the start (or the last /profile save): session_choices
         self.merge_ready = None     # the last work session's branch, until :merge merges it: top, branch, head
+        self._turn_sources = []     # recent tool/file sources in the current turn, attached to memory proposals
+        self.pending_memories_ready = []   # deferred memories from the last work session, awaiting user review
         self.skills = []
         self.skill_index = []    # [(name, description)] of every blessed skill, for the model's list
         self.images = []         # images you attached, waiting for your next message (attach_image)
@@ -775,12 +799,14 @@ class Engine(Gate):
                            + (f", and its commits are on the branch {w.tree.branch}" if keep else ""))
         elif problems:
             self.ui.notice(f"[!] {'; '.join(problems)}")
+        self.pending_memories_ready = list(w.pending_memories)
         base = w.tree.base[:12]
         commands = [f"git log --stat {base}..{w.tree.branch}", f"git diff {base} {w.tree.branch}",
                     f"git merge {w.tree.branch}", f"git branch -D {w.tree.branch}"] if keep else []
         info = {"state": "ended", "why": why, "branch": w.tree.branch if keep else None, "base": base,
                 "commits": commits, "stat": stat, "unfinished": left, "removed": removed, "commands": commands,
-                "items": w.items, "path": None if removed else w.tree.path, "problems": problems}
+                "items": w.items, "path": None if removed else w.tree.path, "problems": problems,
+                "pending_memories": list(w.pending_memories)}
         self.ui.work(info)
         self.ui.edits(self.edits_info())
         return info
@@ -886,11 +912,13 @@ class Engine(Gate):
 
     def tools(self):
         host = socket.gethostname()
+        mem_tools = (([MEMORY_READ_TOOL] if self.ui.performs and self.blessed_memories() else [])
+                     + ([MEMORY_PROPOSE_TOOL] if self.ui.performs else []))
         if self.work:       # the copy only: nothing for the real system, and the work session's own plan
             return ([t for t in TOOLS if t["function"]["name"] not in ("propose_command", "propose_plan")]
-                    + [RUN_TOOL, WORK_PLAN_TOOL, FINISH_TOOL]
+                    + [RUN_TOOL, WORK_PLAN_TOOL, FINISH_TOOL] + mem_tools
                     + ([RETRY_TOOL] if self.work.role == "review" else []))
-        tools = (TOOLS
+        tools = (TOOLS + mem_tools
                  + ([RUN_TOOL, SAMPLES_TOOL] if self.can_run() else [])
                  + ([SKILLS_TOOL] if self.can_suggest_skills() else [])
                  + ([HOPLON_LOG_TOOL] if self.log_unlocked and self.ui.performs else [])
@@ -1012,6 +1040,9 @@ class Engine(Gate):
         parts.append(self.self_info())
         if self.ui.performs:
             parts.append(self.where())
+            mem_idx = self.memory_index_text()
+            if mem_idx:
+                parts.append(mem_idx)
         if self.can_suggest_skills(index_only=True):
             parts.append(SKILL_RULES.replace("{index}", "\n".join(f"- {n}: {d}" if d else f"- {n}"
                                                                    for n, d in self.skill_index)))
@@ -1272,7 +1303,20 @@ class Engine(Gate):
                                       if self.work and self.halt == "stop" else "send a message to continue"))
         return "stopped"
 
+    def _note_source(self, p):
+        """Record a short label of what fed data into this turn so propose_memory cards show real provenance."""
+        k, f = p.kind, p.fields
+        label = (f"read_file {one_line(str(f.get('path', '')))[0]}" if k == "read" else
+                 f"search_files {one_line(str(f.get('path', '.')))[0]}" if k == "search" else
+                 f"list_dir {one_line(str(f.get('path', '.')))[0]}" if k == "list" else
+                 "run_in_sandbox" if k == "sandbox" else
+                 f"tool {f.get('set', '?')}__{f.get('tool', '?')}" if k == "tool" else
+                 f"external {f.get('tool', '?')}" if k == "external" else None)
+        if label and label not in self._turn_sources:
+            self._turn_sources.append(label)
+
     def loop(self, checked=False):
+        self._turn_sources = []
         step = 0
         while True:
             if self.halt:
@@ -1339,6 +1383,8 @@ class Engine(Gate):
                 else:
                     mark = (self.work.current, self.work.swap, len(self.work.reports)) if self.work else None
                     result = self.perform(p)
+                    if not p.error and p.decision in ("accept", "ok"):
+                        self._note_source(p)
                     if (mark and self.work and p.kind in ("work_plan", "finish", "retry") and not p.error
                             and mark != (self.work.current, self.work.swap, len(self.work.reports))):
                         moved = PROPOSAL_KINDS[p.kind].tool

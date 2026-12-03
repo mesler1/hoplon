@@ -31,6 +31,7 @@ ELSEWHERE = {
     ("config", "Notifier.fire"): ({"subprocess.Popen"}, "the user's own notify hook, a program they blessed"),
     ("config", "Notifier._reap"): ({"os.killpg"}, "ends a notify hook that outlived its time"),
     ("config", "new_endpoint"): ({"os.makedirs", "os.open"}, "writes the endpoint the user is making"),
+    ("config", "delete_memory"): ({"os.unlink"}, "removes a memory file the user asked to forget"),
     ("leftovers", "hoplon_alive"): ({"open", "os.kill"}, "is the hoplon that made it still running (signal 0)"),
     ("leftovers", "leftover_containers"): ({"shutil.which", "subprocess.run"}, "lists hoplon's podman containers"),
     ("leftovers", "leftover_copies"): ({"open"}, "reads a copy's record"),
@@ -47,6 +48,7 @@ ELSEWHERE = {
     ("front", "Repl.do_sh"): ({"open", "os.chmod", "os.unlink", "shutil.which", "subprocess.call"},
                               "the user's own subshell (:sh): nothing the model wrote runs in it"),
     ("front", "edit_text"): ({"open", "os.unlink", "subprocess.call"}, "the user's editor, on a private temp file"),
+    ("front", "edit_memory_text"): ({"open", "os.unlink", "subprocess.call"}, "the user's editor, on a private Markdown memory temp file"),
     ("front", "page"): ({"os.unlink", "shutil.which", "subprocess.run"}, "the user's pager"),
     ("front", "read_attachment"): ({"open"}, "a file the user attached"),
 }

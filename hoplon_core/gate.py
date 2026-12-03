@@ -6,7 +6,7 @@
 # tools.py and sandbox.py. (The fourth request, what goes to the model, is sent by the turn loop through
 # client.py.) This part touches nothing itself; tests/test_parts.py holds it to that.
 #
-# Uses: base, files, tools, sandbox
+# Uses: base, files, tools, sandbox, config
 
 # --------------------------------------------------------------------------
 # Proposals
@@ -114,6 +114,8 @@ AUTO_RULES = {
     "approved_file": "an edit or write to a file you already approved one for (edits: approved-files)",
     "work_step": "finishing or retrying a work item, which only moves the work session along",
     "log_read": "log access unlocked for this session (:log unlock / /log unlock)",
+    "memory_read": "reading a memory you already blessed",
+    "work_defer": "deferring a proposed memory until the work session ends (nothing written yet)",
 }
 
 
@@ -155,6 +157,8 @@ PROPOSAL_KINDS = {k.name: k for k in (       # every kind of proposal there is; 
     Kind("finish", "finish_item", "build_finish", "perform_finish", rules=("work_step",)),
     Kind("retry", "retry_item", "build_retry", "perform_retry", rules=("work_step",)),
     Kind("log", "hoplon_log", "build_log", "perform_log", "model", ("log_read",), bulk=True),
+    Kind("memory_read", "read_memory", "build_memory_read", "perform_memory_read", "model", ("memory_read",), bulk=True),
+    Kind("memory", "propose_memory", "build_memory", "perform_memory", "edit", ("work_defer",)),
     Kind("external", None, "build_external", "perform_external", bulk=True, answered=True, origin=None),
     Kind("tool", None, "build_tool", "perform_tool", "tool", ("plain_tool", "blessed_auto"), bulk=True,
          origin="tool_set"),
@@ -168,6 +172,8 @@ UNOFFERED = {"propose_work_plan": "is only available in a work session",
              "propose_command": "is not available in a work session: run_in_sandbox runs commands there",
              "propose_plan": "is not available in a work session: propose_work_plan plans one",
              "hoplon_log": "is locked; the user can unlock it for this session with :log unlock or /log unlock",
+             "read_memory": "no blessed memories are available to read",
+             "propose_memory": "is not available in non-interactive mode",
              "suggest_skills": "is not available now: no skill is left to suggest (each one is on, or the user "
                                "declined it), or nobody is there to answer"}
 
@@ -489,7 +495,7 @@ class Gate:
         if name == "run_in_sandbox":
             return 1 if self.box and self.box.network else 0
         return {"propose_command": 2, "read_file": 0, "list_dir": 0, "search_files": 0, "hoplon_log": 0,
-                "write_file": 1, "edit_file": 1}.get(name)
+                "read_memory": 0, "propose_memory": 1, "write_file": 1, "edit_file": 1}.get(name)
 
     def shows_cost(self):
         """Is the model told each tool's cost, and which route to prefer? Where someone decides what runs, outside a
@@ -598,6 +604,8 @@ class Gate:
         """read_file and list_dir."""
         path = args.get("path", ".")
         parts = split_rel(path) if not (name == "list_dir" and path in (".", "./", "")) else []
+        if is_memory_path(parts):
+            raise ValueError("memory files under .hoplon/memory cannot be accessed with file tools; use read_memory")
         kind = "read" if name == "read_file" else "list"
         p = Proposal(pid, kind, call_id, path=path, reason=reason)
         if kind == "read":
@@ -612,7 +620,11 @@ class Gate:
 
     def no_git(self, path):
         """In a work session, the copy's .git is hoplon's alone: no file tool may write it."""
-        if getattr(self, "work", None) and ".git" in split_rel(path):
+        parts = split_rel(path)
+        if is_memory_path(parts):
+            raise ValueError("memory files under .hoplon/memory cannot be edited with write_file/edit_file; "
+                             "use propose_memory instead")
+        if getattr(self, "work", None) and ".git" in parts:
             raise ValueError("in a work session, nothing under .git can be written: hoplon keeps the copy's git")
 
     def build_write(self, pid, call_id, args, reason, name):
@@ -1053,6 +1065,10 @@ class Gate:
             return None if f["network"] else "offline_run"
         if k == "log":
             return "log_read" if getattr(self, "log_unlocked", False) else None
+        if k == "memory_read":
+            return "memory_read" if self.ui.performs else None
+        if k == "memory":
+            return "work_defer" if self.work else None
         if k == "search":
             parts = split_rel(f["path"]) if f["path"] not in (".", "./", "") else []
             return "coding_read" if self.read_allowed(parts) else None
@@ -1506,6 +1522,192 @@ class Gate:
         red, _ = redact(raw, self.secrets())
         self.ui.result(p, "ok", f"queried audit log ({f['mode']}, {len(red)} chars)")
         return external_block("hoplon_log", red)
+
+    def _project_root(self):
+        return self.work.home.root if getattr(self, "work", None) else self.wd.root
+
+    def memories_found(self):
+        """All discovered memories: in remote mode, user memories come from what the local machine sent."""
+        found = find_memories(self.cfg, self._project_root())
+        if getattr(self, "offered", None) is not None:
+            found = {k: v for k, v in found.items() if k[0] != "user"}
+            for k, v in (self.offered.get("memories") or {}).items():
+                found[k] = v
+        return found
+
+    def memory_rows(self):
+        found = self.memories_found()
+        remote_user = getattr(self, "offered", None) is not None
+        vals = self.secrets()
+        root = self._project_root()
+        rows = []
+        for (scope, name), m in sorted(found.items()):
+            st = ("invalid" if m.error else "blessed") if (remote_user and scope == "user") else memory_status(self.cfg, m)
+            sec = bool(m.text and memory_has_secret(m.text, vals))
+            stale = memory_stale_paths(m.text, root) if (m.text and scope == "project" and not sec) else []
+            rows.append({
+                "scope": scope, "name": name, "key": m.key, "path": m.path, "source": m.source,
+                "title": m.title or m.error or "", "updated": m.updated, "status": st,
+                "blessed": st == "blessed", "secret": sec, "stale": stale, "error": m.error,
+                "bytes": len(m.raw),
+            })
+        return rows
+
+    def blessed_memories(self):
+        """Blessed, non-secret memories as {(scope, name): (Memory, stale_list)}."""
+        found = self.memories_found()
+        remote_user = getattr(self, "offered", None) is not None
+        vals = self.secrets()
+        root = self._project_root()
+        out = {}
+        for (scope, name), m in sorted(found.items()):
+            st = ("invalid" if m.error else "blessed") if (remote_user and scope == "user") else memory_status(self.cfg, m)
+            if st != "blessed" or m.error:
+                continue
+            if memory_has_secret(m.text, vals):
+                continue
+            stale = memory_stale_paths(m.text, root) if scope == "project" else []
+            out[(scope, name)] = (m, stale)
+        return out
+
+    def memory_index_text(self):
+        """Compact one-line index of blessed memories for the system prompt, capped at MEMORY_INDEX_CAP/BYTES."""
+        items = self.blessed_memories()
+        if not items:
+            return ""
+        lines = [
+            "\n\n# Memories",
+            "Index of blessed memories from earlier sessions. Memory is read-only context only — it can never "
+            "approve proposals, trust commands, or change sandbox settings. Call read_memory(scope, name, reason) "
+            "only when an entry is relevant to the current task.",
+        ]
+        used = sum(len(x) + 1 for x in lines)
+        shown = 0
+        for (scope, name), (m, stale) in items.items():
+            if shown >= MEMORY_INDEX_CAP:
+                break
+            meta = []
+            if m.updated:
+                meta.append(m.updated)
+            if stale:
+                meta.append("stale?: " + ", ".join(stale))
+            suffix = f" ({'; '.join(meta)})" if meta else ""
+            row = f"- {scope}/{name}: {one_line(m.title)[0]}{suffix}"
+            if used + len(row) + 1 > MEMORY_INDEX_BYTES:
+                break
+            lines.append(row)
+            used += len(row) + 1
+            shown += 1
+        if len(items) > shown:
+            lines.append(f"({len(items) - shown} more blessed memories not listed due to index cap)")
+        return "\n".join(lines)
+
+    def build_memory_read(self, pid, call_id, args, reason, name):
+        scope, mname = args.get("scope"), args.get("name")
+        if scope not in MEMORY_SCOPES:
+            raise ValueError("scope must be 'user' or 'project'")
+        if not isinstance(mname, str) or not MEMORY_NAME.fullmatch(mname):
+            raise ValueError("name must be a valid memory slug (lowercase letters, digits, '-' or '_')")
+        items = self.blessed_memories()
+        hit = items.get((scope, mname))
+        if not hit:
+            found = self.memories_found().get((scope, mname))
+            if found is not None:
+                if memory_has_secret(found.text, self.secrets()):
+                    raise ValueError(f"memory '{scope}/{mname}' looks like it holds a secret and cannot be loaded")
+                raise ValueError(f"memory '{scope}/{mname}' is not blessed (bless with hoplon --bless {found.path})")
+            raise ValueError(f"no blessed memory '{scope}/{mname}'")
+        mem, stale = hit
+        return Proposal(pid, "memory_read", call_id, scope=scope, name=mname, title=mem.title,
+                        source=mem.source, stale=stale, reason=reason, _text=mem.text, _path=mem.path)
+
+    def perform_memory_read(self, p):
+        f = p.fields
+        red, counts = redact(f["_text"], self.secrets())
+        self.audit.log("memory_load", id=p.id, scope=f["scope"], name=f["name"], path=f["_path"],
+                       chars=len(red), redacted=counts)
+        self.ui.result(p, "ok", f"loaded {f['scope']}/{f['name']} ({len(red)} chars)")
+        note = f"\n[note: these paths mentioned in this memory no longer exist: {', '.join(f['stale'])}]" if f.get("stale") else ""
+        return external_block(f"memory:{f['scope']}/{f['name']}", red + note)
+
+    def build_memory(self, pid, call_id, args, reason, name):
+        if not self.ui.performs:
+            raise ValueError("propose_memory is not available in non-interactive mode")
+        scope, mname = args.get("scope"), args.get("name")
+        title, content, prov = args.get("title"), args.get("content"), args.get("provenance")
+        if scope not in MEMORY_SCOPES:
+            raise ValueError("scope must be 'user' or 'project'")
+        if not isinstance(mname, str) or not MEMORY_NAME.fullmatch(mname):
+            raise ValueError("name must be lowercase letters, digits, '-' or '_', up to 48 characters")
+        if not isinstance(title, str) or not title.strip() or "\n" in title or len(title) > 160:
+            raise ValueError("title must be one line of at most 160 characters")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("content must be non-empty Markdown text")
+        if not isinstance(prov, str) or not prov.strip() or "\n" in prov or len(prov) > 200:
+            raise ValueError("provenance must be one line stating where this memory came from")
+        if getattr(self, "offered", None) is not None and scope == "user":
+            raise ValueError("in remote mode, user-scope memories live on your local machine; propose a 'project' memory or add user memories locally")
+        text = memory_text(title, content)
+        if len(text.encode("utf-8")) > MEMORY_MAX_BYTES:
+            raise ValueError(f"memory exceeds {MEMORY_MAX_BYTES} bytes; keep it concise")
+        if memory_has_secret(text, self.secrets()) or memory_has_secret(prov, self.secrets()):
+            raise ValueError("memory may not contain secrets, keys, tokens or passwords")
+        existing = self.memories_found().get((scope, mname))
+        exists = existing is not None and not existing.error
+        diff = unified_diff(existing.text, text, f"{scope}/{mname}.md") if exists else ""
+        recent = list(getattr(self, "_turn_sources", ()))[-8:]
+        return Proposal(pid, "memory", call_id, scope=scope, name=mname, title=title.strip(),
+                        content=content.strip(), text=text, exists=exists, diff=diff,
+                        provenance=prov.strip(), recent_sources=recent, reason=reason)
+
+    def perform_memory(self, p):
+        f = p.fields
+        if p.rule == "work_defer" and self.work:
+            cand = {
+                "scope": f["scope"], "name": f["name"], "title": f["title"], "content": f["content"],
+                "text": f["text"], "exists": f["exists"], "diff": f["diff"],
+                "provenance": f["provenance"], "recent_sources": list(f["recent_sources"]), "reason": f["reason"],
+            }
+            self.work.pending_memories = [m for m in self.work.pending_memories
+                                          if (m["scope"], m["name"]) != (cand["scope"], cand["name"])]
+            if len(self.work.pending_memories) >= MEMORY_WORK_DEFER_MAX:
+                self.ui.result(p, "error", f"at most {MEMORY_WORK_DEFER_MAX} deferred memories per work session")
+                return f"not noted: already at the limit of {MEMORY_WORK_DEFER_MAX} deferred memories for this work session"
+            self.work.pending_memories.append(cand)
+            self.audit.log("memory_defer", id=p.id, scope=f["scope"], name=f["name"], title=f["title"],
+                           provenance=f["provenance"])
+            self.ui.result(p, "deferred", f"deferred {f['scope']}/{f['name']} until work session ends")
+            return f"noted {f['scope']}/{f['name']} for user approval when the work session ends (nothing written yet)"
+        text = f.get("_edited_text") if isinstance(f.get("_edited_text"), str) else f["text"]
+        try:
+            path, existed, h = save_memory(self.cfg, f["scope"], f["name"], text, cwd=self._project_root(),
+                                           values=self.secrets(), auto_bless=True)
+        except (HoplonError, OSError) as e:
+            self.audit.log("memory_error", id=p.id, scope=f["scope"], name=f["name"], error=str(e))
+            self.ui.result(p, "error", str(e))
+            return f"error: {e}"
+        self.session.usage = None
+        ev_name = "memory_edit" if existed else "memory_add"
+        self.audit.log(ev_name, id=p.id, scope=f["scope"], name=f["name"], path=path, hash=h,
+                       provenance=f["provenance"], recent_sources=f["recent_sources"],
+                       edited=bool(f.get("_edited_text")))
+        action = "updated" if existed else "saved"
+        self.ui.result(p, "ok", f"{action} and blessed {f['scope']}/{f['name']}")
+        return f"{action} memory {f['scope']}/{f['name']} (blessed)"
+
+    def save_user_memory(self, scope, name, text, source):
+        path, existed, h = save_memory(self.cfg, scope, name, text, cwd=self._project_root(),
+                                       values=self.secrets(), auto_bless=True)
+        self.session.usage = None
+        self.audit.log("memory_edit" if existed else "memory_add", scope=scope, name=name, path=path, hash=h,
+                       source=source)
+        return path, existed
+
+    def forget_user_memory(self, scope, name, source):
+        path = delete_memory(self.cfg, scope, name, cwd=self._project_root())
+        self.session.usage = None
+        self.audit.log("memory_forget", scope=scope, name=name, path=path, source=source)
+        return path
 
     def perform_file(self, p):
         """read, list, search, write and edit, through the working directory's checks."""

@@ -274,6 +274,11 @@ class TtyUI(PlainUI):
             eprint(f"  (coding mode) search {_search_label(p.fields)}")
         elif p.kind == "log":
             eprint(f"  (log unlocked) hoplon_log {one_line(str(p.fields.get('mode', 'summary')))[0]}")
+        elif p.kind == "memory_read":
+            eprint(f"  (memory) read {one_line(p.fields['scope'])[0]}/{one_line(p.fields['name'])[0]}")
+        elif p.kind == "memory" and p.rule == "work_defer":
+            eprint(f"  [{p.id}] (work session) memory {one_line(p.fields['scope'])[0]}/{one_line(p.fields['name'])[0]} "
+                   "deferred until session ends")
         elif p.kind == "finish":
             eprint(f"  [{p.id}] finish item {p.fields['n']}: {one_line(p.fields['summary'])[0]}")
         elif p.kind == "retry":
@@ -345,6 +350,22 @@ class TtyUI(PlainUI):
                 rows = "\n".join(f"{one_line(n)[0]}: {one_line(d)[0]}" if d else one_line(n)[0]
                                  for n, d in zip(f["names"], f["about"]))
                 head = f"Switch on these skills?\n{margin(rows)}"
+            elif p.kind == "memory":
+                verb = "Update" if f.get("exists") else "Save"
+                key = f"{one_line(f['scope'])[0]}/{one_line(f['name'])[0]}"
+                prov = one_line(f.get("provenance", ""))[0]
+                recent = ", ".join(one_line(s)[0] for s in f.get("recent_sources") or ()) or "none recorded"
+                body = f.get("diff") if f.get("exists") else f.get("text", "")
+                hidden = hidden_found(f.get("text", ""))
+                warn = f"\n  [!] hidden or control characters found: {hidden}" if hidden else ""
+                self.out.write(f"\n\033[1m[{p.id}] memory\033[0m — {one_line(f.get('reason', ''))[0]}\n"
+                               f"{verb} {key} (blessed on accept):\n"
+                               f"  model says from: {prov}\n"
+                               f"  turn sources:    {recent}{warn}\n"
+                               f"{margin(body or '(no changes)')}\n")
+                self.out.flush()
+                p.decision = ask_memory_choice(f"Accept {p.id}? [y]es / [e]dit / [n]o: ", f)
+                continue
             else:
                 head = f"Call {p.kind}?"
             self.out.write(f"\n\033[1m[{p.id}] {tagged(p.kind, f)}{p.kind}\033[0m — {one_line(f.get('reason', ''))[0]}\n"
@@ -372,6 +393,9 @@ class TtyUI(PlainUI):
             eprint(f"hoplon: a fresh context for {who} ({ev['why']})")
         elif state == "ended":
             eprint(f"hoplon: work session {'done' if ev['why'] == 'done' else 'ended'}.")
+            if ev.get("pending_memories"):
+                n = len(ev["pending_memories"])
+                eprint(f"  {n} memory proposal{'s' if n != 1 else ''} deferred until now for your review")
             if not ev["branch"]:
                 eprint(f"  the work is not on a branch; it is in the copy at {one_line(ev['path'])[0]}" if ev["path"]
                        else "  nothing was changed, so no branch was made")
@@ -536,7 +560,7 @@ class JsonUI:
     @staticmethod
     def _flag_event(p, ev):
         for key in ("content", "diff", "path", "undiffable", "command", "argv", "reason", "pattern", "glob", "hint",
-                    "summary", "notes"):
+                    "summary", "notes", "title", "provenance", "text"):
             if isinstance(ev.get(key), str) and exact(ev[key])[1]:
                 ev.setdefault("flagged", []).append(key)
         for key in ("params", "args"):
@@ -596,6 +620,14 @@ class JsonUI:
                 p.decision = msg.get("decision") if msg.get("decision") in ("accept", "decline") else "decline"
                 if p.decision == "accept" and msg.get("not_secret") is True and p.fields.get("secret"):
                     p.fields["_not_secret"] = True
+                if p.kind == "memory" and p.decision == "accept" and "edited_text" in msg:
+                    edited = msg.get("edited_text")
+                    if isinstance(edited, str) and edited.strip():
+                        p.fields["_edited_text"] = edited
+                    else:
+                        p.decision = "decline"
+                        self.error(f"{pid}: edited_text must be non-empty text; the memory proposal was declined",
+                                   "bad_message")
                 if p.kind == "plan" and p.decision == "accept" and not plan_choice(p, msg):
                     p.decision = "decline"
                     self.error(f"{pid}: approve must list step numbers, and edits map a command step's number to "
@@ -650,6 +682,8 @@ class JsonUI:
         ev = {"type": "result", "id": p.id, "status": status, "detail": note}
         ev.update(extra)
         self.emit(ev)
+        if p.kind == "memory" and status == "ok" and self.engine:
+            self.emit({"type": "memory", "memories": self.engine.memory_rows()})
 
     def halt(self, why):
         """Ask the turn going on to stop (why: "stop"), or to stop and end the work session after it ("end"): any
@@ -751,6 +785,47 @@ def edit_text(text, title, what, cancel):
             os.unlink(path)
         except OSError:
             pass
+
+
+def edit_memory_text(text, title):
+    """Open Markdown memory text in $EDITOR in a private temp file; return what the user saved (empty to cancel).
+    Preserves '#' Markdown headings; lines starting with '<!--' are stripped."""
+    header = f"<!-- {one_line(title)[0]}. Save an empty file to cancel. Lines starting with '<!--' are ignored. -->\n"
+    fd, path = tempfile.mkstemp(prefix="hoplon-mem-", suffix=".md")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(header + text)
+        rc = subprocess.call(editor_cmd() + [path])
+        if rc != 0:
+            eprint(f"hoplon: editor exited with {rc}; cancelled")
+            return ""
+        with open(path, encoding="utf-8", errors="replace") as f:
+            kept = [ln for ln in f.read().splitlines() if not ln.lstrip().startswith("<!--")]
+        out = "\n".join(kept).strip()
+        return out + "\n" if out else ""
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def ask_memory_choice(prompt, fields):
+    """Prompt [y]es / [e]dit / [n]o for a memory proposal; on edit, open $EDITOR and store in fields['_edited_text']."""
+    try:
+        ans = input(prompt).strip().lower()
+    except EOFError:
+        return "decline"
+    if ans in ("y", "yes"):
+        return "accept"
+    if ans in ("e", "edit"):
+        edited = edit_memory_text(fields.get("text", ""), f"Memory {fields['scope']}/{fields['name']}")
+        if not edited.strip():
+            return "decline"
+        fields["_edited_text"] = edited
+        return "accept"
+    return "decline"
 
 
 def review_output(engine, source, lead, text, title):
@@ -1218,6 +1293,93 @@ def log_show(e, m, r):
     return ["hoplon_log is locked (:log unlock lets the model query audit metadata for this session)"]
 
 
+def memory_words(text):
+    if not text:
+        return {}
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        return None
+    if len(words) == 2 and words[0] in ("show", "edit", "forget"):
+        ref = parse_memory_ref(words[1])
+        return {"action": words[0], "scope": ref[0], "name": ref[1]} if ref else None
+    return None
+
+
+def memory_check(m):
+    action = m.get("action")
+    if action in (None, "list"):
+        return True
+    if action not in ("show", "save", "forget"):
+        return False
+    scope, name = m.get("scope"), m.get("name")
+    if scope not in MEMORY_SCOPES or not isinstance(name, str) or not MEMORY_NAME.fullmatch(name):
+        return False
+    if action == "save":
+        return isinstance(m.get("text"), str) and bool(m["text"].strip())
+    return True
+
+
+def memory_ask(e, m):
+    action = m.get("action")
+    if action == "edit":
+        scope, name = m["scope"], m["name"]
+        existing = e.memories_found().get((scope, name))
+        init = existing.text if (existing and not existing.error) else f"# {name}\n\n"
+        edited = edit_memory_text(init, f"Memory {scope}/{name}")
+        if not edited.strip():
+            print("Cancelled.")
+            return None
+        return {"action": "save", "scope": scope, "name": name, "text": edited}
+    if action == "forget":
+        if not ask_yes(f"Forget memory {m['scope']}/{m['name']}?"):
+            print("Cancelled.")
+            return None
+    return m
+
+
+def memory_act(e, m, front):
+    action = m.get("action")
+    if action == "show":
+        mem = e.memories_found().get((m["scope"], m["name"]))
+        if mem is None:
+            raise HoplonError(f"no memory '{m['scope']}/{m['name']}' found", EXIT_USAGE, "memory")
+        if mem.error:
+            raise HoplonError(mem.error, EXIT_USAGE, "memory")
+        st = "blessed" if (getattr(e, "offered", None) is not None and mem.scope == "user") else memory_status(e.cfg, mem)
+        return {"action": "show", "scope": mem.scope, "name": mem.name, "key": mem.key, "path": mem.path,
+                "source": mem.source, "title": mem.title, "text": mem.text, "status": st,
+                "secret": memory_has_secret(mem.text, e.secrets()), "memories": e.memory_rows()}
+    if action == "save":
+        if front.remote and m["scope"] == "user":
+            raise HoplonError("in remote mode, user-scope memories live on your local machine; edit them locally",
+                              EXIT_USAGE, "remote")
+        path, existed = e.save_user_memory(m["scope"], m["name"], m["text"], front.source)
+        return {"action": "save", "scope": m["scope"], "name": m["name"], "path": path, "existed": existed,
+                "memories": e.memory_rows()}
+    if action == "forget":
+        if front.remote and m["scope"] == "user":
+            raise HoplonError("in remote mode, user-scope memories live on your local machine; forget them locally",
+                              EXIT_USAGE, "remote")
+        path = e.forget_user_memory(m["scope"], m["name"], front.source)
+        return {"action": "forget", "scope": m["scope"], "name": m["name"], "path": path,
+                "memories": e.memory_rows()}
+    return {"memories": e.memory_rows()}
+
+
+def memory_show(e, m, r):
+    action = r.get("action")
+    if action == "show":
+        head = f"Memory {r['key']} ({r['status']}) — {one_line(r['source'])[0]}"
+        extra = ["  [!] looks like it holds a secret; not loaded for the model"] if r.get("secret") else []
+        return [head] + extra + ["", margin(r["text"])]
+    if action == "save":
+        return [f"{'updated' if r.get('existed') else 'saved'} and blessed memory {r['scope']}/{r['name']}"]
+    if action == "forget":
+        return [f"forgot memory {r['scope']}/{r['name']}"]
+    return memory_lines(r["memories"])
+
+
 FRONT_COMMANDS = {c.name: c for c in [
     FrontCommand("coding", on_off, lambda m: isinstance(m.get("on"), bool), coding_act,
                  lambda e, m, r: [f"coding mode is {'ON' if r['on'] else 'off'}"],
@@ -1289,6 +1451,10 @@ FRONT_COMMANDS = {c.name: c for c in [
     FrontCommand("log", log_words, lambda m: m.get("unlocked") is None or isinstance(m.get("unlocked"), bool),
                  log_act, log_show, ":log, :log unlock or :log lock",
                  "log takes optional 'unlocked': true or false"),
+    FrontCommand("memory", memory_words, memory_check, memory_act, memory_show,
+                 ":memory, :memory show SCOPE/NAME, :memory edit SCOPE/NAME or :memory forget SCOPE/NAME",
+                 "memory takes nothing to list, or 'action' (show, save with 'text', forget) with 'scope' and 'name'",
+                 ask=memory_ask),
 ]}
 
 
@@ -1362,7 +1528,8 @@ Commands (on an empty buffer):
   :skill NAME on|off  use a blessed skill from the next message on, or stop using it
   :tool_sets      list tool sets, marking the ones in use
   :tool_set NAME on|off  offer a blessed tool set's tools from the next message on, or stop
-  :bless PATH     bless a skill, endpoint or profile
+  :memory [show|edit|forget SCOPE/NAME]  list, inspect, edit or forget cross-session memories (user/... or project/...)
+  :bless PATH     bless a skill, tool set, panel, endpoint, profile, hook or memory file
   :profile        the running profile and what this session changed in it (skills, tool sets, model, coding)
   :profile save [NAME]  save those into ~/.config/hoplon/profiles/NAME.json, blessed (NAME: a new profile)
   :merge [diff]   merge the last work session's branch into yours, once git finds no conflict; diff: look first
@@ -1601,6 +1768,38 @@ class Repl:
         finally:
             after = getattr(getattr(self.e, "client", None), "exchanges", 0)
             self.turns.append([before + 1, after] if after > before else None)
+            self.review_pending_memories()
+
+    def review_pending_memories(self):
+        raw = getattr(self.e, "pending_memories_ready", None)
+        if not isinstance(raw, list) or not raw:
+            return
+        items = list(raw)
+        self.e.pending_memories_ready = []
+        print(f"\nDeferred memories from the work session ({len(items)}):")
+        for cand in items:
+            f = dict(cand)
+            verb = "Update" if f.get("exists") else "Save"
+            key = f"{one_line(f['scope'])[0]}/{one_line(f['name'])[0]}"
+            prov = one_line(f.get("provenance", ""))[0]
+            recent = ", ".join(one_line(s)[0] for s in f.get("recent_sources") or ()) or "none recorded"
+            body = f.get("diff") if f.get("exists") else f.get("text", "")
+            hidden = hidden_found(f.get("text", ""))
+            warn = f"\n  [!] hidden or control characters found: {hidden}" if hidden else ""
+            print(f"\n{verb} memory {key} — {one_line(f.get('reason', ''))[0]}\n"
+                  f"  model says from: {prov}\n"
+                  f"  turn sources:    {recent}{warn}\n"
+                  f"{margin(body or '(no changes)')}")
+            dec = ask_memory_choice(f"Save and bless {key}? [y]es / [e]dit / [n]o: ", f)
+            if dec == "accept":
+                text = f.get("_edited_text") or f["text"]
+                try:
+                    _, existed = self.e.save_user_memory(f["scope"], f["name"], text, ":work review")
+                    print(f"  {'updated' if existed else 'saved'} and blessed {key}")
+                except (HoplonError, OSError) as err:
+                    print(f"  hoplon: {exact(str(err))[0]}")
+            else:
+                print(f"  declined {key}")
 
     def do_raw(self, arg):
         trace = list(getattr(self.e.client, "trace", []))
@@ -1635,6 +1834,7 @@ class Repl:
         w = self.e.work
         if arg == "end":
             self.e.end_work("ended")
+            self.review_pending_memories()
             return
         if not arg:
             if not w:
@@ -1659,6 +1859,8 @@ class Repl:
         except KeyboardInterrupt:       # as in any other turn: the session pauses, hoplon goes on
             self.e.session.close_dangling("stopped: the user interrupted before deciding")
             print("\n(interrupted; the work session pauses: send a message to go on, or :work end)")
+        finally:
+            self.review_pending_memories()
 
     def command(self, line):
         cmd, _, arg = line[1:].partition(" ")
@@ -1714,6 +1916,7 @@ class Repl:
             elif cmd == "bless":
                 if bless(self.e.cfg, arg, ask_yes):
                     self.e.reload_skills()
+                    self.e.session.usage = None
             else:
                 print(f"unknown command :{cmd} (try :help)")
         except HoplonError as err:
@@ -1892,7 +2095,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                           "unregister_tools", "profile", "merge",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
                           "models", "tool_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress",
-                          "shell_run", "auto_compact", "log", "run_output", "audit_log"],
+                          "shell_run", "auto_compact", "log", "run_output", "audit_log", "memory"],
              "endpoint": engine.endpoint.info(), "context": engine.context_info(),
              "profile": dict({"name": engine.profile.name, "description": engine.profile.description},
                              **({"layout": engine.profile.layout} if engine.profile.layout else {}))
@@ -1907,6 +2110,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
              "runner": engine.box.info() if engine.box else None, "edits": engine.edits_info(),
              "skills": [s.name for s in engine.skills],
              "tool_sets": [p.name for p in engine.tool_sets],
+             "memories": engine.memory_rows(),
              "tools": list(INTRINSICS)})
     engine.audit.log("start", mode="json", bundle=ran, endpoint=engine.endpoint.info(),
                      profile=engine.profile.name if engine.profile else None, session=engine.session.id,
@@ -2086,11 +2290,12 @@ def parse_args(argv):
                     help="print the resolved endpoint, profile, skills and tool sets as one JSON line, without any key "
                          "(for hoplon-tui's remote mode; takes -e, -p, -k and --tools)")
     ap.add_argument("--bless", metavar="PATH",
-                    help="review and bless a skill or tool set directory, endpoint or profile file")
+                    help="review and bless a skill or tool set directory, endpoint, profile, hook or memory file")
     ap.add_argument("--new-endpoint", action="store_true",
                     help="ask for an endpoint's details and write it to your config, for you to bless")
     ap.add_argument("--list-skills", action="store_true", help="list skills (with --json: as JSON)")
     ap.add_argument("--list-tools", action="store_true", help="list tool sets (with --json: as JSON)")
+    ap.add_argument("--list-memories", action="store_true", help="list memories (with --json: as JSON)")
     ap.add_argument("--list-endpoints", action="store_true", help="list endpoints (with --json: as JSON)")
     ap.add_argument("--list-profiles", action="store_true", help="list profiles (with --json: as JSON)")
     ap.add_argument("--list-sessions", action="store_true", help="list saved sessions (with --json: as JSON)")
@@ -2206,6 +2411,13 @@ def main(argv=None):
                 print(json.dumps({"type": "tool_sets", "tool_sets": rows}))
             else:
                 print("\n".join(tool_set_lines(rows)))
+            return EXIT_OK
+        if args.list_memories:
+            rows = memory_rows(cfg)
+            if args.json:
+                print(json.dumps({"type": "memory", "memories": rows}))
+            else:
+                print("\n".join(memory_lines(rows)))
             return EXIT_OK
         for kind, wanted in (("endpoint", args.list_endpoints), ("profile", args.list_profiles)):
             if wanted:

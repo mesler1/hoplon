@@ -720,9 +720,30 @@ not be caught. Only something already running as you could make that change.
 *ASI06, AML.T0080; Microsoft's failure-mode taxonomy.* Whatever an agent remembers can carry an
 injected instruction into later sessions.
 
-- hoplon keeps no memory on its own. A conversation is saved only when you name a session with
-  `-S`, in a 0600 file.
-- Compaction is the one place the model writes its own context. The summary is shown to you,
+- hoplon never saves memories silently. A conversation is saved only when you name a session with
+  `-S`, in a 0600 file. Cross-session memories ([Memory](docs/memory.md)) live as one plain Markdown
+  file per memory in `~/.config/hoplon/memory/` (`user` scope, mode `0600`) and `.hoplon/memory/`
+  (`project` scope), and are always context-only: they cannot approve proposals, trust commands, or
+  change sandbox settings.
+- Every memory proposal (`propose_memory`) asks you before anything is written, showing the full
+  text (or unified diff when updating), what the model claims the memory came from (`provenance`),
+  hoplon's own record of recent sources in the turn (`recent_sources`), and any hidden or control
+  characters; you can accept, edit in `$EDITOR`, or decline. During an autonomous `/work` session,
+  proposals are deferred in memory (`work_defer`, capped at 20, nothing written) and shown for your
+  approval when the session ends.
+- Every memory — including committed `.hoplon/memory/*.md` files from a repository — must be blessed
+  by SHA-256 hash (`hoplon --bless`, or auto-blessed when you approve a card or save via `:memory edit`)
+  before it can appear in the system prompt index or be read via `read_memory`. Any external change
+  marks it `changed` and blocks loading until blessed again.
+- Only a compact one-line index of blessed memories goes into the system prompt (capped at 80 entries
+  and 8 KiB); full text is loaded on demand through read-only `read_memory` wrapped in an
+  `external_block` fence. Direct file tools (`read_file`, `write_file`, `edit_file`, `search_files`)
+  refuse `.hoplon/memory/*`, and `Sandbox.masks()` hides `.hoplon/memory` from sandboxed runs.
+- Secrets (`looks_secret` and endpoint API keys) are refused on proposal, save, blessing, and load
+  (never excused by `not-secret.json`). Symlinks are refused in both scopes, and user-scope files
+  are verified with `open_state_file` (owned by you, not group/world-writable). Every add, edit,
+  load, deferral, and deletion is recorded in `audit.log`.
+- Compaction is the one other place the model writes its own context. The summary is shown to you,
   `:compact -e` lets you edit it first, and the full history stays in the session file.
 - A resumed session that had coding mode on for another directory comes back with it off.
 

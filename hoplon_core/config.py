@@ -107,6 +107,7 @@ class Config:
                    f"{self.tool_dirs[0]} now; rename it")
         self.blessed_path = os.path.join(self.home, "blessed.json")
         self.not_secret_path = os.path.join(self.home, "not-secret.json")
+        self.memory_dir = os.path.join(self.home, "memory")
         self.sessions = os.path.join(self.home, "sessions")
         state_directory(self.sessions)
         if os.path.islink(self.sessions):
@@ -126,7 +127,7 @@ class Config:
                 os.mkdir(d, 0o700)
             state_directory(self.home)
             for d in (self.endpoint_dirs[0], self.profile_dirs[0], self.skill_dirs[0], self.tool_dirs[0],
-                      self.sessions):
+                      self.memory_dir, self.sessions):
                 if not os.path.isdir(d):
                     os.mkdir(d, 0o700)
             conf = os.path.join(self.home, "config.json")
@@ -136,7 +137,7 @@ class Config:
             eprint(f"hoplon: warning: cannot create {self.home}: {e}")
             return
         if fresh:
-            eprint(f"hoplon: created {self.home} (config.json, endpoints/, profiles/, skills/, tools/, sessions/)")
+            eprint(f"hoplon: created {self.home} (config.json, endpoints/, profiles/, skills/, tools/, memory/, sessions/)")
 
     def blessed(self):
         b = read_state_json(self.blessed_path, {}) or {}
@@ -146,6 +147,12 @@ class Config:
         b = self.blessed()
         b[path] = entry
         write_private(self.blessed_path, json.dumps(b, indent=2, sort_keys=True) + "\n")
+
+    def remove_blessed(self, path):
+        b = self.blessed()
+        if path in b:
+            del b[path]
+            write_private(self.blessed_path, json.dumps(b, indent=2, sort_keys=True) + "\n")
 
     def not_secret(self):
         """Contents you said hold no secrets though they look as if they do: sha256 of the text -> where you saw it.
@@ -570,6 +577,7 @@ def remote_config(line, audit):
         raise bad("base_url must be http://127.0.0.1:PORT, optionally with a path")
     offered = {"skills": remote_items(msg.get("skills"), "skill", bad),
                "tool_sets": remote_items(msg.get("tool_sets"), "tool_set", bad),
+               "memories": remote_memories(msg.get("memories"), bad),
                "session": remote_session(msg.get("session"), bad)}
     endpoint.token = token
     digest = lambda o: hash_bytes(json.dumps(o, sort_keys=True).encode())
@@ -654,10 +662,19 @@ def export_remote(cfg, profile_name, endpoint_name, skills=(), tool_sets=()):
     ep_out = {k: v for k, v in endpoint.data.items() if k not in REMOTE_STRIP}
     if not endpoint.min_interval_set and endpoint.is_remote:
         ep_out["min_interval"] = endpoint.effective_min_interval(cfg.min_interval)
-    return {"endpoint": ep_out,
-            "profile": persona.data if persona else None, "endpoint_name": endpoint.name, "base_path": path,
-            "destination_id": endpoint.destination_id(),
-            "skills": skills, "tool_sets": sets}
+    try:
+        k = endpoint.key()
+        values = (k,) if k else ()
+    except HoplonError:
+        values = ()
+    mems = export_memories(cfg, values)
+    out = {"endpoint": ep_out,
+           "profile": persona.data if persona else None, "endpoint_name": endpoint.name, "base_path": path,
+           "destination_id": endpoint.destination_id(),
+           "skills": skills, "tool_sets": sets}
+    if mems:
+        out["memories"] = mems
+    return out
 
 
 def select_endpoint(cfg, name):
@@ -718,6 +735,8 @@ def bless(cfg, path, ask, view=None):
     path = os.path.abspath(os.path.expanduser(path))
     if is_hook_path(cfg, path):
         return bless_hook(cfg, ask)
+    if is_memory_file_path(cfg, path):
+        return bless_memory(cfg, path, ask)
     if os.path.isdir(path):
         files = snapshot_skill(path)
         tset = ToolSet(os.path.basename(path), path, files=files) if "tools.json" in files else None
@@ -943,6 +962,327 @@ class Notifier:
             proc.wait()
         except Exception:
             pass
+
+
+# --------------------------------------------------------------------------
+# Memory across sessions: one Markdown file per memory in ~/.config/hoplon/memory/ (user) and .hoplon/memory/ (project).
+# Every memory is blessed by hash before it can appear in the system prompt index or be read by read_memory, never holds
+# secrets, and is off-limits to direct file tools and sandboxes.
+
+_MEM_PATH_RE = re.compile(r"`([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)`")
+
+
+def memory_text(title, content):
+    """Format a memory file: a # Title first line followed by the body."""
+    t = one_line(title.strip().lstrip("#").strip())[0]
+    body = content.strip()
+    return f"# {t}\n\n{body}\n" if body else f"# {t}\n"
+
+
+def memory_parse_title(text):
+    for line in text.splitlines():
+        if line.strip():
+            return one_line(line.strip().lstrip("#").strip())[0][:SKILL_DESC_MAX]
+    return ""
+
+
+def memory_has_secret(text, values=()):
+    """True if text looks like a secret or contains any endpoint key value (never excused by not-secret.json)."""
+    return bool(looks_secret(text) or any(v and v in text for v in values))
+
+
+def memory_stale_paths(text, root):
+    """Relative file paths named in backticks inside text that no longer exist under root (at most 3)."""
+    if not root or not os.path.isdir(root):
+        return []
+    stale, seen = [], set()
+    for m in _MEM_PATH_RE.finditer(text):
+        rel = m.group(1)
+        if rel in seen or ".." in rel.split("/") or rel.startswith(("http/", "https/", "user/", "project/")):
+            continue
+        seen.add(rel)
+        if not os.path.exists(os.path.join(root, rel)):
+            stale.append(rel)
+            if len(stale) == 3:
+                break
+    return stale
+
+
+def _read_memory_bytes(scope, path):
+    """Read a memory file once, refusing symlinks, oversized files, and (for user scope) files writable by others."""
+    if scope == "user":
+        fd = open_state_file(path, os.O_RDONLY)
+        try:
+            st = os.fstat(fd)
+            if st.st_mode & 0o077:
+                raise HoplonError(f"unsafe user memory file {path}: permissions must be 0600 "
+                                  f"(chmod 600 {shlex.quote(path)})", EXIT_USAGE, "memory")
+            with os.fdopen(fd, "rb") as f:
+                raw = f.read(MEMORY_MAX_BYTES + 1)
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        if len(raw) > MEMORY_MAX_BYTES:
+            raise HoplonError(f"{path}: memory exceeds {MEMORY_MAX_BYTES} bytes", EXIT_USAGE, "memory")
+        return raw, st.st_mtime
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise HoplonError(f"{path}: memory must be a regular file (symlinks are refused)", EXIT_USAGE, "memory")
+    raw = read_regular(path, cap=MEMORY_MAX_BYTES)
+    return raw, st.st_mtime
+
+
+class Memory:
+    """One memory file read once; hash and text come from the same snapshot."""
+
+    def __init__(self, scope, name, path, raw=None, mtime=None):
+        self.scope, self.name, self.path = scope, name, os.path.abspath(path)
+        self.key = f"{scope}/{name}"
+        self.source = source_path(self.path)
+        self.raw, self.hash, self.text, self.title, self.updated, self.error = b"", None, "", "", "", None
+        try:
+            if raw is None:
+                raw, mtime = _read_memory_bytes(scope, self.path)
+            elif len(raw) > MEMORY_MAX_BYTES:
+                raise HoplonError(f"{self.path}: memory exceeds {MEMORY_MAX_BYTES} bytes", EXIT_USAGE, "memory")
+            self.raw = raw
+            self.hash = hash_bytes(raw)
+            self.text = raw.decode("utf-8", "replace")
+            self.title = memory_parse_title(self.text)
+            if mtime:
+                self.updated = datetime.datetime.fromtimestamp(mtime, datetime.timezone.utc).strftime("%Y-%m-%d")
+        except (HoplonError, OSError) as e:
+            self.error = str(e)
+
+
+def project_memory_dir(cwd=None, create=False):
+    """The project's .hoplon/memory directory (git root if in a repo, else cwd), refusing symlinks."""
+    cur = os.path.abspath(cwd or os.getcwd())
+    root = cur
+    d = cur
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            root = d
+            break
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    dot = os.path.join(root, ".hoplon")
+    mem = os.path.join(dot, "memory")
+    for p in (dot, mem):
+        if os.path.islink(p):
+            raise HoplonError(f"refusing symlinked memory directory: {p}", EXIT_USAGE, "memory")
+    if create:
+        ensure_dir(dot, 0o700)
+        ensure_dir(mem, 0o700)
+    return mem
+
+
+def find_memories(cfg, cwd=None):
+    """All memory files in ~/.config/hoplon/memory/ (user) and project .hoplon/memory/ (project),
+    keyed by (scope, name)."""
+    seen = {}
+    sources = [("user", cfg.memory_dir)]
+    for d in project_hoplon_dirs("memory", cwd):
+        sources.append(("project", d))
+    for scope, d in sources:
+        if os.path.islink(d):
+            continue
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for fname in names:
+            if not fname.endswith(".md"):
+                continue
+            name = fname[:-3]
+            if (scope, name) in seen:
+                continue
+            p = os.path.join(d, fname)
+            seen[(scope, name)] = Memory(scope, name, p)
+    return seen
+
+
+def memory_status(cfg, mem):
+    if not MEMORY_NAME.fullmatch(mem.name):
+        return "bad name"
+    if mem.error or mem.hash is None:
+        return "invalid"
+    return bless_status(cfg, "memory", mem.path, mem.hash)
+
+
+def memory_rows(cfg, cwd=None, values=(), found=None):
+    """Every memory found, sorted by (scope, name), with status, secret flag, and staleness hints."""
+    items = find_memories(cfg, cwd) if found is None else found
+    root = os.path.abspath(cwd or os.getcwd())
+    rows = []
+    for (scope, name), m in sorted(items.items()):
+        st = memory_status(cfg, m) if found is None else ("invalid" if m.error else "blessed")
+        sec = bool(m.text and memory_has_secret(m.text, values))
+        stale = memory_stale_paths(m.text, root) if (m.text and scope == "project" and not sec) else []
+        rows.append({
+            "scope": scope, "name": name, "key": m.key, "path": m.path, "source": m.source,
+            "title": m.title or m.error or "", "updated": m.updated, "status": st,
+            "blessed": st == "blessed", "secret": sec, "stale": stale, "error": m.error,
+            "bytes": len(m.raw),
+        })
+    return rows
+
+
+def memory_lines(rows):
+    out = []
+    for r in rows:
+        stale = f"  [stale?: {', '.join(r['stale'])}]" if r.get("stale") else ""
+        sec = "  [secret: not loaded]" if r.get("secret") else ""
+        out.append(f"  {r['key']:26} {r['status']:10} {one_line(r['title'])[0]}{stale}{sec}")
+        if not r["blessed"] and r["status"] not in ("bad name", "invalid"):
+            out.append(f"    to bless: hoplon --bless {one_line(shlex.quote(r['path']))[0]}")
+        else:
+            out.append(f"    from {one_line(r['source'])[0]}" + (f" · updated {r['updated']}" if r.get("updated") else ""))
+    return out or ["no memories yet (the model can propose one with propose_memory; you approve it on a card)"]
+
+
+def memory_target_path(cfg, scope, name, cwd=None, create=False):
+    if scope not in MEMORY_SCOPES:
+        raise HoplonError(f"memory scope must be 'user' or 'project', not {scope!r}", EXIT_USAGE, "memory")
+    if not isinstance(name, str) or not MEMORY_NAME.fullmatch(name):
+        raise HoplonError("memory name must be lowercase letters, digits, '-' or '_', up to 48 characters",
+                          EXIT_USAGE, "memory")
+    if scope == "user":
+        base = cfg.memory_dir
+        if os.path.islink(base):
+            raise HoplonError(f"refusing symlinked memory directory: {base}", EXIT_USAGE, "memory")
+        if create:
+            ensure_dir(base, 0o700)
+        state_directory(base)
+    else:
+        base = project_memory_dir(cwd, create=create)
+    path = os.path.abspath(os.path.join(base, name + ".md"))
+    if os.path.islink(path):
+        raise HoplonError(f"refusing symlinked memory file: {path}", EXIT_USAGE, "memory")
+    return path
+
+
+def save_memory(cfg, scope, name, text, cwd=None, values=(), auto_bless=True):
+    """Write a memory file (mode 0600, atomic, no secrets) and optionally bless its hash."""
+    raw = text.encode("utf-8")
+    if not text.strip():
+        raise HoplonError("memory text may not be empty", EXIT_USAGE, "memory")
+    if len(raw) > MEMORY_MAX_BYTES:
+        raise HoplonError(f"memory exceeds {MEMORY_MAX_BYTES} bytes", EXIT_USAGE, "memory")
+    if memory_has_secret(text, values):
+        raise HoplonError("memory may not contain secrets, keys, tokens or passwords", EXIT_USAGE, "memory")
+    path = memory_target_path(cfg, scope, name, cwd=cwd, create=True)
+    existed = os.path.exists(path)
+    write_private(path, text)
+    h = hash_bytes(raw)
+    if auto_bless:
+        cfg.set_blessed(path, {"kind": "memory", "scope": scope, "name": name, "hash": h})
+    return path, existed, h
+
+
+def delete_memory(cfg, scope, name, cwd=None):
+    """Delete a memory file and remove its blessing entry; returns the removed path."""
+    path = memory_target_path(cfg, scope, name, cwd=cwd, create=False)
+    if not os.path.exists(path):
+        raise HoplonError(f"no memory '{scope}/{name}' found", EXIT_USAGE, "memory")
+    os.unlink(path)
+    cfg.remove_blessed(path)
+    return path
+
+
+def is_memory_file_path(cfg, path):
+    """True when path is a .md file directly inside ~/.config/hoplon/memory/ or a project .hoplon/memory/."""
+    if not path.endswith(".md") or os.path.isdir(path):
+        return False
+    parent = os.path.realpath(os.path.dirname(path))
+    if os.path.exists(cfg.memory_dir) and parent == os.path.realpath(cfg.memory_dir):
+        return True
+    for d in project_hoplon_dirs("memory"):
+        if parent == os.path.realpath(d):
+            return True
+    parts = os.path.normpath(path).split(os.sep)
+    return len(parts) >= 3 and parts[-3] == ".hoplon" and parts[-2] == "memory"
+
+
+def bless_memory(cfg, path, ask):
+    """Bless a user or project memory file after showing its full text and checking for secrets/hidden chars."""
+    parent = os.path.realpath(os.path.dirname(path))
+    scope = "user" if (os.path.exists(cfg.memory_dir) and parent == os.path.realpath(cfg.memory_dir)) else "project"
+    name = os.path.basename(path)[:-3]
+    if not MEMORY_NAME.fullmatch(name):
+        raise HoplonError(f"{one_line(path)[0]}: memory filename must be lowercase letters, digits, '-' or '_' (up to 48 chars)",
+                          EXIT_USAGE, "bad_name")
+    raw, _ = _read_memory_bytes(scope, path)
+    text = raw.decode("utf-8", "replace")
+    if memory_has_secret(text):
+        raise HoplonError(f"{one_line(path)[0]}: looks like it holds a secret; remove the secret before blessing",
+                          EXIT_USAGE, "memory")
+    h = hash_bytes(raw)
+    print(f"Memory {scope}/{name} at {one_line(path)[0]} ({len(raw)} bytes)")
+    print(f"  hash: {h}")
+    found = hidden_found(text)
+    if found:
+        print(f"  [!] has hidden or control characters: {found}")
+    print("\n" + "\n".join("  | " + show_exact(ln) for ln in text.splitlines()) + "\n")
+    print("This memory's title will appear in the system prompt index and the model may read it via read_memory.")
+    if not ask(f"Bless memory {scope}/{name}?"):
+        print("Not blessed.")
+        return False
+    cfg.set_blessed(os.path.abspath(path), {"kind": "memory", "scope": scope, "name": name, "hash": h})
+    cfg.audit.log("bless", kind="memory", scope=scope, name=name, path=os.path.abspath(path), hash=h)
+    print(f"Blessed memory {scope}/{name}.")
+    return True
+
+
+def parse_memory_ref(ref):
+    """Parse 'user/name' or 'project/name' into (scope, name), or None."""
+    if not isinstance(ref, str) or "/" not in ref:
+        return None
+    scope, name = ref.split("/", 1)
+    if scope in MEMORY_SCOPES and MEMORY_NAME.fullmatch(name):
+        return scope, name
+    return None
+
+
+def export_memories(cfg, values=()):
+    """Blessed user memories (without secrets) for remote mode."""
+    out = []
+    for (scope, name), m in sorted(find_memories(cfg).items()):
+        if scope != "user" or memory_status(cfg, m) != "blessed" or memory_has_secret(m.text, values):
+            continue
+        out.append({"scope": "user", "name": name, "hash": m.hash,
+                    "content": base64.b64encode(m.raw).decode(), "updated": m.updated})
+    return out
+
+
+def remote_memories(raw, bad):
+    if raw is None:
+        return {}
+    if not isinstance(raw, list):
+        raise bad("'memories' must be a list")
+    out = {}
+    for item in raw:
+        if not isinstance(item, dict) or not {"scope", "name", "hash", "content"} <= set(item):
+            raise bad("each memory must have 'scope', 'name', 'hash' and 'content'")
+        scope, name = item["scope"], item["name"]
+        if scope != "user" or not isinstance(name, str) or not MEMORY_NAME.fullmatch(name):
+            raise bad(f"bad remote memory '{scope}/{name}'")
+        try:
+            data = base64.b64decode(item["content"], validate=True)
+        except ValueError:
+            raise bad(f"memory '{name}': bad base64") from None
+        if len(data) > MEMORY_MAX_BYTES or hash_bytes(data) != item["hash"]:
+            raise bad(f"memory '{name}': hash mismatch or too large")
+        m = Memory("user", name, f"~/.config/hoplon/memory/{name}.md", raw=data)
+        m.source = f"~/.config/hoplon/memory/{name}.md on your machine"
+        m.updated = item.get("updated") or ""
+        out[("user", name)] = m
+    return out
 
 
 def new_endpoint(cfg, ask=input, out=print, client=None):

@@ -203,6 +203,13 @@ touch the system, and each part uses only the parts before it.
 | Compaction keeps the full history in the file | `turn.py: Engine.compact` | `test_hoplon.TestEndToEnd.test_context_limit_refuses_and_compact_prunes` |
 | A compaction summary is shown and can be edited | `turn.py: Engine.compact` | `test_audit_claims.TestAuditClaims.test_compaction_summary_is_shown_and_can_be_edited` |
 | A session resumed elsewhere has coding mode off | `front.py: main` | `test_audit_claims.TestAuditClaims.test_session_resumed_elsewhere_has_coding_mode_off` |
+| `propose_memory` always asks outside `/work`, shows provenance and turn sources, and lets the user edit before saving | `gate.py: Gate.build_memory`<br>`gate.py: Gate.perform_memory`<br>`front.py: JsonUI.decide` | `test_memory.TestMemorySecurity.test_propose_memory_always_asks_shows_provenance_and_supports_edit` |
+| Project `.hoplon/memory/` files start unblessed and are refused again if modified externally | `config.py: memory_status`<br>`config.py: bless_memory`<br>`gate.py: Gate.blessed_memories` | `test_memory.TestMemorySecurity.test_project_memory_requires_blessing_and_rechecks_hash` |
+| Secrets and endpoint keys are refused in memory proposals, saves, blessings, and loads | `config.py: memory_has_secret`<br>`config.py: save_memory`<br>`gate.py: Gate.build_memory_read` | `test_memory.TestMemorySecurity.test_secrets_refused_on_propose_save_bless_and_load` |
+| Memory files are blocked from direct file tools and hidden from sandboxes | `files.py: is_memory_path`<br>`sandbox.py: Sandbox.masks` | `test_memory.TestMemorySecurity.test_memory_files_blocked_from_file_tools_and_sandbox` |
+| User memories are 0600, checked via `open_state_file`, and symlinks are refused in both scopes | `config.py: _read_memory_bytes`<br>`config.py: memory_target_path` | `test_memory.TestMemorySecurity.test_storage_permissions_and_symlink_refusal` |
+| Only a bounded index goes into the system prompt; `read_memory` loads blessed content wrapped in an external fence | `gate.py: Gate.memory_index_text`<br>`gate.py: Gate.perform_memory_read` | `test_memory.TestMemorySecurity.test_index_only_loading_caps_and_read_memory` |
+| Autonomous `/work` sessions defer memory proposals until session end without writing to disk | `gate.py: Gate.standing`<br>`gate.py: Gate.perform_memory`<br>`turn.py: Engine.end_work` | `test_memory.TestMemorySecurity.test_work_session_defers_memory_until_end` |
 
 ## 10. Sensitive information disclosure
 

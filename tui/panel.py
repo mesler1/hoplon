@@ -173,6 +173,25 @@ def view(st, w, sel):
              (" " + ("" if blessed else s.get("status", "")), R if s.get("status") == "changed" else Q)], i)
         if i == sel and not blessed:
             add([(fit(f"  bless: hoplon --bless {clean(s.get('path', ''))}", w), Q)], i)
+    mem = st.get("memory")
+    if isinstance(mem, dict):
+        head("MEMORY")
+        parts = []
+        if mem.get("user"):
+            parts.append(f"{mem['user']} user")
+        if mem.get("project"):
+            parts.append(f"{mem['project']} project")
+        if parts:
+            add([(fit("blessed: " + " · ".join(parts), w), D)])
+        if mem.get("unblessed"):
+            add([(fit(f"{mem['unblessed']} unblessed · hoplon --bless", w), W)])
+        if mem.get("secret"):
+            add([(fit(f"{mem['secret']} held a secret (not loaded)", w), R)])
+        if mem.get("stale"):
+            add([(fit(f"{mem['stale']} may reference moved files", w), Q)])
+        if mem.get("deferred"):
+            add([(fit(f"{mem['deferred']} deferred · /memory review", w), W)])
+        add([("/memory lists them", Q)])
     sets = st.get("tool_sets") or []
     if sets:
         head("TOOLS")
