@@ -386,6 +386,24 @@ class Gate:
             self.ui.notice("[!] the sandbox's network is ON for this session: code running there could send your "
                            "project anywhere, so each sandboxed command now asks first")
 
+    def sandbox_shell(self, source=":sandbox shell", require_tty=True):
+        """Open an interactive shell in the model's sandbox container, started only by the user."""
+        if not self.box:
+            raise HoplonError("there is no sandbox: the profile has no 'sandbox'", EXIT_USAGE, "no_sandbox")
+        problem = self.box.problem()
+        if problem:
+            raise HoplonError(f"the model's sandbox can't run here: {problem}", EXIT_USAGE, "sandbox")
+        fx = self.fixtures_store()
+        mount = fx.mount(self.secrets())
+        self.audit.log("sandbox_shell", source=source, engine=self.box.engine, image=self.box.conf["image"],
+                       network=self.box.network, work_dir=self.box.work_dir,
+                       modules=bool(self.box.conf.get("modules")), fixtures=bool(mount))
+        ran, rc, note = self.box.shell(self.secrets(), fixtures=mount, require_tty=require_tty)
+        self.audit.log("sandbox_shell_exit", source=source, ran=ran, exit=rc, note=note or None)
+        if not ran:
+            raise HoplonError(note or "the sandbox shell did not start", EXIT_USAGE, "sandbox")
+        return rc
+
     def can_search(self):
         return self.read_allowed([])
 

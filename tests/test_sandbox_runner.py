@@ -1115,5 +1115,177 @@ class TestModulesAndSamePath(Tmp):
         self.assertIn("module skipped:    /apps/bad (writable by other users)", notes)
 
 
+class TestSandboxShell(Tmp):
+    """User-started interactive shell in the model's sandbox (:sandbox shell / /sandbox shell / --sandbox-shell)."""
+
+    def test_shell_argv_matches_run_in_sandbox_for_podman_and_apptainer(self):
+        proj = self.path("proj")
+        os.makedirs(proj)
+        with mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "none", "TERM": "xterm-256color"}), \
+                mock.patch.object(G.shutil, "which", side_effect=lambda n: f"/usr/bin/{n}" if n == "podman" else None):
+            box = G.Sandbox(conf(image=None, same_path=True), proj, lambda m: None)
+            host = G.host_root(self.path("hr"), work_dir=box.work_dir)
+            argv = box.shell_argv("h-sh-1", [".env"], [".aws"], "/tmp/e", fixtures="/tmp/fx", host=host)
+            self.assertIn("-it", argv)
+            self.assertIn("--read-only", argv)
+            self.assertIn("--cap-drop=all", argv)
+            self.assertIn("--security-opt=no-new-privileges", argv)
+            self.assertIn("--network=none", argv)
+            self.assertIn("--env=TERM=xterm-256color", argv)
+            self.assertFalse(any(a.startswith("--env=HOPLON_CMD=") for a in argv))
+            self.assertFalse(any(a.startswith("--env=HOPLON_GUARD=") for a in argv))
+            self.assertIn(f"--volume={os.path.realpath(proj)}:{os.path.realpath(proj)}:O", argv)
+            self.assertIn(f"--volume=/dev/null:{os.path.realpath(proj)}/.env:ro", argv)
+            self.assertIn(f"--volume=/tmp/e:{os.path.realpath(proj)}/.aws:ro", argv)
+            self.assertIn("--volume=/tmp/fx:/fixtures:ro", argv)
+            self.assertIn(G._SHELL_GUARD, argv)
+            self.assertIn(f"{os.path.realpath(proj)}/.env", argv)
+            self.assertIn(f"{os.path.realpath(proj)}/.aws", argv)
+        # Unsafe TERM is not forwarded
+        with mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "none", "TERM": "xterm;rm -rf /"}), \
+                mock.patch.object(G.shutil, "which", side_effect=lambda n: f"/usr/bin/{n}" if n == "podman" else None):
+            box = G.Sandbox(conf(image="alpine:3"), proj, lambda m: None)
+            argv = box.shell_argv("h-sh-2", [], [], "/tmp/e")
+            self.assertFalse(any(a.startswith("--env=TERM=") for a in argv))
+        # Apptainer shell argv & env
+        with mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "none", "TERM": "screen-256color"}), \
+                mock.patch.object(G.shutil, "which", side_effect=lambda n: f"/usr/bin/{n}" if n == "apptainer" else None):
+            abox = G.Sandbox(conf(engine="apptainer", image=None), proj, lambda m: None)
+            a_host = G.host_root(self.path("ahr"), engine="apptainer", work_dir=abox.work_dir)
+            a_argv = abox.shell_argv("h-sh-3", [".env"], [], "/tmp/e", fixtures="/tmp/fx", host=a_host,
+                                     workcopy="/tmp/wc", worktmp="/tmp/wt")
+            self.assertIn("--containall", a_argv)
+            self.assertIn("--cleanenv", a_argv)
+            self.assertIn("--no-privs", a_argv)
+            self.assertIn("--bind=/tmp/wc:/work:rw", a_argv)
+            self.assertIn("--bind=/dev/null:/work/.env:ro", a_argv)
+            self.assertIn("--bind=/tmp/fx:/fixtures:ro", a_argv)
+            self.assertIn(G._SHELL_GUARD, a_argv)
+            a_env = abox._apptainer_env(shell=True)
+            self.assertEqual(a_env.get("APPTAINERENV_TERM"), "screen-256color")
+            self.assertNotIn("APPTAINERENV_HOPLON_CMD", a_env)
+
+    def test_shell_refuses_non_tty_and_guard_exit_and_runs_fake_podman(self):
+        proj = self.path("proj")
+        os.makedirs(proj)
+        with open(os.path.join(proj, ".env"), "w") as f:
+            f.write("SECRET=1\n")
+        seen = []
+
+        def fake_call(argv, env=None):
+            seen.append(argv)
+            return 0
+
+        with mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "none"}), \
+                mock.patch.object(G.shutil, "which", side_effect=lambda n: f"/usr/bin/{n}" if n == "podman" else None), \
+                mock.patch.object(G.subprocess, "call", side_effect=fake_call):
+            box = G.Sandbox(conf(image="alpine:3"), proj, lambda m: None)
+            with mock.patch.object(G.sys.stdin, "isatty", return_value=False):
+                ran, rc, note = box.shell()
+                self.assertFalse(ran)
+                self.assertIn("needs a terminal", note)
+            ran, rc, note = box.shell(banner=False, require_tty=False)
+            self.assertTrue(ran)
+            self.assertEqual(rc, 0)
+            self.assertIn("1 secret-looking path hidden", note)
+            self.assertIn("--volume=/dev/null:/work/.env:ro", seen[0])
+        # Guard exit (97) reports refusal
+        with mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "none"}), \
+                mock.patch.object(G.shutil, "which", side_effect=lambda n: f"/usr/bin/{n}" if n == "podman" else None), \
+                mock.patch.object(G.subprocess, "call", return_value=G._GUARD_EXIT):
+            box = G.Sandbox(conf(image="alpine:3"), proj, lambda m: None)
+            ran, rc, note = box.shell(banner=False, require_tty=False)
+            self.assertFalse(ran)
+            self.assertEqual(rc, G._GUARD_EXIT)
+            self.assertIn("refused:", note)
+
+    def test_repl_and_cli_sandbox_shell(self):
+        import pty
+        proj = self.path("proj")
+        os.makedirs(proj)
+        home, ep_path = make_home(self.tmp, "http://127.0.0.1:1/v1")
+        bless_path(home, ep_path)
+        prof_path = write_json(os.path.join(home, "profiles", "coder.json"),
+                               {"name": "coder", "endpoint": "test", "coding": True,
+                                "sandbox": {"image": "alpine:3"}})
+        bless_path(home, prof_path)
+        log = self.path("podman.log")
+        fake_bin = self.path("bin")
+        os.makedirs(fake_bin)
+        fake_podman = os.path.join(fake_bin, "podman")
+        with open(fake_podman, "w") as f:
+            f.write(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {shlex.quote(log)}\nexit 0\n")
+        os.chmod(fake_podman, 0o755)
+        env = dict(os.environ, XDG_CONFIG_HOME=os.path.dirname(home), HOPLON_SANDBOX="none",
+                   PATH=fake_bin + os.pathsep + os.environ["PATH"])
+        hoplon_bin = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hoplon")
+        # Non-TTY refused
+        r = subprocess.run([sys.executable, hoplon_bin, "--sandbox-shell", "-p", "coder"],
+                           cwd=proj, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("needs a terminal", r.stderr)
+        # With a PTY, runs fake podman with -it, network override, and same-path
+        master, slave = pty.openpty()
+        try:
+            r = subprocess.run([sys.executable, hoplon_bin, "--sandbox-shell", "-p", "coder",
+                                "--same-path", "--sandbox-network", "on"],
+                               cwd=proj, env=env, stdin=slave, stdout=slave, stderr=subprocess.PIPE,
+                               text=True, timeout=30)
+        finally:
+            os.close(master)
+            os.close(slave)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(log) as f:
+            logged = f.read().splitlines()
+        self.assertIn("-it", logged)
+        self.assertIn(f"--workdir={os.path.realpath(proj)}", logged)
+        self.assertNotIn("--network=none", logged)
+        self.assertIn("sandbox shell", r.stderr)
+        # Audit log recorded sandbox_shell and sandbox_shell_exit
+        with open(os.path.join(home, "audit.log")) as f:
+            events = [json.loads(ln)["event"] for ln in f if ln.strip()]
+        self.assertIn("sandbox_shell", events)
+        self.assertIn("sandbox_shell_exit", events)
+
+    def test_tui_sandbox_shell_command_and_popup_argv(self):
+        tui_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tui")
+        if tui_dir not in sys.path:
+            sys.path.insert(0, tui_dir)
+        import conversation as C
+        from features import sandbox as SB
+        runner = {"engine": "podman", "image": None, "network": True, "timeout": 300, "memory": "4g",
+                  "pids": 1024, "work_dir": "/projects/cfd", "same_path": True, "modules": True,
+                  "module_mounts": [], "module_vars": [], "problem": None}
+        m = C.Model()
+        m.hello = {"version": "3.0.0", "endpoint": {"name": "work-llm", "model": "m"},
+                   "profile": {"name": "coder"}, "coding": True, "cwd": "/projects/cfd",
+                   "runner": runner, "sandbox": None, "features": []}
+        m.runner, m.coding = runner, True
+        # Active work session + approved fixtures are forwarded in the action spec
+        work_feat = next(f for f in m.features if f.name == "work")
+        fx_feat = next(f for f in m.features if f.name == "fixtures")
+        work_feat.info = {"path": "/tmp/work-copy"}
+        fx_feat.info = {"dir": "/tmp/fx-dir", "approved": True}
+        m.submit("/sandbox shell")
+        self.assertEqual(len(m.actions), 1)
+        kind, spec = m.actions[0]
+        self.assertEqual(kind, "sandbox_shell")
+        argv = SB.sandbox_shell_argv(C, spec)
+        self.assertIn("--sandbox-shell", argv)
+        self.assertIn("coder", argv)
+        self.assertIn("--modules", argv)
+        self.assertIn("--same-path", argv)
+        self.assertIn("on", argv)
+        self.assertIn("/tmp/work-copy", argv)
+        self.assertIn("/tmp/fx-dir", argv)
+        # Remote mode refuses cleanly
+        m.actions.clear()
+        m.hello["remote"] = True
+        m.submit("/sandbox shell")
+        self.assertEqual(m.actions, [])
+        self.assertIn("not available" if False else "remote mode",
+                      "\n".join(getattr(b, "text", "") for b in m.blocks))
+
+
 if __name__ == "__main__":
     unittest.main()

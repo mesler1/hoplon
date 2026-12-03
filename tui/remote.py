@@ -86,7 +86,7 @@ def write(state, dest, as_user, directory, port, python, token, ssh_opts):
             "destination_id": export.get("destination_id"),
             "config": {"type": "config", "endpoint": endpoint, "profile": export["profile"], "token": token,
                        "skills": export.get("skills", []), "tool_sets": export.get("tool_sets", [])},
-            "ssh": ["ssh", "-S", os.path.join(state, "cm"), *ssh_opts, dest]}
+            "ssh": ["ssh", "-S", os.path.join(state, "cm"), "-o", "ControlMaster=no", "-o", "BatchMode=yes", *ssh_opts, dest]}
     path = os.path.join(state, "remote.json")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:

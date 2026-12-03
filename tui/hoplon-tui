@@ -92,12 +92,12 @@ q() { printf '%q' "$1"; }
 #   3. tui/keyproxy.py on a Unix socket there: it adds the key to requests that carry this session's token.
 #   4. a reverse forward: a port on the remote host's loopback leads to that socket.
 #   5. $state/remote.json: how the conversation pane starts hoplon over the master, with the config it reads first.
-remote_q() { ssh -S "$state/cm" ${ssh_opts[@]+"${ssh_opts[@]}"} "$remote" "$@"; }
+remote_q() { ssh -S "$state/cm" -o ControlMaster=no -o BatchMode=yes ${ssh_opts[@]+"${ssh_opts[@]}"} "$remote" "$@"; }
 remote_cleanup() {
   [ -z "${kpfd:-}" ] || exec {kpfd}>&-         # the key proxy ends when its stdin does
   [ -z "${kp_pid:-}" ] || kill "$kp_pid" 2>/dev/null || true
   [ -z "${started:-}" ] || tmux -L "$sock" kill-server 2>/dev/null || true
-  [ ! -S "$state/cm" ] || ssh -S "$state/cm" -O exit "$remote" >/dev/null 2>&1 || true
+  [ ! -S "$state/cm" ] || ssh -S "$state/cm" -O exit ${ssh_opts[@]+"${ssh_opts[@]}"} "$remote" >/dev/null 2>&1 || true
   rm -rf "$state"
 }
 if [ -n "$remote" ]; then
@@ -120,19 +120,42 @@ if [ -n "$remote" ]; then
   # lasts as long as this launcher does, and not a moment longer.
   ssh -M -S "$state/cm" -o ControlPersist=no -a -x -fN ${ssh_opts[@]+"${ssh_opts[@]}"} "$remote" \
     || die "could not connect to $remote"
-  ssh -S "$state/cm" -O check "$remote" >/dev/null 2>&1 || die "the ssh connection to $remote is not up"
+  ssh -S "$state/cm" -O check ${ssh_opts[@]+"${ssh_opts[@]}"} "$remote" >/dev/null 2>&1 || die "the ssh connection to $remote is not up"
+  # Find Python 3.10+ directly as the target user: with --as, test sudo on each python3* candidate rather than
+  # requiring sudo for true, sh or test, so narrow sudoers rules (e.g. NOPASSWD: /usr/bin/python3.11) work.
+  py_check='import sys; sys.exit(sys.version_info < (3, 10))'
+  rpy= sudo_err=
   if [ -n "$r_as" ]; then
-    remote_q "sudo -n -u $(q "$r_as") true" >/dev/null 2>&1 \
-      || die "--as needs sudo to $r_as without a password on $remote (sudo -n)"
+    for c in python3 python3.13 python3.12 python3.11 python3.10; do
+      if out=$(remote_q "${sudo_as}$c -I -c $(q "$py_check")" 2>&1); then
+        rpy=$c
+        break
+      fi
+      case $out in
+        *sudo:*|*password*|*'not allowed'*|*sudoers*) sudo_err=$(printf '%s' "$out" | head -n 1) ;;
+      esac
+    done
+    if [ -z "$rpy" ]; then
+      if [ -n "$sudo_err" ]; then
+        die "--as needs sudo to $r_as without a password on $remote (sudo -n) for python3*: $sudo_err"
+      fi
+      die "hoplon needs Python 3.10+ on $remote (as $r_as)"
+    fi
+  else
+    probe='for c in python3 python3.13 python3.12 python3.11 python3.10; do command -v $c >/dev/null 2>&1 && '
+    probe+='$c -I -c "import sys; sys.exit(sys.version_info < (3, 10))" 2>/dev/null && { echo $c; exit 0; }; done; exit 1'
+    rpy=$(remote_q "sh -c $(q "$probe")" 2>/dev/null | tail -n 1) || true
+    [[ $rpy =~ ^python3(\.[0-9]+)?$ ]] || die "hoplon needs Python 3.10+ on $remote"
   fi
-  # The first of these that is Python 3.10 or newer, as the user hoplon will run as (their PATH may differ).
-  probe='for c in python3 python3.13 python3.12 python3.11 python3.10; do command -v $c >/dev/null 2>&1 && '
-  probe+='$c -c "import sys; sys.exit(sys.version_info < (3, 10))" 2>/dev/null && { echo $c; exit 0; }; done; exit 1'
-  rpy=$(remote_q "${sudo_as}sh -c $(q "$probe")" 2>/dev/null | tail -n 1) || true
-  [[ $rpy =~ ^python3(\.[0-9]+)?$ ]] || die "hoplon needs Python 3.10+ on $remote${r_as:+ (as $r_as)}"
   if [ -n "$r_dir" ]; then
-    remote_q "${sudo_as}test -d $(q "$r_dir")" >/dev/null 2>&1 \
+    dir_check='import os, sys; sys.exit(0 if os.path.isdir(sys.argv[1]) else 1)'
+    remote_q "${sudo_as}$rpy -I -c $(q "$dir_check") $(q "$r_dir")" >/dev/null 2>&1 \
       || die "$r_dir is not a directory on $remote${r_as:+ (as $r_as)}"
+  fi
+  if [ -n "$r_as" ]; then
+    if ! remote_q "${sudo_as}bash -c true" >/dev/null 2>&1; then
+      echo "hoplon-tui: note: sudo to $r_as allows $rpy but not bash; hoplon will run as $r_as, while the shell pane needs bash in sudoers" >&2
+    fi
   fi
   # The token is what lets a request through the key proxy: 32 random bytes, only in memory and in 0600 files.
   token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
@@ -147,8 +170,8 @@ if [ -n "$remote" ]; then
     sleep 0.1
   done
   grep -qx ready "$state/kp.out" 2>/dev/null || die "the key proxy did not start in time"
-  fwd=$(ssh -S "$state/cm" -O forward -R "127.0.0.1:0:$state/kp.sock" "$remote" 2>&1) \
-    || die "$remote would not forward a port back to this machine ($fwd). Is AllowTcpForwarding off there?"
+  fwd=$(ssh -S "$state/cm" -o ClearAllForwardings=no -O forward -R "127.0.0.1:0:$state/kp.sock" ${ssh_opts[@]+"${ssh_opts[@]}"} "$remote" 2>&1) \
+    || die "$remote would not forward a port back to this machine ($fwd). Check AllowTcpForwarding (must be yes or remote) and DisableForwarding in sshd_config there."
   port=$(printf '%s\n' "$fwd" | sed -nE 's/^(Allocated port )?([0-9]+)( for remote forward.*)?$/\2/p' | head -n 1)
   [[ $port =~ ^[0-9]+$ ]] || die "could not read the forwarded port from ssh's answer: $fwd"
   printf '%s\n' "$token" | "$py" "$here/remote.py" write "$state" "$remote" "$r_as" "$r_dir" "$port" "$rpy" -- \
