@@ -710,7 +710,7 @@ class TestInHoplonTui(TmuxCase):
             G.Config(home).set_blessed(dest, {"kind": "panel", "name": "todo", "hash": G.hash_skill(dest)[0]})
             with open(os.path.join(self.tmp, "todo.txt"), "w") as f:
                 f.write("milk\n")
-            self.start(api, keep_home=True)
+            self.start(api, keep_home=True, cols=test_tui.WIDE)          # so the add card's title fits
             self.type("/panel todo")
             self.wait_for("open and locked")
             end = time.time() + 10

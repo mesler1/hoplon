@@ -1710,8 +1710,10 @@ class TestEndToEnd(Tmp):
             self.assertIn("skills", hello["features"])
             g.send({"type": "skills"})
             rows = {r["name"]: r for r in g.until("skills")["skills"]}
-            self.assertEqual({n: (r["status"], r["active"]) for n, r in rows.items()},
+            self.assertEqual({n: (rows[n]["status"], rows[n]["active"]) for n in ("slurm", "draft")},
                              {"slurm": ("blessed", False), "draft": ("unblessed", False)})
+            others = {n: (r["status"], r["active"]) for n, r in rows.items() if n not in ("slurm", "draft")}
+            self.assertEqual(set(others.values()) - {("unblessed", False)}, set())   # bundled skills: never on unblessed
             g.send({"type": "skill", "name": "nope", "on": True})
             self.assertEqual(g.until("error")["code"], "unknown_skill")
             g.until("skills")

@@ -58,7 +58,7 @@ class TestAutoCompactEndToEnd(Tmp):
             reply("after auto-compact"),
         ]
         with FakeAPI(turns) as api:
-            home, epath = make_home(self.tmp, api.url, context_limit=6000)
+            home, epath = make_home(self.tmp, api.url, context_limit=8000)   # room for the system prompt and tool definitions
             bless_path(home, epath)
             wd = self.path("wd")
             os.makedirs(wd)

@@ -91,7 +91,7 @@ class TestRequestLogging(Guard):
 
     def _make_engine(self, base_url, stream=False, key="sk-super-secret-endpoint-key-99999"):
         ep = G.Endpoint({"name": "local", "base_url": base_url, "model": "demo-model",
-                         "context_limit": 2000, "params": {"stream": stream}}, "<test>")
+                         "context_limit": 8000, "params": {"stream": stream}}, "<test>")
         cl = G.Client(ep)
         cl._key = key
         sleeps = []
@@ -376,7 +376,7 @@ class TestRateLimitPacing(Guard):
 
         try:
             ep = G.Endpoint({"name": "paced", "base_url": srv.url, "model": "demo-model",
-                             "context_limit": 2000, "min_interval": 1.0, "params": {"stream": False}}, "<test>")
+                             "context_limit": 8000, "min_interval": 1.0, "params": {"stream": False}}, "<test>")
             cl = G.Client(ep)
             cl._clock = lambda: now_t[0]
             cl._sleep = fake_sleep
@@ -411,7 +411,7 @@ class TestRateLimitPacing(Guard):
         now_t = [10.0]
         try:
             ep = G.Endpoint({"name": "paced", "base_url": srv.url, "model": "demo-model",
-                             "context_limit": 2000, "min_interval": 2.0, "params": {"stream": False}}, "<test>")
+                             "context_limit": 8000, "min_interval": 2.0, "params": {"stream": False}}, "<test>")
             cl = G.Client(ep)
             cl._clock = lambda: now_t[0]
             sess = G.Session.open(self.cfg, "sess-halt")
