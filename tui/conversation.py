@@ -761,9 +761,14 @@ class Card(Block):
         row = lambda v: one_row(str(v))     # noqa: E731
         count = lambda v: len(v) if isinstance(v, list) else "?"     # noqa: E731
         path = row(ev.get("path", ""))
+        pat = row(ev.get("pattern", ""))
+        s_pat = f"/{pat}/{'i' if ev.get('ignore_case') else ''}" if ev.get("regex") else f"{pat!r}"
+        s_opts = ([row(ev["glob"])] if ev.get("glob") else []) \
+            + (["-i"] if ev.get("ignore_case") and not ev.get("regex") else []) \
+            + ([f"-C {ev['context']}"] if ev.get("context") else []) \
+            + (["-l"] if ev.get("files_only") else [])
         what = {"read": path, "list": path or ".", "edit": path,
-                "search": f"{row(ev.get('pattern', ''))!r} in {path or '.'}"
-                          + (f" ({row(ev['glob'])})" if ev.get("glob") else ""),
+                "search": f"{s_pat} in {path or '.'}" + (f" ({', '.join(s_opts)})" if s_opts else ""),
                 "write": f"{'overwrite' if ev.get('exists') else 'create'} {path}",
                 "skills": "switch on " + ", ".join(row(n) for n in (ev.get("names") or [])[:5]
                                                    if isinstance(ev.get("names"), list)),

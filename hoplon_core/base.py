@@ -100,8 +100,10 @@ def progress_report(reasoning, delta, calls, pieces, thinking):
     return {"phase": "text", "tokens": pieces - thinking}
 LIST_CAP = 500                 # entries per list_dir
 SEARCH_FILES = 2000            # files one search_files looks in
-SEARCH_MATCHES = 200           # matching lines it returns
-SEARCH_LINE = 200              # characters of each matching line
+SEARCH_MATCHES = 200           # matching lines (or files with files_only) it returns
+SEARCH_LINE = 200              # characters of each matching or context line
+SEARCH_CONTEXT_MAX = 5         # max context lines before/after each match (-C)
+SEARCH_REGEX_LINE = 16384      # max chars of one line scanned by a regex
 SEARCH_SECONDS = 5             # and how long it may take
 WARN_FRACTION = 0.8
 DEFAULT_AUTO_COMPACT = 80      # percentage of context limit that triggers automatic compaction (0/null: off)

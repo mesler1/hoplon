@@ -44,7 +44,7 @@ touch the system, and each part uses only the parts before it.
 | Claim | Kept by | Shown by |
 | --- | --- | --- |
 | `run_in_sandbox` is offered only in coding mode with a sandbox | `turn.py: Engine.tools`<br>`gate.py: Gate.can_run` | `test_sandbox_runner.TestSandboxLoop.test_not_offered_outside_coding_mode` |
-| `search_files` is offered only in coding mode | `gate.py: Gate.can_search` | `test_hoplon.TestEndToEnd.test_search_files_is_not_offered_outside_coding_mode` |
+| `search_files` asks outside coding mode (like `read_file`) and guards regexes against ReDoS | `gate.py: Gate.standing`<br>`gate.py: _compile_search_regex` | `test_hoplon.TestEndToEnd.test_search_files_asks_outside_coding_mode`<br>`test_hoplon.TestEndToEnd.test_search_files_grep_features` |
 | `..` and absolute paths are refused | `files.py: split_rel` | `test_hoplon.TestWorkdir.test_rejects_dotdot_and_absolute` |
 | A symlinked directory in a path is refused | `files.py: Workdir._open_dir` | `test_hoplon.TestWorkdir.test_rejects_symlinked_directory_component` |
 | Reads refuse FIFOs and binary files, and are capped | `files.py: Workdir.read` | `test_hoplon.TestWorkdir.test_binary_fifo_and_caps` |

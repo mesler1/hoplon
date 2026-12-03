@@ -162,8 +162,7 @@ PROPOSAL_KINDS = {k.name: k for k in (       # every kind of proposal there is; 
 BY_TOOL = {k.tool: k for k in PROPOSAL_KINDS.values() if k.tool}
 
 
-UNOFFERED = {"search_files": "is only available in coding mode",
-             "propose_work_plan": "is only available in a work session",
+UNOFFERED = {"propose_work_plan": "is only available in a work session",
              "finish_item": "is only available in a work session",
              "retry_item": "is only for reviewing an item that used its steps",
              "propose_command": "is not available in a work session: run_in_sandbox runs commands there",
@@ -175,6 +174,72 @@ UNOFFERED = {"search_files": "is only available in coding mode",
 
 class Halted(Exception):
     """The user asked the turn to stop (Engine.halt), while the model's reply was coming in."""
+def _compile_search_regex(pattern, ignore_case=False):
+    """Validate and compile a search_files regex, rejecting backreferences and nested quantifiers (ReDoS guard)."""
+    if re.search(r"(?<!\\)(?:\\\\)*\\[1-9]|(?<!\\)(?:\\\\)*\(\?P=", pattern):
+        raise ValueError("regex backreferences are not supported")
+    # Walk groups outside [...] to catch any group containing a repetition that is itself repeated.
+    stack = [False]     # whether the current frame contains a repetition quantifier
+    in_class = False
+    i, n = 0, len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_class = True
+            if i + 1 < n and pattern[i + 1] == "^":
+                i += 1
+            if i + 1 < n and pattern[i + 1] == "]":
+                i += 1
+            i += 1
+            continue
+        if ch == "(":
+            stack.append(False)
+            i += 1
+            continue
+        if ch == ")":
+            had_q = stack.pop() if len(stack) > 1 else False
+            j = i + 1
+            is_rep = False
+            if j < n and pattern[j] in "+*":
+                is_rep = True
+            elif j < n and pattern[j] == "{":
+                m = re.match(r"\{(\d+)(?:,(\d*))?\}", pattern[j:])
+                if m:
+                    lo = int(m.group(1))
+                    hi = None if m.group(2) == "" else (int(m.group(2)) if m.group(2) is not None else lo)
+                    is_rep = hi is None or hi > 1
+            if had_q and is_rep:
+                raise ValueError("regex has nested quantifiers; simplify the pattern")
+            if had_q or is_rep:
+                stack[-1] = True
+            i += 1
+            continue
+        if ch in "+*":
+            stack[-1] = True
+        elif ch == "{":
+            m = re.match(r"\{(\d+)(?:,(\d*))?\}", pattern[i:])
+            if m:
+                lo = int(m.group(1))
+                hi = None if m.group(2) == "" else (int(m.group(2)) if m.group(2) is not None else lo)
+                if hi is None or hi > 1:
+                    stack[-1] = True
+                i += m.end()
+                continue
+        i += 1
+    try:
+        return re.compile(pattern, re.IGNORECASE if ignore_case else 0)
+    except re.error as e:
+        raise ValueError(f"invalid regex: {e}") from None
+
+
 class Gate:
     """The gate's half of Engine: building proposals from tool calls, the policies that decide whether each
     one asks, is approved by a rule or is refused, and performing what was accepted through the handlers
@@ -805,30 +870,55 @@ class Gate:
         return p
 
     def search_proposal(self, pid, call_id, args, reason, name="search_files"):
-        if not self.can_search():
-            raise ValueError("search_files is only available in coding mode")
         pattern, path, glob = args.get("pattern"), args.get("path", "."), args.get("glob")
         if not isinstance(pattern, str) or not pattern or "\n" in pattern or len(pattern) > 200:
             raise ValueError("pattern must be one line of text, at most 200 characters")
         if not isinstance(path, str) or (glob is not None and (not isinstance(glob, str) or len(glob) > 100)):
             raise ValueError("path and glob must be strings")
+        is_regex = args.get("regex", False)
+        ignore_case = args.get("ignore_case", False)
+        files_only = args.get("files_only", False)
+        context = args.get("context", 0)
+        if not isinstance(is_regex, bool) or not isinstance(ignore_case, bool) or not isinstance(files_only, bool):
+            raise ValueError("regex, ignore_case and files_only must be booleans")
+        if type(context) is not int or not 0 <= context <= SEARCH_CONTEXT_MAX:
+            raise ValueError(f"context must be an integer from 0 to {SEARCH_CONTEXT_MAX}")
+        if is_regex:
+            _compile_search_regex(pattern, ignore_case)
         parts = split_rel(path) if path not in ("", ".", "./") else []
         if is_hidden(parts):
             raise ValueError("hidden directories are not searched")
         fields = {"path": path or ".", "pattern": pattern, "reason": reason}
         if glob:
             fields["glob"] = glob
-        if args.get("ignore_case") is True:
+        if is_regex:
+            fields["regex"] = True
+        if ignore_case:
             fields["ignore_case"] = True
+        if context:
+            fields["context"] = context
+        if files_only:
+            fields["files_only"] = True
         return Proposal(pid, "search", call_id, **fields)
 
     def search(self, p):
-        """Run an automatic search_files: (what the model gets, a note for the user)."""
+        """Run a read-only grep-like search_files: (what the model gets, a note for the user)."""
         f = p.fields
-        fold = (lambda t: t.casefold()) if f.get("ignore_case") else (lambda t: t)
-        needle, excused = fold(f["pattern"]), self.cfg.not_secret()
-        hits, files, skipped, stopped = [], 0, {}, None
+        is_regex = bool(f.get("regex"))
+        ignore_case = bool(f.get("ignore_case"))
+        files_only = bool(f.get("files_only"))
+        context = 0 if files_only else int(f.get("context") or 0)
+        rx = _compile_search_regex(f["pattern"], ignore_case) if is_regex else None
+        fold = (lambda t: t.casefold()) if (ignore_case and not is_regex) else (lambda t: t)
+        needle = None if is_regex else fold(f["pattern"])
+        excused = self.cfg.not_secret()
+        hits, match_count, files, skipped, stopped = [], 0, 0, {}, None
         deadline = time.monotonic() + SEARCH_SECONDS
+
+        def snippet(line, at=0):
+            start = max(0, min(at - SEARCH_LINE // 4, len(line) - SEARCH_LINE))
+            return f"{'…' if start else ''}{line[start:start + SEARCH_LINE]}{'…' if start + SEARCH_LINE < len(line) else ''}"
+
         for rel in self.wd.walk(f["path"]):
             if f.get("glob") and not fnmatch.fnmatchcase(rel.rsplit("/", 1)[-1], f["glob"]):
                 continue
@@ -844,27 +934,72 @@ class Gate:
             except (ValueError, OSError):
                 skipped["binary, large or unreadable"] = skipped.get("binary, large or unreadable", 0) + 1
                 continue
-            if needle not in fold(text):
+            if not is_regex and needle not in fold(text):
+                continue
+            lines = text.splitlines()
+            found = []
+            for idx, line in enumerate(lines):
+                if is_regex:
+                    m = rx.search(line[:SEARCH_REGEX_LINE])
+                    if m:
+                        found.append((idx, m.start()))
+                else:
+                    at = fold(line).find(needle)
+                    if at >= 0:
+                        found.append((idx, at))
+                if files_only and found:
+                    break
+            if not found:
                 continue
             if self.secret_text(text, excused):
                 skipped["looking like secrets"] = skipped.get("looking like secrets", 0) + 1
                 continue
-            for n, line in enumerate(text.split("\n"), 1):
-                at = fold(line).find(needle)
-                if at >= 0:
-                    start = max(0, min(at - SEARCH_LINE // 4, len(line) - SEARCH_LINE))     # the match stays in view
-                    hits.append(f"{rel}:{n}: {'…' if start else ''}{line[start:start + SEARCH_LINE]}"
-                                f"{'…' if start + SEARCH_LINE < len(line) else ''}")
-                    if len(hits) == SEARCH_MATCHES:
+            if files_only:
+                hits.append(rel)
+                match_count += 1
+                if match_count == SEARCH_MATCHES:
+                    stopped = f"at {SEARCH_MATCHES} files"
+                    break
+                continue
+            if context == 0:
+                for idx, at in found:
+                    hits.append(f"{rel}:{idx + 1}: {snippet(lines[idx], at)}")
+                    match_count += 1
+                    if match_count == SEARCH_MATCHES:
                         stopped = f"at {SEARCH_MATCHES} matches"
                         break
+            else:
+                room = SEARCH_MATCHES - match_count
+                kept = found[:room]
+                match_map = dict(kept)
+                hunks = []
+                for idx, _at in kept:
+                    lo, hi = max(0, idx - context), min(len(lines) - 1, idx + context)
+                    if hunks and lo <= hunks[-1][1] + 1:
+                        hunks[-1][1] = max(hunks[-1][1], hi)
+                    else:
+                        hunks.append([lo, hi])
+                if hits and hunks:
+                    hits.append("--")
+                for h_i, (lo, hi) in enumerate(hunks):
+                    if h_i > 0:
+                        hits.append("--")
+                    for j in range(lo, hi + 1):
+                        if j in match_map:
+                            hits.append(f"{rel}:{j + 1}: {snippet(lines[j], match_map[j])}")
+                        else:
+                            hits.append(f"{rel}-{j + 1}- {snippet(lines[j], 0)}")
+                match_count += len(kept)
+                if len(found) > room or match_count == SEARCH_MATCHES:
+                    stopped = f"at {SEARCH_MATCHES} matches"
             if stopped:
                 break
         out, counts = redact("\n".join(hits), self.secrets())
         tail = [f"(stopped {stopped}; narrow it with path or glob)"] if stopped else []
         tail += [f"(skipped {n} file{'' if n == 1 else 's'} {why})" for why, n in sorted(skipped.items())]
         result = "\n".join(([out] if out else ["(no matches)"]) + tail)
-        return result, f"{len(hits)} matches in {files} files" + (f", stopped {stopped}" if stopped else "")
+        unit = "matching files" if files_only else "matches"
+        return result, f"{match_count} {unit} in {files} files" + (f", stopped {stopped}" if stopped else "")
 
     def files(self, path):
         """One directory as a file tree shows it: each entry, whether it looks like it holds secrets, and
@@ -919,7 +1054,8 @@ class Gate:
         if k == "log":
             return "log_read" if getattr(self, "log_unlocked", False) else None
         if k == "search":
-            return "coding_read"
+            parts = split_rel(f["path"]) if f["path"] not in (".", "./", "") else []
+            return "coding_read" if self.read_allowed(parts) else None
         if k in ("finish", "retry"):
             return "work_step"
         if k == "tool":

@@ -12,6 +12,25 @@
 
 _REASON = {"type": "string", "description": "One line: why this is needed."}
 _PATH = {"type": "string", "description": "Path relative to the working directory."}
+SEARCH_TOOL = _tool("search_files", "Grep-like read-only search over one text file or the text files under a "
+                    "directory (asks for approval outside coding mode, runs automatically in coding mode like "
+                    "read_file). Searches for a literal string by default, or a regular expression with regex=true; "
+                    "returns matching lines as path:line: text (with optional context lines or files_only). Hidden "
+                    "files and directories, symlinks, binary and large files, and files that look like they hold "
+                    f"secrets are skipped. At most {SEARCH_MATCHES} matches; narrow it with path or glob when there "
+                    "are more.",
+                    {"pattern": {"type": "string", "description": "Literal text or regular expression (when regex is "
+                                                                  "true), on one line."},
+                     "path": {"type": "string", "description": "A directory or one file, relative to the working "
+                                                               "directory; '.' (the default) for all of it."},
+                     "glob": {"type": "string", "description": "Only files whose name matches, like '*.py'."},
+                     "regex": {"type": "boolean", "description": "Treat pattern as a regular expression (default false)."},
+                     "ignore_case": {"type": "boolean", "description": "Case-insensitive search (-i)."},
+                     "context": {"type": "integer", "description": f"Lines of context before and after each match "
+                                                                   f"(0 to {SEARCH_CONTEXT_MAX}, like grep -C)."},
+                     "files_only": {"type": "boolean", "description": "Return only matching file paths (like grep -l)."},
+                     "reason": _REASON}, ["pattern", "reason"])
+
 TOOLS = [
     _tool("propose_command", "Propose ONE plain shell command for the user to run themselves. "
           "It is shown to the user and NOT run; your turn ends. If the user runs it and chooses to, "
@@ -21,6 +40,7 @@ TOOLS = [
           {"path": _PATH, "reason": _REASON}, ["path", "reason"]),
     _tool("list_dir", "Ask to list a directory in the working directory. Use '.' for the directory itself.",
           {"path": _PATH, "reason": _REASON}, ["path", "reason"]),
+    SEARCH_TOOL,
     _tool("write_file", "Ask to create or overwrite a file in the working directory with the given content.",
           {"path": _PATH, "content": {"type": "string"}, "reason": _REASON}, ["path", "content", "reason"]),
     _tool("edit_file", "Ask to replace old_text with new_text in a file. old_text must appear exactly once.",
@@ -40,17 +60,6 @@ TOOLS = [
                "required": ["kind", "why"], "additionalProperties": False}}},
           ["goal", "steps"]),
 ]
-
-# Offered only in coding mode, where reads run without asking.
-SEARCH_TOOL = _tool("search_files", "Search one text file, or the text files under a directory, for a literal string (not a regular "
-                    "expression) and get back each matching line as path:line: text. Hidden files and directories, "
-                    "symlinks, binary and large files, and files that look like they hold secrets are skipped. "
-                    f"At most {SEARCH_MATCHES} matches; narrow it with path or glob when there are more.",
-                    {"pattern": {"type": "string", "description": "The text to look for, on one line."},
-                     "path": {"type": "string", "description": "A directory or one file, relative to the working "
-                                                               "directory; '.' (the default) for all of it."},
-                     "glob": {"type": "string", "description": "Only files whose name matches, like '*.py'."},
-                     "ignore_case": {"type": "boolean"}, "reason": _REASON}, ["pattern", "reason"])
 
 
 RUN_TOOL = _tool("run_in_sandbox", "Run ONE shell command (build, test, lint, try something) in a sandbox and get its "
@@ -879,9 +888,9 @@ class Engine(Gate):
         host = socket.gethostname()
         if self.work:       # the copy only: nothing for the real system, and the work session's own plan
             return ([t for t in TOOLS if t["function"]["name"] not in ("propose_command", "propose_plan")]
-                    + [SEARCH_TOOL, RUN_TOOL, WORK_PLAN_TOOL, FINISH_TOOL]
+                    + [RUN_TOOL, WORK_PLAN_TOOL, FINISH_TOOL]
                     + ([RETRY_TOOL] if self.work.role == "review" else []))
-        tools = (TOOLS + ([SEARCH_TOOL] if self.can_search() else [])
+        tools = (TOOLS
                  + ([RUN_TOOL, SAMPLES_TOOL] if self.can_run() else [])
                  + ([SKILLS_TOOL] if self.can_suggest_skills() else [])
                  + ([HOPLON_LOG_TOOL] if self.log_unlocked and self.ui.performs else [])

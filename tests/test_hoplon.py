@@ -1263,15 +1263,72 @@ class TestEndToEnd(Tmp):
             names = [t["function"]["name"] for t in api.requests[0]["body"]["tools"]]
             self.assertIn("search_files", names)
 
-    def test_search_files_is_not_offered_outside_coding_mode(self):
-        with FakeAPI([call("search_files", pattern="x", reason="r"), reply("ok")]) as api:
+    def test_search_files_asks_outside_coding_mode(self):
+        """Outside coding mode, search_files is offered like read_file: it asks for approval and honors accept/decline."""
+        turns = [calls(("search_files", {"pattern": "hello", "reason": "find greeting"}),
+                       ("search_files", {"pattern": "world", "reason": "find world"})),
+                 reply("ok")]
+        with FakeAPI(turns) as api:
             g = self.start(api)
+            with open(os.path.join(self.wd, "note.txt"), "w") as f:
+                f.write("hello there\nworld\n")
             g.send({"type": "user", "text": "x"})
+            p1 = g.until("proposal")
+            p2 = g.until("proposal")
+            self.assertEqual((p1["kind"], p1.get("auto")), ("search", None))
+            self.assertEqual((p2["kind"], p2.get("auto")), ("search", None))
+            g.send({"type": "decision", "id": p1["id"], "digest": p1["digest"], "decision": "accept"})
+            g.send({"type": "decision", "id": p2["id"], "digest": p2["digest"], "decision": "decline"})
             g.until("done")
             g.close()
-            self.assertNotIn("search_files", [t["function"]["name"] for t in api.requests[0]["body"]["tools"]])
-            tool = [m for m in api.requests[-1]["body"]["messages"] if m["role"] == "tool"][0]
-            self.assertIn("only available in coding mode", tool["content"])
+            self.assertIn("search_files", [t["function"]["name"] for t in api.requests[0]["body"]["tools"]])
+            tools = [m["content"] for m in api.requests[-1]["body"]["messages"] if m["role"] == "tool"]
+            self.assertEqual(tools[0], "note.txt:1: hello there")
+            self.assertEqual(tools[1], "declined by the user")
+
+    def test_search_files_grep_features(self):
+        """search_files supports regex, context lines (-C), files_only (-l), and rejects invalid or ReDoS regexes."""
+        turns = [calls(("search_files", {"pattern": r"def\s+foo_\d+", "regex": True, "reason": "regex"}),
+                       ("search_files", {"pattern": "TARGET", "context": 1, "reason": "context"}),
+                       ("search_files", {"pattern": "alpha", "files_only": True, "reason": "files_only"}),
+                       ("search_files", {"pattern": "[unclosed", "regex": True, "reason": "bad regex"}),
+                       ("search_files", {"pattern": "(a+)+", "regex": True, "reason": "redos"}),
+                       ("search_files", {"pattern": r"(foo)\1", "regex": True, "reason": "backref"}),
+                       ("search_files", {"pattern": "x", "context": 9, "reason": "bad ctx"})),
+                 reply("done")]
+        with FakeAPI(turns) as api:
+            g = self.start(api, "--coding")
+            with open(os.path.join(self.wd, "a.py"), "w") as f:
+                f.write("line1\ndef foo_42():\n    return 'alpha'\nline4\nTARGET one\nline6\nline7\nline8\nTARGET two\n")
+            with open(os.path.join(self.wd, "b.py"), "w") as f:
+                f.write("alpha here\nalpha again\n")
+            g.send({"type": "user", "text": "search"})
+            g.until("done")
+            g.close()
+            tools = [m["content"] for m in api.requests[-1]["body"]["messages"] if m["role"] == "tool"]
+            self.assertEqual(tools[0], "a.py:2: def foo_42():")
+            self.assertEqual(tools[1], "\n".join([
+                "a.py-4- line4",
+                "a.py:5: TARGET one",
+                "a.py-6- line6",
+                "--",
+                "a.py-8- line8",
+                "a.py:9: TARGET two",
+            ]))
+            self.assertEqual(tools[2], "a.py\nb.py")
+            self.assertIn("invalid regex", tools[3])
+            self.assertIn("nested quantifiers", tools[4])
+            self.assertIn("backreferences are not supported", tools[5])
+            self.assertIn("context must be an integer", tools[6])
+        # TUI card title shows regex and flags concisely
+        tui_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tui")
+        if tui_dir not in sys.path:
+            sys.path.insert(0, tui_dir)
+        import conversation as C
+        card = C.Card({"id": "p1", "kind": "search", "origin": "builtin", "tool": "search_files",
+                       "pattern": r"foo|bar", "path": "src", "regex": True, "ignore_case": True,
+                       "glob": "*.py", "context": 2, "files_only": False})
+        self.assertIn("/foo|bar/i in src (*.py, -C 2)", card.title())
 
     def test_coding_refused_in_home(self):
         with FakeAPI([]) as api:
