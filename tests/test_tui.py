@@ -2535,17 +2535,17 @@ class TestFeatures(unittest.TestCase):
 
     def test_all_built_in_features_load(self):
         on = F.load(core=C.CORE)
-        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
+        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m = C.Model()
         self.assertEqual([f.name for f in m.features], [f.name for f in on])
-        self.assertEqual(list(m.commands())[-20:], ["/model", "/copy", "/plain", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/tools", "/work", "/merge", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile"])
+        self.assertEqual(list(m.commands())[-21:], ["/model", "/copy", "/plain", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/tools", "/work", "/merge", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile", "/memory"])
         self.assertEqual(C.feature_requests(on), {"menu": {"model", "models", "copy", "raw", "system"},
                           "files": {"list", "view", "attach", "insert", "not_secret"}, "pipe": {"piped"}})
 
     def test_environment_disables_a_feature(self):
         m, warning = self.model(self.environ(HOPLON_TUI_DISABLE="copy, model"))
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
+        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m.submit("/copy")
         self.assertIn("unknown command /copy (/help lists them)", text_of(m.blocks[-1]))
         m.submit("/help")
@@ -2561,7 +2561,7 @@ class TestFeatures(unittest.TestCase):
         self.write_config('{"disable": ["decline", "raw"]}')
         m, warning = self.model(self.environ())
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile"])
+        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m.submit("/decline")
         self.assertIn("unknown command /decline", text_of(m.blocks[-1]))
 
@@ -2573,7 +2573,7 @@ class TestFeatures(unittest.TestCase):
         for text in ("{not json", '{"disable": "copy"}', '["copy"]', '{"disable": [1]}'):
             self.write_config(text)
             m, warning = self.model(self.environ())
-            self.assertEqual(len(m.features), 18, text)
+            self.assertEqual(len(m.features), 19, text)
             self.assertIn("was ignored, so every feature is on", warning)
 
     def test_the_hub_refuses_the_requests_of_a_disabled_feature(self):
@@ -3435,11 +3435,24 @@ class TestShellMark(TmuxCase):
         self.assertEqual(self.tmux("display", "-p", "-t", "t", "#{@hoplon_mark}").strip(), "")
 
 
+def with_bundled_skills(names):
+    """names and the skills shipped in hoplon's own skills/ (found by default since #145), in the order the info
+    panel lists them."""
+    top = os.path.join(REPO, "skills")
+    shipped = [n for n in os.listdir(top) if os.path.isfile(os.path.join(top, n, "SKILL.md"))]
+    return sorted(set(names) | set(shipped))
+
+
+# Wide enough that a write or edit card's title (with its "⊡→▲ your files" place) fits the conversation column, so
+# one y approves it; in a narrower one, y first shows a card that was cut off in full (App.ready in tui/conversation.py).
+WIDE = 140
+
+
 @unittest.skipUnless(shutil.which("tmux") and shutil.which("script"), "needs tmux and script")
 class TestHoplonTui(TmuxCase):
     """tui/hoplon-tui itself: the conversation pane above a real bash pane, started through a pseudo-terminal."""
 
-    def start(self, api, editor="true", path=None, args="-e test", keep_home=False, out=None):
+    def start(self, api, editor="true", path=None, args="-e test", keep_home=False, out=None, cols=110):
         home = self.home if keep_home else self.config(api)      # keep_home: the test made self.home with config()
         self.home = home
         if not args:        # hoplon then finds the endpoint the way a bare `hoplon` does
@@ -3461,7 +3474,7 @@ class TestHoplonTui(TmuxCase):
         if path and os.path.exists(os.path.join(path, "less")):
             env["HOPLON_TUI_PAGER"] = os.path.join(path, "less")      # the test's pager stands in for hoplon-tui's
         env.pop("TMUX", None)
-        self.proc = subprocess.Popen(["script", "-qfc", f"stty cols 110 rows 40; {REPO}/tui/hoplon-tui {args}",
+        self.proc = subprocess.Popen(["script", "-qfc", f"stty cols {cols} rows 40; {REPO}/tui/hoplon-tui {args}",
                                       "/dev/null"], cwd=self.wd, env=env, stdin=subprocess.PIPE,
                                      stdout=out or subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (self.tmux("kill-server"), self.proc.wait(10)))
@@ -3780,6 +3793,8 @@ class TestHoplonTui(TmuxCase):
             while "◆ coding" not in self.tmux("show", "-gv", "@hoplon_header") and time.time() < end:
                 time.sleep(0.1)
             self.assertIn("◆ coding", self.tmux("show", "-gv", "@hoplon_header"))
+            for _ in range(with_bundled_skills(["slurm"]).index("slurm")):   # past hoplon's own skills
+                self.tmux("send-keys", "-t", self.panes()["info"], "Down")
             self.tmux("send-keys", "-t", self.panes()["info"], " ")
             self.wait_for("[x] slurm", pane="info")
             self.type("/panel")
@@ -3794,20 +3809,21 @@ class TestHoplonTui(TmuxCase):
                 os.makedirs(os.path.join(home, "skills", f"sk{i:02}"))
                 with open(os.path.join(home, "skills", f"sk{i:02}", "SKILL.md"), "w") as f:
                     f.write(f"# Skill {i}\n")
+            names = with_bundled_skills(f"sk{i:02}" for i in range(60))
             self.start(api)
             info = self.panes()["info"]
             self.tmux("send-keys", "-t", info, "r")
-            self.wait_for("sk00", pane="info")
+            self.wait_for(f" {names[0]} ", pane="info")
             self.wait_for("↓ ", pane="info")
-            self.assertNotIn("sk59", self.screen("info"))
+            self.assertNotIn(f" {names[-1]} ", self.screen("info"))
             self.tmux("send-keys", "-t", info, "End")
-            self.wait_for("sk59", pane="info")
-            self.assertNotIn("sk00", self.screen("info"))
+            self.wait_for(f" {names[-1]} ", pane="info")
+            self.assertNotIn(f" {names[0]} ", self.screen("info"))
             self.tmux("send-keys", "-t", info, "Home")
-            self.wait_for("sk00", pane="info")
+            self.wait_for(f" {names[0]} ", pane="info")
             for _ in range(45):                                         # ↓ keeps the chosen skill in view
                 self.tmux("send-keys", "-t", info, "Down")
-            self.wait_for("sk45", pane="info")
+            self.wait_for(f" {names[45]} ", pane="info")
 
     def test_click_a_shell_command_in_the_panel_to_share_it(self):
         with FakeAPI([reply("got it")]) as api:
@@ -4315,7 +4331,7 @@ class TestHoplonTui(TmuxCase):
                  call("propose_command", command="cat a.txt", reason="r"), reply("all good"),
                  call("propose_command", command="cat a.txt", reason="repeat")]
         with FakeAPI(turns) as api:
-            self.start(api)
+            self.start(api, cols=WIDE)
             with open(os.path.join(self.wd, "a.txt"), "w") as f:
                 f.write("old\n")
             self.type("fix a")
@@ -4424,7 +4440,7 @@ class TestHoplonTui(TmuxCase):
 
     def test_an_answer_must_name_the_question_showing(self):
         with FakeAPI([call("write_file", path="x.txt", content="x\n", reason="r"), reply("done")]) as api:
-            self.start(api)
+            self.start(api, cols=WIDE)
             self.type("go")
             self.wait_for("Allow p1: write_file (built-in) · create x.txt?")
             state = [d for d in os.listdir(self.runtime) if d.startswith("hoplon-tui.")][0]
@@ -4440,7 +4456,7 @@ class TestHoplonTui(TmuxCase):
 
     def test_a_key_typed_as_a_question_appears_is_not_an_answer(self):
         with FakeAPI([call("write_file", path="x.txt", content="x\n", reason="r"), reply("done")]) as api:
-            self.start(api)
+            self.start(api, cols=WIDE)
             self.type("go")
             self.wait_for("Allow p1: write_file (built-in) · create x.txt?")
             self.tmux("send-keys", "-t", self.panes()["you"], "y")      # at once: typing, not an answer
