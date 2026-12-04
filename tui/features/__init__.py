@@ -14,7 +14,7 @@ import importlib
 import json
 import os
 
-BUILTIN = ("model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory")
+BUILTIN = ("model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory")
 
 
 class Feature:
@@ -36,6 +36,11 @@ class Feature:
 
     def command(self, m, cmd, arg):
         """One of its commands, as typed (a menu sends the command a user would have typed). m is the Model."""
+
+    def looks(self, cmd, arg):
+        """True if cmd ARG, one of its to_hoplon commands, only looks: hoplon answers it even while replying. The
+        rest wait in line until the reply ends."""
+        return False
 
     def event(self, m, ev):
         """A hoplon event of one of its types."""

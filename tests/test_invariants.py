@@ -39,7 +39,7 @@ class TestTable(unittest.TestCase):
     def test_every_tool_hoplon_offers_has_a_kind(self):
         offered = [t["function"]["name"] for t in G.TOOLS + [G.SEARCH_TOOL, G.RUN_TOOL, G.WORK_PLAN_TOOL, G.FINISH_TOOL, G.RETRY_TOOL,
                                                     G.SAMPLES_TOOL, G.SKILLS_TOOL, G.HOPLON_LOG_TOOL,
-                                                    G.MEMORY_READ_TOOL, G.MEMORY_PROPOSE_TOOL]]
+                                                    G.MEMORY_READ_TOOL, G.MEMORY_PROPOSE_TOOL, G.STATE_TOOL]]
         self.assertEqual(sorted(set(offered)), sorted(G.INTRINSICS))
         self.assertEqual(sorted(G.BY_TOOL), sorted(G.INTRINSICS))
 
@@ -247,7 +247,7 @@ class TestFrontCommands(unittest.TestCase):
 
     # A form of each command as the REPL takes it. Its fields must be ones the JSON check accepts, so the two
     # front ends can't drift into taking different things.
-    FORMS = {"coding": "on", "edits": "reset", "network": "", "fixtures": "add a.txt", "leftovers": "",
+    FORMS = {"coding": "on", "edits": "reset", "readonly": "add data/", "network": "", "fixtures": "add a.txt", "leftovers": "",
              "skills": "", "skill": "x on", "tool_sets": "", "tool_set": "x off", "models": "",
              "model": "m", "clear": "", "compact": "-e", "log": "unlock", "memory": "", "not_secret": "a.txt", "panels": "", "profile": "save mine", "merge": "diff"}
 

@@ -102,6 +102,15 @@ HOPLON_LOG_TOOL = _tool(
      "limit": {"type": "integer", "description": "Max entries in recent mode (1..50, default 20)."},
      "reason": _REASON}, ["reason"])
 
+STATE_TOOL = _tool(
+    "hoplon_state",
+    "Read hoplon's own settings for this session: the endpoint and model, how full the context is, the profile, "
+    "coding mode, edits (and the files further edits apply to without asking), the sandbox, skills and tool sets "
+    "that are on, an approved plan, and a work session in progress or waiting to be merged. Use it to answer the "
+    "user's questions about their setup instead of guessing. It runs without asking and never holds keys. You "
+    "can't change any of it; say which command the user would use (such as /edits, /network, /model or /profile).",
+    {"reason": _REASON}, ["reason"])
+
 MEMORY_READ_TOOL = _tool(
     "read_memory",
     "Read one blessed memory listed under '# Memories'. Memory is read-only context only; call this only when an "
@@ -497,6 +506,7 @@ class Engine(Gate):
         self.work = None                # the work session in progress (Work), if any; never saved
         self.edits = profile.edits if profile else "ask"
         self.approved_files = set()     # files an edit or write was approved for, this process only; never saved
+        self.own_writes = {}            # file -> sha256 of what hoplon last wrote to it, this process only
         self.log_unlocked = False       # session-only unlock for hoplon_log; never saved with the session
         self.halt = None                # set from the JSON listener's thread: "stop" the turn, or "end" the work too
         self.coding_from = "session" if session.coding else None
@@ -649,8 +659,10 @@ class Engine(Gate):
 
     # -- work sessions
 
-    def start_work(self, task, steps=None, seconds=None, source=":work"):
-        """Start a work session on a copy of the project, and send the task. Returns how the turn ended."""
+    def start_work(self, task, steps=None, seconds=None, source=":work", setup=None):
+        """Start a work session on a copy of the project, and send the task. Returns how the turn ended. In a folder
+        that isn't a git repository it needs setup, {"mode": "scratch" or "init", "list": the reviewed list}: without
+        it, it raises work_setup, whose .extra holds what to show (Folder.offer for each mode)."""
         if self.work:
             raise HoplonError(f"a work session is already on ({self.work.tree.branch}); end it first", EXIT_USAGE,
                              "work_refused")
@@ -672,6 +684,23 @@ class Engine(Gate):
         problem = self.box.problem()
         if problem:
             raise HoplonError(f"the sandbox can't run here: {problem}", EXIT_USAGE, "work_refused")
+        here, folder, rules, mode = os.getcwd(), None, None, None
+        if repo_top(here) is None:
+            folder = Folder(here, self.box, self.secrets())
+            if not setup:
+                err = HoplonError("this folder isn't in a git repository, which a work session needs: choose a "
+                                  "temporary tree (a private snapshot; your folder isn't touched) or git here",
+                                  EXIT_USAGE, "work_setup")
+                err.extra = {"setup": {m: folder.offer(m) for m in ("scratch", "init")}, "task": task.strip()}
+                raise err
+            mode, text = setup.get("mode"), setup.get("list")
+            if mode not in ("scratch", "init") or not isinstance(text, str):
+                raise HoplonError("setup needs 'mode' (\"scratch\" or \"init\") and 'list'", EXIT_USAGE, "bad_message")
+            rules = folder.parse(text, mode)
+        elif setup:
+            raise HoplonError("this folder is already in a git repository: a work session needs no setup here",
+                              EXIT_USAGE, "bad_message")
+        scratch, made = None, None
         before = {"coding": (self.session.coding, self.coding_from, self.coding_override),
                   "files": set(self.approved_files), "messages": None, "queue": None, "images": None}
         # a deep copy: pruning old tool output during the session rewrites the messages themselves
@@ -683,13 +712,27 @@ class Engine(Gate):
                 except HoplonError as e:
                     raise HoplonError(str(e), EXIT_USAGE, "work_refused") from None
                 self.ui.coding(True, source, self.coding_override)
-            tree, untracked = Copy.create(os.getcwd())
+            if mode == "init":
+                made = init_here(folder, rules)
+                self.audit.log("work_git_init", folder=folder.root, author=made[0], ignored=len(made[1]))
+                tree, untracked = Copy.create(here)
+            elif mode == "scratch":
+                scratch = Scratch.create(folder, rules)
+                self.audit.log("work_scratch", folder=folder.root, path=scratch.home, base=scratch.base,
+                               writable=[p for m, p, _ in rules if m == "w"])
+                tree, untracked = Copy.create(scratch.top)
+            else:
+                tree, untracked = Copy.create(here)
             self.work = Work(tree, task.strip(), steps or work["steps_per_item"],
                              seconds or work["time_limit"], work["test"], self.wd)
         except BaseException:
+            if scratch:
+                scratch.remove()
             self.session.held = None
             self.put_back_coding(before)
             raise
+        self.work.scratch = scratch
+        self.work.setup = folder.offer(mode, text) if folder else None
         self.work.planner_ep = planner
         self.work.before = before
         self.approved_files.clear()     # approvals are for files in the project, not the copy; they come back after
@@ -710,10 +753,24 @@ class Engine(Gate):
                        seconds=self.work.seconds, source=source,
                        **(command_fingerprint(self.work.test) if self.work.test else {}))
         self.ui.work({"state": "started", **self.work.info()})
-        if untracked:
+        if made:
+            self.ui.notice(f"made {folder.root} a git repository and committed what the list keeps"
+                           + (f"; .gitignore leaves out {len(made[1])} path{'s' if len(made[1]) != 1 else ''}"
+                              if made[1] else "")
+                           + (f". Committed as {made[0]}, since your git has no user.email: once it has, "
+                              "`git commit --amend --reset-author` makes it yours" if made[0] else ""))
+        if untracked and not scratch:
             self.ui.notice(f"{untracked} untracked file{'s are' if untracked != 1 else ' is'} not in the copy: "
                            "the work starts from your last commit")
-        return self.user_turn(f"Work session. The task:\n\n{self.work.task}")
+        rules_text = ""
+        if scratch:
+            writable = [p for m, p, _ in rules if m == "w"]
+            rules_text = ("\n\nThis folder is a snapshot. Writable, so the user can copy your changes back: "
+                          + ", ".join(p or "./" for p in writable) + ". Everything else is read-only: edits to it are "
+                          "refused, so leave it as it is and say in your notes if it needs changing."
+                          if writable else "\n\nThis folder is a snapshot, and nothing in it is writable: edits are "
+                          "refused. Investigate and report what you find in your notes.")
+        return self.user_turn(f"Work session. The task:\n\n{self.work.task}{rules_text}")
 
     def put_back_coding(self, before):
         """Coding mode as it was before a work session (it turns it on for the session), and say so."""
@@ -770,7 +827,17 @@ class Engine(Gate):
                 problems.append(f"the copy could not be removed: {e}")
         if not removed:
             w.tree.keep()
-        self.merge_ready = {"top": w.tree.top, "branch": w.tree.branch, "head": w.tree.published} if keep else None
+        self.merge_ready = {"top": w.tree.top, "branch": w.tree.branch, "head": w.tree.published,
+                            "sub": w.tree.sub, "scratch": w.scratch} if keep else None
+        plan = None
+        if w.scratch and keep:
+            try:
+                plan = w.scratch.plan(w.tree.published,
+                                      lambda names: self.read_only_among(names, w.tree.sub))
+            except HoplonError as e:
+                problems.append(f"what would be copied back could not be worked out: {e}")
+        elif w.scratch and not problems:
+            w.scratch.remove()          # nothing was made: nothing to copy back
         self.audit.log("work_end", why=why, branch=w.tree.branch, kept=keep, commits=len(commits), unfinished=left,
                        removed=removed, problems=problems)
         self.work, self.wd = None, w.home
@@ -801,12 +868,20 @@ class Engine(Gate):
             self.ui.notice(f"[!] {'; '.join(problems)}")
         self.pending_memories_ready = list(w.pending_memories)
         base = w.tree.base[:12]
-        commands = [f"git log --stat {base}..{w.tree.branch}", f"git diff {base} {w.tree.branch}",
-                    f"git merge {w.tree.branch}", f"git branch -D {w.tree.branch}"] if keep else []
+        if w.scratch:
+            git = f"git -C {shlex.quote(w.scratch.top)}"
+            commands = [f"{git} log --stat {base}..{w.tree.branch}", f"{git} diff {base} {w.tree.branch}"] if keep \
+                else []
+        else:
+            commands = [f"git log --stat {base}..{w.tree.branch}", f"git diff {base} {w.tree.branch}",
+                        f"git merge {w.tree.branch}", f"git branch -D {w.tree.branch}"] if keep else []
         info = {"state": "ended", "why": why, "branch": w.tree.branch if keep else None, "base": base,
                 "commits": commits, "stat": stat, "unfinished": left, "removed": removed, "commands": commands,
                 "items": w.items, "path": None if removed else w.tree.path, "problems": problems,
                 "pending_memories": list(w.pending_memories)}
+        if w.scratch:
+            info["scratch"] = {"folder": w.scratch.folder, "tree": w.scratch.top if keep else None,
+                               "plan": [{"status": st, "path": rel, "what": what} for st, rel, what in plan or []]}
         self.ui.work(info)
         self.ui.edits(self.edits_info())
         return info
@@ -916,9 +991,9 @@ class Engine(Gate):
                      + ([MEMORY_PROPOSE_TOOL] if self.ui.performs else []))
         if self.work:       # the copy only: nothing for the real system, and the work session's own plan
             return ([t for t in TOOLS if t["function"]["name"] not in ("propose_command", "propose_plan")]
-                    + [RUN_TOOL, WORK_PLAN_TOOL, FINISH_TOOL] + mem_tools
+                    + [RUN_TOOL, WORK_PLAN_TOOL, FINISH_TOOL, STATE_TOOL] + mem_tools
                     + ([RETRY_TOOL] if self.work.role == "review" else []))
-        tools = (TOOLS + mem_tools
+        tools = (TOOLS + [STATE_TOOL] + mem_tools
                  + ([RUN_TOOL, SAMPLES_TOOL] if self.can_run() else [])
                  + ([SKILLS_TOOL] if self.can_suggest_skills() else [])
                  + ([HOPLON_LOG_TOOL] if self.log_unlocked and self.ui.performs else [])
@@ -1082,6 +1157,31 @@ class Engine(Gate):
                     size = None
                 ep.listed_size(size)
         return ep.context_limit
+
+    def state_info(self):
+        """What hoplon_state tells the model: this session's settings, as hello and the front ends' commands show
+        them. Nothing secret is in it (no key, no file contents); it is masked for the endpoint keys even so."""
+        p, w = self.profile, self.work
+        return {
+            "hoplon": VERSION, "runs": self.runs_in or "directly on this machine, not in a container",
+            "project": self._project_root(), "session": self.session.id, "resumed": bool(self.session.resumed),
+            "endpoint": self.endpoint.info(), "context": self.context_info(),
+            "profile": {"name": p.name, "description": p.description} if p else None,
+            "coding": {"on": bool(self.session.coding), "from": self.coding_from if self.session.coding else None},
+            "edits": self.edits_info(),
+            "read_only": self.read_only_info(),
+            "live_command_time_limit_s": self.live_limit(),
+            "sandbox": self.box.info() if self.box else None,
+            "sandbox_runs_available": bool(self.box and self.can_run()),
+            "skills_on": [s.name for s in self.skills],
+            "tool_sets_on": [t.name for t in self.tool_sets],
+            "memories_blessed": len(self.blessed_memories()),
+            "log_unlocked": bool(self.log_unlocked),
+            "plan": ({"goal": self.plan["goal"], "steps": [{k: st.get(k) for k in ("n", "kind", "status")}
+                                                            for st in self.plan["steps"]]} if self.plan else None),
+            "work_session": dict(w.info(), task=w.task, minutes_left=max(0, int(w.left() // 60))) if w else None,
+            "work_waiting_to_merge": ({"branch": self.merge_ready["branch"]} if self.merge_ready else None),
+        }
 
     def context_info(self):
         """What the context gauge shows: used, limit, and where the limit came from (setting, model list or default;

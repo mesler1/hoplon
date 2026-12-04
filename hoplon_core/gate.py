@@ -98,7 +98,8 @@ class Proposal:
 GATE_REQUESTS = {
     "run": ("a command in the model's sandbox, on a throwaway copy of the project", "Sandbox.run"),
     "tool": ("a tool from a blessed tool set, on the live system", "Gate.run_tool"),
-    "edit": ("a change to a file in the project: an edit or a write", "Workdir.write"),
+    "edit": ("a change to a file in the project: an edit or a write (and, when git doesn't have the file as it is, "
+             "saving that version on refs/hoplon/saved first)", "Workdir.write"),
     "model": ("what goes to the model endpoint, including what the file tools read for it", "Client.chat"),
 }
 
@@ -115,6 +116,7 @@ AUTO_RULES = {
     "work_step": "finishing or retrying a work item, which only moves the work session along",
     "log_read": "log access unlocked for this session (:log unlock / /log unlock)",
     "memory_read": "reading a memory you already blessed",
+    "state_read": "reading hoplon's own settings for this session (hoplon_state), which hold no secrets",
     "work_defer": "deferring a proposed memory until the work session ends (nothing written yet)",
 }
 
@@ -157,6 +159,7 @@ PROPOSAL_KINDS = {k.name: k for k in (       # every kind of proposal there is; 
     Kind("finish", "finish_item", "build_finish", "perform_finish", rules=("work_step",)),
     Kind("retry", "retry_item", "build_retry", "perform_retry", rules=("work_step",)),
     Kind("log", "hoplon_log", "build_log", "perform_log", "model", ("log_read",), bulk=True),
+    Kind("state", "hoplon_state", "build_state", "perform_state", "model", ("state_read",), bulk=True),
     Kind("memory_read", "read_memory", "build_memory_read", "perform_memory_read", "model", ("memory_read",), bulk=True),
     Kind("memory", "propose_memory", "build_memory", "perform_memory", "edit", ("work_defer",)),
     Kind("external", None, "build_external", "perform_external", bulk=True, answered=True, origin=None),
@@ -469,6 +472,7 @@ class Gate:
         self.audit.log("sandbox_shell", source=source, engine=self.box.engine, image=self.box.conf["image"],
                        network=self.box.network, work_dir=self.box.work_dir,
                        modules=bool(self.box.conf.get("modules")), fixtures=bool(mount))
+        self.box.read_only = Gate.read_only_rules(self)     # mounted read-only in it
         ran, rc, note = self.box.shell(self.secrets(), fixtures=mount, require_tty=require_tty)
         self.audit.log("sandbox_shell_exit", source=source, ran=ran, exit=rc, note=note or None)
         if not ran:
@@ -495,7 +499,7 @@ class Gate:
         if name == "run_in_sandbox":
             return 1 if self.box and self.box.network else 0
         return {"propose_command": 2, "read_file": 0, "list_dir": 0, "search_files": 0, "hoplon_log": 0,
-                "read_memory": 0, "propose_memory": 1, "write_file": 1, "edit_file": 1}.get(name)
+                "read_memory": 0, "hoplon_state": 0, "propose_memory": 1, "write_file": 1, "edit_file": 1}.get(name)
 
     def shows_cost(self):
         """Is the model told each tool's cost, and which route to prefer? Where someone decides what runs, outside a
@@ -626,11 +630,121 @@ class Gate:
                              "use propose_memory instead")
         if getattr(self, "work", None) and ".git" in parts:
             raise ValueError("in a work session, nothing under .git can be written: hoplon keeps the copy's git")
+        scratch = getattr(getattr(self, "work", None), "scratch", None)
+        if scratch and not scratch.writable("/".join(parts)):
+            writable = [p or "./" for m, p, _ in scratch.rules if m == "w"]
+            raise ValueError(f"{path} is read-only in this work session: the user marked only "
+                             + (", ".join(writable) if writable else "nothing") + " writable. Leave it as it is, "
+                             "and say in your notes if it needs changing")
+
+    def git_note(self, path, state, previous, fields):
+        """Before an edit to a real file, is its current version in git? fields["git"] is "save" (approving saves it
+        on refs/hoplon/saved first) or "none" (not in a git repository: no way back). Nothing is said for a new file,
+        a work session's copy, a file committed as it is, or one whose last change was hoplon's own write."""
+        if state is None or getattr(self, "work", None) or previous is None:
+            return
+        key = Gate.file_key(path)
+        if key and getattr(self, "own_writes", {}).get(key) == hashlib.sha256(previous).hexdigest():
+            return
+        where = git_where(self.wd.root, path)
+        if where is None:
+            fields["git"] = "none"
+        elif not git_has(where[0], where[1], previous):
+            fields["git"], fields["_git"] = "save", where
+
+    def save_old(self, p):
+        """Carry out fields["git"] == "save": the file's version as reviewed goes on refs/hoplon/saved before it is
+        written. Raises StaleApproval if it changed since, ValueError if git can't save it (then nothing is written)."""
+        if p.fields.get("git") != "save":
+            return None
+        path = p.fields["path"]
+        state, data = self.wd.snapshot(path)
+        if state is None or state[0] != p.fields["_state"][0]:
+            raise StaleApproval("the target changed")
+        top, rel = p.fields["_git"]
+        try:
+            commit = git_save(top, rel, data, executable=bool(stat.S_IMODE(state[0][2]) & 0o111))
+        except HoplonError as e:
+            raise ValueError(f"its current version couldn't be saved in git, so nothing was written: {e}") from None
+        self.audit.log("git_save", id=p.id, path=os.path.join(top, rel), ref=SAVED_REF, commit=commit)
+        return (f"{path}'s previous version is saved in git ({SAVED_REF}); to get it back: "
+                f"git -C {shlex.quote(top)} restore --source={commit[:12]} -- {shlex.quote(rel)}")
+
+    def own_write(self, path, content):
+        """Note what hoplon wrote, so the next edit to it needn't save that version again (it never was the user's)."""
+        key = Gate.file_key(path)
+        if key and not getattr(self, "work", None) and hasattr(self, "own_writes"):
+            self.own_writes[key] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+    def read_only_rules(self):
+        """The user's read-only list: the profile's read_only, then the project's .hoplon/read-only (so the project's
+        can exempt one with !). In a work session, the list is the real project's, not the copy's."""
+        w = getattr(self, "work", None)
+        wd = w.home if w else getattr(self, "wd", None)
+        listed = getattr(getattr(self, "profile", None), "read_only", None)
+        rules = read_only_rules("\n".join(listed if isinstance(listed, list) else []), "your profile")
+        if wd is not None:
+            try:
+                rules += read_only_rules(wd.read(READ_ONLY_FILE), READ_ONLY_FILE)
+            except (ValueError, OSError):
+                pass
+        return rules
+
+    def read_only_why(self, path):
+        """Why the model may not change path, or None: it is on the user's read-only list."""
+        hit = read_only_match(Gate.read_only_rules(self), "/".join(split_rel(path)))
+        if not hit:
+            return None
+        if hit[3] == "always":
+            return f"{READ_ONLY_FILE} is the user's list of read-only files; only the user changes it"
+        return f"{path} is read-only: the user's read-only list protects it ({hit[3]}: {hit[2]})"
+
+    def read_only_among(self, names, sub="."):
+        """Those of names (paths from the repository's top) on the read-only list, which is of paths from sub."""
+        rules, hit = Gate.read_only_rules(self), []
+        for n in names:
+            rel = n if sub in (".", "") else n[len(sub) + 1:] if n.startswith(sub.rstrip("/") + "/") else None
+            if rel and read_only_match(rules, rel):
+                hit.append(n)
+        return hit
+
+    def read_only_info(self):
+        """The read-only list as front ends show it: {"file": the project's list, "rules": [{pattern, source}]}."""
+        return {"file": READ_ONLY_FILE, "rules": [{"pattern": r[2], "source": r[3]} for r in Gate.read_only_rules(self)]}
+
+    def add_read_only(self, pattern, source):
+        """The user adds a pattern to the project's .hoplon/read-only (the real project's, in a work session)."""
+        pattern = pattern.strip()
+        if not pattern or "\n" in pattern or "\r" in pattern or "\x00" in pattern or pattern.startswith("#") \
+                or len(read_only_rules(pattern, "")) != 1:
+            raise HoplonError("a read-only pattern is one line, as in .gitignore, such as data/ or *.h5",
+                              EXIT_USAGE, "readonly")
+        wd = self.work.home if self.work else self.wd
+        try:
+            old = wd.read(READ_ONLY_FILE)
+        except FileNotFoundError:
+            old = "# Files the model may not change (hoplon: :readonly / /readonly). Patterns as in .gitignore.\n"
+        except (ValueError, OSError) as err:
+            raise HoplonError(f"can't read {READ_ONLY_FILE}: {err}", EXIT_USAGE, "readonly") from None
+        if pattern not in [ln.strip() for ln in old.splitlines()]:
+            try:
+                wd.write(READ_ONLY_FILE, old + ("" if old.endswith("\n") or not old else "\n") + pattern + "\n")
+            except (ValueError, OSError) as err:
+                raise HoplonError(f"can't write {READ_ONLY_FILE}: {err}", EXIT_USAGE, "readonly") from None
+            self.audit.log("read_only_add", pattern=pattern, path=os.path.join(wd.root, READ_ONLY_FILE),
+                           source=source)
+        return pattern
+
+    def refuse_read_only(self, path):
+        why = Gate.read_only_why(self, path)
+        if why:
+            raise ValueError(why + ". Don't change it any other way either; if the task needs it changed, say so")
 
     def build_write(self, pid, call_id, args, reason, name):
         path, content = args.get("path"), args.get("content")
         split_rel(path)
         Gate.no_git(self, path)
+        Gate.refuse_read_only(self, path)
         if not isinstance(content, str):
             raise ValueError("content must be a string")
         state, previous = self.wd.snapshot(path)
@@ -643,6 +757,7 @@ class Gate:
             except ValueError as e:
                 fields.update(diff=f"(cannot diff the existing file: {e})", undiffable=str(e),
                               mode=f"{stat.S_IMODE(state[0][2]):04o}")
+        Gate.git_note(self, path, state, previous, fields)
         return Proposal(pid, "write", call_id, **fields)
 
     def build_edit(self, pid, call_id, args, reason, name):
@@ -651,6 +766,7 @@ class Gate:
             raise ValueError("old_text and new_text are required")
         parts = split_rel(path)
         Gate.no_git(self, path)
+        Gate.refuse_read_only(self, path)
         secret = False
         try:
             state, previous = self.wd.snapshot(path)
@@ -670,8 +786,10 @@ class Gate:
             p.reply = "declined by the user"
             return p
         updated = current.replace(old, new, 1)
+        fields = {}
+        Gate.git_note(self, path, state, previous, fields)
         return Proposal(pid, "edit", call_id, path=path, diff=unified_diff(current, updated, path),
-                        reason=reason, _content=updated, _state=state)
+                        reason=reason, _content=updated, _state=state, **fields)
 
     def build_plan(self, pid, call_id, args, reason, name):
         return Proposal(pid, "plan", call_id, **parse_plan(args))
@@ -1067,6 +1185,8 @@ class Gate:
             return "log_read" if getattr(self, "log_unlocked", False) else None
         if k == "memory_read":
             return "memory_read" if self.ui.performs else None
+        if k == "state":
+            return "state_read"
         if k == "memory":
             return "work_defer" if self.work else None
         if k == "search":
@@ -1442,6 +1562,7 @@ class Gate:
             on_out = (lambda text, trunc=False, rid=run_id, item=n, lbl=label:
                       emit_out(rid, text, truncated=trunc or None, item=item, label=lbl)) if emit_out else None
             try:
+                self.box.read_only = Gate.read_only_rules(self)     # mounted read-only in it
                 ran, rc, out, note = self.box.run(cmd, self.secrets(), timeout=w.left(), on_output=on_out)
             except KeyboardInterrupt:
                 if emit_out:
@@ -1511,6 +1632,18 @@ class Gate:
                        chars=len(out), redacted=counts,
                        **{k: p.fields[k] for k in ("origin", "panel", "function", "source") if k in p.fields})
         return f"{status}" + (f":\n{external_block(p.fields['tool'], clip(out))}" if out else "")
+
+    def build_state(self, pid, call_id, args, reason, name):
+        if set(args) - {"reason"}:
+            raise ValueError("hoplon_state takes only reason")
+        return Proposal(pid, "state", call_id, reason=reason)
+
+    def perform_state(self, p):
+        text = json.dumps(self.state_info(), indent=1, ensure_ascii=False, default=str)
+        red, _ = redact(text, self.secrets())
+        self.audit.log("state_read", id=p.id, chars=len(red))
+        self.ui.result(p, "ok", f"read hoplon's settings ({len(red)} chars)")
+        return red
 
     def perform_log(self, p):
         f = p.fields
@@ -1733,11 +1866,17 @@ class Gate:
                 result = "\n".join(lines) or "(empty directory)"
                 note = f"listed {len(rows)} entries"
             elif p.kind == "write":
+                saved = Gate.save_old(self, p)
                 n = self.wd.write(p.fields["path"], p.fields["content"], expected=p.fields["_state"])
+                Gate.own_write(self, p.fields["path"], p.fields["content"])
                 result = note = f"wrote {p.fields['path']} ({n} bytes)"
             else:
+                saved = Gate.save_old(self, p)
                 self.wd.write(p.fields["path"], p.fields["_content"], expected=p.fields["_state"])
+                Gate.own_write(self, p.fields["path"], p.fields["_content"])
                 result = note = f"edited {p.fields['path']}"
+            if p.kind in ("write", "edit") and saved:
+                self.ui.notice(saved)
         except StaleApproval:
             self.audit.log("file_op", id=p.id, kind=p.kind, path=p.fields["path"], status="stale")
             self.ui.result(p, "error", f"{p.fields['path']} changed after you reviewed it, so nothing was written")
@@ -1782,6 +1921,7 @@ class Gate:
             mount = fx.mount(self.secrets())
             if mount and self.work:
                 fx.used_in_work = True
+            self.box.read_only = Gate.read_only_rules(self)     # mounted read-only in it
             ran, rc, out, note = self.box.run(p.fields["command"], self.secrets(), timeout=left, fixtures=mount,
                                               on_output=on_out)
         except KeyboardInterrupt:

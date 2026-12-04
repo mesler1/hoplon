@@ -233,7 +233,9 @@ class WorkTest(FakePodman):
         with FakeAPI([]) as api:
             g = self.start(api)
             g.send({"type": "work", "task": "t"})
-            self.assertIn("needs a git repository", g.until("error")["message"])
+            err = g.until("error")                  # outside git: a temporary tree or git here (test_work_setup)
+            self.assertEqual(err["code"], "work_setup")
+            self.assertIn("isn't in a git repository", err["message"])
             g.close()
 
     def test_in_a_container_a_work_session_is_refused_up_front_with_the_reason(self):
@@ -415,7 +417,7 @@ class WorkTest(FakePodman):
                  + [call("read_file", path="big.txt", reason="r")] * 4 + [reply("NOTES: big.txt is all x"), reply("ok")])
         self.repo({"big.txt": big})
         with FakeAPI(turns) as api:
-            g = self.start(api, context_limit=8000)
+            g = self.start(api, context_limit=9000)
             g.send({"type": "work", "task": "t"})
             self.approve(g)
             self.assertEqual(g.until("done")["reason"], "reply")
@@ -1025,7 +1027,7 @@ class WorkTest(FakePodman):
                  + [call("read_file", path="big.txt", reason="r")] * 4 + [slow(reply("NOTES: slow"), 3)])
         self.repo({"big.txt": big})
         with FakeAPI(turns) as api:
-            g = self.start(api, context_limit=8000)
+            g = self.start(api, context_limit=9000)
             g.send({"type": "work", "task": "t"})
             self.approve(g)
             self.wait_requests(api, 6)
@@ -1498,6 +1500,7 @@ class TestWorkParts(unittest.TestCase):
         self.addCleanup(ui.out.close)
         ui.engine = mock.Mock(work=None, halt=None)
         ui.lines, ui.busy = queue.Queue(), True
+        self.addCleanup(G.Sandbox.stop.clear)           # halt sets it, for every later test in this process
         self.assertFalse(ui.halt("end"))                # an ordinary turn: work_end waits for it
         ui.starting_work = True
         self.assertTrue(ui.halt("end"))
@@ -1827,6 +1830,22 @@ class TestMergeWork(unittest.TestCase):
         self.assertEqual(self.read("a.txt"), "one\nzwei\n")
         self.assertEqual(git(self.root, "status", "--porcelain"), "")
         self.assertIn("hoplon/work-1", git(self.root, "branch", "--list", "hoplon/*"))
+
+    def test_a_change_to_a_read_only_file_is_refused_before_anything_changes(self):
+        before = git(self.root, "rev-parse", "HEAD")
+        seen = []
+
+        def protected(names):
+            seen.append(names)
+            return [n for n in names if n == "a.txt"]
+        with self.assertRaisesRegex(G.HoplonError, "changed read-only files .*a.txt.*nothing was merged; "
+                                                   "the work is still on hoplon/work-1"):
+            G.merge_work(self.root, "hoplon/work-1", self.head, protected=protected)
+        self.assertEqual(seen, [["a.txt"]])                     # what the branch changed, nothing else
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), before)
+        self.assertIn("hoplon/work-1", git(self.root, "branch", "--list", "hoplon/*"))
+        into, _ = G.merge_work(self.root, "hoplon/work-1", self.head, protected=lambda names: [])
+        self.assertEqual(into, "main")
 
     def test_your_uncommitted_change_stays_and_the_merge_is_refused(self):
         self.write("a.txt", "one\ntwo\nthree\n")

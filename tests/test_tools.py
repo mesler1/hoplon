@@ -553,7 +553,7 @@ class TestBlessing(ToolSetBase):
         self.assertEqual(eng.set_tools, {})
         self.assertIn("unblessed", notes[0])
         self.assertEqual([t["function"]["name"] for t in eng.tools()],
-                         [t["function"]["name"] for t in G.TOOLS] + ["propose_memory"])
+                         [t["function"]["name"] for t in G.TOOLS] + ["hoplon_state", "propose_memory"])
 
     def test_blessed_is_enabled_and_changes_are_refused(self):
         bless_set(self.home, self.dir)

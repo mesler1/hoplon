@@ -140,7 +140,7 @@ def parse_min_interval(value, where, code=EXIT_PROFILE):
 
 INTRINSICS = ("propose_command", "read_file", "list_dir", "write_file", "edit_file", "propose_plan", "run_in_sandbox",
               "search_files", "propose_work_plan", "finish_item", "retry_item", "request_samples",
-              "suggest_skills", "hoplon_log", "read_memory", "propose_memory")
+              "suggest_skills", "hoplon_log", "read_memory", "propose_memory", "hoplon_state")
 MEMORY_SCOPES = ("user", "project")
 MEMORY_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 MEMORY_MAX_BYTES = 4096        # max bytes of one memory file
@@ -161,7 +161,7 @@ REMOTE_URL = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})((?:/[A-Za-z0-9._~-]+)
 TOKEN_RE = re.compile(r"[0-9A-Fa-f]{32,128}")
 TOKEN_HEADER = "X-Hoplon-Token"
 PROFILE_KEYS = {"name", "description", "endpoint", "model", "persona", "skills", "tools", "params", "coding", "sandbox",
-                "edits", "work", "layout", "live_timeout", "auto_compact"}
+                "edits", "work", "layout", "live_timeout", "auto_compact", "read_only"}
 LAYOUT_PANES = ("files", "panel", "shell")   # hoplon-tui's panes a profile's "layout" may show or hide
 LAYOUT_PANELS_MAX = 8
 EDITS_MODES = ("ask", "approved-files")   # "approved-files": a further edit to a file you approved applies

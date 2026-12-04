@@ -876,14 +876,15 @@ def panel_rows(cfg):
     return rows
 
 
-def run_program(argv, env, cwd, timeout, cap, stop=None, show=None):
+def run_program(argv, env, cwd, timeout, cap, stop=None, show=None, pass_fds=()):
     """Run argv with no stdin, in a session and process group of its own. Returns (exit code, stdout, stderr, note);
     the exit code is None when it was stopped (the group gets TERM, then KILL): at timeout seconds (None: no limit),
     when stop (an Event) is set, or at cap bytes of output (both streams; the rest is dropped). With show, stderr is in
     stdout, each chunk goes to show, the cap only limits what is kept, and Ctrl-C stops it. Output is read for at most
     LIVE_GRACE s after it ends, so a process that left the group with the output open can't hold the run up."""
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, cwd=cwd, env=env,
-                            stderr=subprocess.STDOUT if show else subprocess.PIPE, start_new_session=True)
+                            stderr=subprocess.STDOUT if show else subprocess.PIPE, start_new_session=True,
+                            pass_fds=pass_fds)
     fds = [p.fileno() for p in (proc.stdout, proc.stderr) if p]
     bufs = {fd: bytearray() for fd in fds}
     live, size, why, sent, ended = set(fds), 0, "", None, None

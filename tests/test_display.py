@@ -144,7 +144,7 @@ cp "$1" "{self.saved}"
         real = G.run_program          # the editor really runs; the command prints fixed lines instead
 
         def program(argv, *a, **kw):
-            return real(argv[:2] + ["printf 'out-line-ok\\nout-line-secret\\n'"], *a, **kw)
+            return real([argv[0], "-c", "printf 'out-line-ok\\nout-line-secret\\n'"], *a, **kw)
 
         with mock.patch.object(G, "run_program", program), \
                 mock.patch.object(G, "ask_yes", return_value=True), \

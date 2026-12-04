@@ -74,6 +74,9 @@ class SandboxInfo(Feature):
                      "(the model's sandboxed runs fail there); sandbox/run shell opens a shell in that one")
         note("your commands: " + (f"run {clean(m.shell_where)} when you approve them" if m.shell_where
                                   else "shown for you to run in your own shell"))
+        if h.get("proc_hidden") is False:
+            note("  other users on " + ("that host" if m.remote() else "this host") + " can see the command lines of "
+                 "what runs there (/proc has no hidepid): keep secrets out of commands", c.W)
         r = m.runner
         if not r:
             note("the model's sandbox: none (the profile has no 'sandbox')", c.Q)
@@ -86,7 +89,8 @@ class SandboxInfo(Feature):
                 if r.get(key) is not None:
                     parts.append(f"{clean(r[key])}{label}")
             note("the model's sandbox: " + ", ".join(parts), c.W if r.get("network") else c.D)
-            note("  it runs on a throwaway copy of the project, with secret-looking files hidden"
+            note("  it runs on a throwaway copy of the project, with secret-looking files hidden, and can write "
+                 "nothing else of yours (only the copy and its own /tmp)"
                  + ("" if m.coding else "; it is used in coding mode (/coding on)"))
             if r.get("same_path") and r.get("work_dir"):
                 note(f"  working directory: {clean(r['work_dir'])} (same path as the project)")
