@@ -233,7 +233,9 @@ class WorkTest(FakePodman):
         with FakeAPI([]) as api:
             g = self.start(api)
             g.send({"type": "work", "task": "t"})
-            self.assertIn("needs a git repository", g.until("error")["message"])
+            err = g.until("error")                  # outside git: a temporary tree or git here (test_work_setup)
+            self.assertEqual(err["code"], "work_setup")
+            self.assertIn("isn't in a git repository", err["message"])
             g.close()
 
     def test_in_a_container_a_work_session_is_refused_up_front_with_the_reason(self):

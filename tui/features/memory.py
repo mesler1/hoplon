@@ -38,6 +38,9 @@ class Memory(Feature):
         h = (m.hello or {}).get("memories")
         return h if isinstance(h, list) else None
 
+    def looks(self, cmd, arg):
+        return not arg or arg.split()[0] == "show"
+
     def command(self, m, cmd, arg):
         core = self.core
         if not arg:

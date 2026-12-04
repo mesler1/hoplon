@@ -24,6 +24,9 @@ class Fixtures(Feature):
         self.info = None       # hoplon's last fixtures event
         self.then = None       # what to do with the next one: "show", or "ask" (the user typed /fixtures use)
 
+    def looks(self, cmd, arg):
+        return not arg
+
     def command(self, m, cmd, arg):
         words = arg.split()
         what = words[0] if words else ""

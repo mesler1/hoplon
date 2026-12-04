@@ -9,7 +9,6 @@
 # Leftovers: everything hoplon makes for sandboxes and jobs, what is likely stale, and how to remove it
 
 LEFTOVER_TEMP_AGE = 3600        # a temp file whose maker can't be known is likely stale after this many seconds
-LEFTOVER_WALK = 50000           # entries counted for a size, at most
 CONTAINER_NAME = re.compile(r"hoplon-(\d+)-\d+-[0-9a-f]{12}\Z")
 GUARD_NAME = re.compile(r"hoplon-guard-[0-9a-f]{12}\Z")
 
@@ -29,26 +28,6 @@ def hoplon_alive(pid):
             return b"hoplon" in f.read()
     except OSError:
         return True                 # no /proc: trust the pid
-
-
-def tree_size(path):
-    total, n = 0, 0
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return 0
-    if not stat.S_ISDIR(st.st_mode):
-        return st.st_size
-    for dirpath, dirs, files in os.walk(path):
-        for name in files + dirs:
-            n += 1
-            if n > LEFTOVER_WALK:
-                return total
-            try:
-                total += os.lstat(os.path.join(dirpath, name)).st_size
-            except OSError:
-                pass
-    return total
 
 
 def socket_live(path):
@@ -158,6 +137,38 @@ def leftover_copies(base):
         out.append(leftover("work", f"work session copy of {project or name}" + (f" ({branch})" if branch else ""),
                             home, created_age(rec.get("created"), home), stale, sh("rm", "-rf", "--", home),
                             safe=saved, note=note, owner=f"pid {pid}" if pid else ""))
+    return out
+
+
+def leftover_scratch(base):
+    """Temporary trees (Scratch): a snapshot of a folder that isn't a git repository, with a work session's branch.
+    One left after its session holds work that wasn't copied back, so removing it is never marked safe."""
+    out = []
+    if not os.path.isdir(base):
+        return out
+    for name in sorted(os.listdir(base)):
+        home = os.path.join(base, name)
+        if not os.path.isdir(home) or os.path.islink(home):
+            continue
+        try:
+            rec = json.load(open(os.path.join(home, "scratch.json"), encoding="utf-8"))
+            rec = rec if isinstance(rec, dict) else {}
+        except (OSError, ValueError):
+            rec = {}
+        pid, folder = rec.get("pid"), rec.get("folder")
+        if hoplon_alive(pid):
+            out.append(leftover("scratch", "temporary tree, in use", home, created_age(rec.get("created"), home),
+                                None, "", owner=f"pid {pid}"))
+            continue
+        tree = os.path.join(home, "tree")
+        out.append(leftover("scratch", f"temporary tree of {folder or name}", home,
+                            created_age(rec.get("created"), home),
+                            f"its work session (pid {pid}) has ended" if pid else "no record of its work session",
+                            sh("rm", "-rf", "--", home), safe=False,
+                            note="it may hold work that wasn't copied back: look with "
+                            + sh("git", "-C", tree, "log", "--all", "--stat")
+                            + (f" and copy what you want into {folder}" if folder else ""),
+                            owner=f"pid {pid}" if pid else ""))
     return out
 
 
@@ -312,7 +323,10 @@ def leftovers(cfg, extra_projects=()):
     runtime = os.environ.get("XDG_RUNTIME_DIR") or ""
     runtime = runtime if runtime and os.path.isdir(runtime) else "/tmp"
     tmux_dir = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}")
-    items = (leftover_fixtures(cfg.fixtures_dir) + copies + leftover_branches(projects, live) + leftover_containers()
+    scratch = os.path.realpath(scratch_home())
+    projects = [p for p in projects if not os.path.realpath(p).startswith(scratch + os.sep)]   # listed as one, below
+    items = (leftover_fixtures(cfg.fixtures_dir) + copies + leftover_scratch(scratch_home())
+             + leftover_branches(projects, live) + leftover_containers()
              + leftover_temp(tempfile.gettempdir()) + leftover_tui(runtime, tmux_dir))
     seen, out = set(), []
     for it in items:
@@ -368,15 +382,6 @@ def clean_leftovers(cfg, ids, audit, source, extra_projects=()):
                   source=source, **({"error": err} if err else {}))
     skipped += [{"id": i, "why": "already gone"} for i in sorted(want)]
     return {"removed": removed, "failed": failed, "skipped": skipped}
-
-
-def human_bytes(n):
-    if n is None:
-        return ""
-    for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024 or unit == "GB":
-            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
-        n /= 1024
 
 
 def human_age(s):

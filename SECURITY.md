@@ -299,6 +299,13 @@ in between.
   no hook or signing runs, and a notice gives the `git restore --source=…` command that brings it
   back. A file committed as it is, a new file, or one hoplon itself last wrote needs no save. Outside
   a git repository nothing is kept, and the card says so in red: "NOT IN GIT … NO WAY BACK".
+- **Command lines on a shared host.** Other users can usually read every process's command line, so
+  hoplon never puts a command there: `:run` gives your shell the command in an already-deleted private
+  file, a sandboxed run passes it to podman or Apptainer in the environment and to the container's
+  shell in a file in the container's `/tmp`, and a work session's commit messages go to git on its
+  input. What a command itself starts shows its own arguments, which only a `/proc` mounted with
+  `hidepid` hides; `:sandbox` says when it isn't. See [Command lines on a shared
+  host](docs/sandbox.md#command-lines-on-a-shared-host).
 - **Sandboxed runs** (`run_in_sandbox`, only in coding mode, only with a profile's `sandbox`) are
   the one place hoplon executes model output without a person in between, so the container
   carries the safety instead:
@@ -343,6 +350,16 @@ in between.
     your last commit and nothing else, fetched with depth 1, so neither the model nor the sandbox
     can read your history, other branches or tags, including a secret that was committed once and
     removed. Your own files and branch are never written; you merge the branch yourself, with git.
+  - In a folder that isn't a git repository, nothing is made until you have seen the list of what
+    each way would hold and chosen one. A temporary tree is a snapshot under
+    `~/.local/state/hoplon/scratch/` without the files you leave out, secret-looking files or
+    `.git` folders, and without following symlinks; the model's edits to anything you didn't mark
+    writable are refused. Your folder is written only by `:merge`, which copies back only writable
+    files, and only one you haven't changed since the snapshot (compared byte for byte), whose
+    new version doesn't look secret, with no symlink on its way; each file is written to a
+    temporary name beside it and renamed into place. Git here writes `.gitignore` (appending to
+    yours) and makes one commit, refusing, and removing the new repository, if git would commit a
+    file that looks secret.
   - hoplon reads your repository at the start: `git status`, in your own checkout with your own
     config, as you would run it, and read-only lookups of your last commit and branch names (and
     the fetch of that commit into the copy reads it too). It writes it in one place only: `git

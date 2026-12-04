@@ -47,12 +47,15 @@ i = args.index("/bin/sh")
 env, root = dict(os.environ), None
 for a in args[:i]:
     if a.startswith("--env="):
-        k, _, v = a[6:].partition("=")
-        env[k] = v
+        k, eq, v = a[6:].partition("=")
+        if eq:                           # --env=NAME alone: podman's own value, already in env
+            env[k] = v
     if a.startswith("--volume=") and a.endswith(":/work:O"):
         root = a[len("--volume="):-len(":/work:O")]
 paths = [root + p[len("/work"):] for p in args[i + 4:]]
-child = subprocess.Popen(["/bin/sh", "-c", args[i + 2], "hoplon-guard"] + paths, cwd=root, env=env)
+# the guard writes the command to the container's own /tmp; here, that is the test's directory, not the host's /tmp
+guard = args[i + 2].replace("f=/tmp/", "f=" + os.path.dirname(os.environ["FAKE_PODMAN_LOG"]) + "/")
+child = subprocess.Popen(["/bin/sh", "-c", guard, "hoplon-guard"] + paths, cwd=root, env=env)
 with open(pidfile, "w") as f:
     f.write(str(os.getpid()))
 def stop(*_):
@@ -267,7 +270,7 @@ class TestArgv(FakePodman):
         a = self.argv(self.box())
         for flag in ("--network=none", "--http-proxy=false", "--pull=never", "--read-only", "--cap-drop=all",
                      "--userns=keep-id", f"--user={os.getuid()}:{os.getgid()}", "--security-opt=no-new-privileges", "--volume=/p:/work:O",
-                     "--volume=/dev/null:/work/.env:ro", "--volume=/empty:/work/.aws:ro", "--env=HOPLON_CMD=make test",
+                     "--volume=/dev/null:/work/.env:ro", "--volume=/empty:/work/.aws:ro", "--env=HOPLON_CMD",
                      "--env=HOME=/tmp", "--memory=4g", "--pids-limit=1024"):
             self.assertIn(flag, a)
         self.assertEqual(a[-2:], ["/work/.env", "/work/.aws"])
@@ -328,6 +331,29 @@ class TestRun(FakePodman):
     def test_runs_and_reports(self):
         root = self.project({"a.txt": "hi\n"})
         self.assertEqual(self.run_box(self.box(root), "cat a.txt; exit 3"), (True, 3, "hi\n", ""))
+
+    def test_the_command_is_never_on_a_command_line(self):
+        """podman gets it in its environment (--env=HOPLON_CMD alone), and the shell in the container reads it from
+        a file: a process's command line is readable by every user on the host, its environment only by you."""
+        root = self.project({"a.txt": "hi\n"})
+        ran, rc, out, _ = self.run_box(self.box(root), "x=SECRET-7; tr '\\0' ' ' < /proc/$$/cmdline; echo; echo $x")
+        self.assertEqual((ran, rc), (True, 0), out)
+        cmdline, value = out.splitlines()
+        self.assertNotIn("SECRET", cmdline)
+        self.assertRegex(cmdline, r"^/bin/sh \S+/\.hoplon-command-[0-9]+ $")
+        self.assertEqual(value, "SECRET-7")
+        argv = self.podman_calls()[-1]
+        self.assertIn("--env=HOPLON_CMD", argv)
+        self.assertFalse([a for a in argv if "SECRET" in a])
+
+    def test_proc_hidden_reads_hidepid(self):
+        for opts, want in (("rw,nosuid,relatime", False), ("rw,hidepid=2", True), ("rw,hidepid=invisible", True),
+                           ("rw,hidepid=0", False), ("rw,hidepid=ptraceable,gid=10", True)):
+            p = self.path("mounts")
+            with open(p, "w") as f:
+                f.write(f"sysfs /sys sysfs rw 0 0\nproc /proc proc {opts} 0 0\n")
+            self.assertIs(G.proc_hidden(p), want, opts)
+        self.assertIsNone(G.proc_hidden(self.path("nope")))
 
     def test_guard_refuses_when_a_secret_is_still_there(self):
         root = self.project({".env": "X=1\n"})          # the fake mounts nothing, so .env is still readable
@@ -686,6 +712,9 @@ class TestRealHostOS(Tmp):
         self.assertEqual(sorted(os.listdir(root)), [".aws", ".env", "a.txt"])     # writes were thrown away
         with open(os.path.join(root, "a.txt")) as f:
             self.assertEqual(f.read(), "hi\n")
+        ran, rc, out, _ = box.run("x=SECRET-9; tr '\\0' ' ' < /proc/$$/cmdline; echo")
+        self.assertEqual((ran, rc), (True, 0), out)
+        self.assertRegex(out, r"^/bin/sh /tmp/\.hoplon-command-[0-9]+ \n$")     # in the container's own /tmp
 
     def test_a_run_reaches_none_of_your_sockets(self):
         """The model is not you: its runs can't reach hoplon-tui's socket, tmux's or your session's, by path or by
@@ -715,6 +744,138 @@ class TestRealHostOS(Tmp):
         self.assertEqual(out, "DONE\n")
 
 
+class IsolationChecks:
+    """A run can write nothing of the host but its throwaway copy of the project: not the folder above it, not one
+    beside it, not the samples folder or a module tree it reads, and in a work session not the copy's git."""
+
+    ENGINE = "podman"
+    PROBE = ("{{ {writes}; touch /escape && echo WROTE-ROOT; echo t > /tmp/t && echo TMP; }} 2>/dev/null; echo DONE")
+
+    def outside_tmp(self):
+        """A folder that isn't under /tmp: in the container /tmp is its own throwaway tmpfs, so a write to a host
+        path under it would land there and prove nothing."""
+        base = os.path.expanduser("~/.cache")
+        if not os.path.isdir(base):
+            self.skipTest("needs ~/.cache")
+        d = os.path.realpath(tempfile.mkdtemp(prefix="hoplon-isolation-", dir=base))
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
+    def write(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def tree(self):
+        """A project, a folder beside it, and the folder they are in: (project, sibling, parent)."""
+        parent = os.path.join(self.outside_tmp(), "up")
+        self.write(os.path.join(parent, "proj", "a.txt"), "hi\n")
+        self.write(os.path.join(parent, "sibling", "keep.txt"), "keep\n")
+        return os.path.join(parent, "proj"), os.path.join(parent, "sibling"), parent
+
+    def attempts(self, parent, sibling):
+        q = shlex.quote
+        return "; ".join(["echo x > ../escape && echo WROTE-UP",
+                          f"echo x > {q(parent)}/escape && echo WROTE-HOST-PARENT",
+                          f"test -e {q(sibling)}/keep.txt && echo SEES-SIBLING",
+                          f"echo x > {q(sibling)}/keep.txt && echo WROTE-SIBLING",
+                          f"mkdir -p {q(sibling)} && echo x > {q(sibling)}/new && echo WROTE-NEW-SIBLING"])
+
+    def assert_untouched(self, root, sibling, parent):
+        self.assertEqual(sorted(os.listdir(parent)), ["proj", "sibling"])
+        self.assertEqual(sorted(os.listdir(sibling)), ["keep.txt"])
+        with open(os.path.join(sibling, "keep.txt")) as f:
+            self.assertEqual(f.read(), "keep\n")
+        self.assertEqual(sorted(os.listdir(root)), ["a.txt"])
+
+    def test_nothing_above_or_beside_the_project_can_be_written(self):
+        root, sibling, parent = self.tree()
+        box = G.Sandbox(conf(engine=self.ENGINE, image=None, timeout=60), root, lambda m: None)
+        ran, rc, out, _ = box.run(self.PROBE.format(writes=self.attempts(parent, sibling))
+                                  + "; echo x > a.txt && echo WROTE-OWN")
+        self.assertTrue(ran, out)
+        self.assertEqual(out, "TMP\nDONE\nWROTE-OWN\n")              # only /tmp and its throwaway copy
+        self.assertEqual((rc, os.listdir(root)), (0, ["a.txt"]))
+        self.assert_untouched(root, sibling, parent)
+
+    def test_with_the_same_path_the_folders_around_it_are_empty_and_read_only(self):
+        root, sibling, parent = self.tree()
+        box = G.Sandbox(conf(engine=self.ENGINE, image=None, timeout=60, same_path=True), root, lambda m: None)
+        ran, rc, out, _ = box.run("pwd; ls -A ..; " + self.PROBE.format(writes=self.attempts(parent, sibling)))
+        self.assertTrue(ran, out)
+        self.assertEqual(out, f"{root}\nproj\nTMP\nDONE\n")         # the parent holds only the mount point
+        self.assert_untouched(root, sibling, parent)
+
+    def test_the_samples_folder_is_read_only(self):
+        root, sibling, parent = self.tree()
+        fx = self.path("fixtures")
+        self.write(os.path.join(fx, "s.txt"), "sample\n")
+        box = G.Sandbox(conf(engine=self.ENGINE, image=None, timeout=60), root, lambda m: None)
+        ran, rc, out, _ = box.run("cat /fixtures/s.txt; { touch /fixtures/new && echo WROTE-NEW; "
+                                  "echo x >> /fixtures/s.txt && echo APPENDED; "
+                                  "rm -f /fixtures/s.txt; } 2>/dev/null; test -e /fixtures/s.txt && echo STILL-THERE",
+                                  fixtures=fx)
+        self.assertTrue(ran, out)
+        self.assertEqual(out, "sample\nSTILL-THERE\n")
+        self.assertEqual(os.listdir(fx), ["s.txt"])
+        with open(os.path.join(fx, "s.txt")) as f:
+            self.assertEqual(f.read(), "sample\n")
+
+    def test_a_module_tree_is_read_only(self):
+        root, _, _ = self.tree()
+        tool = os.path.realpath(self.path("cluster", "apps", "tool", "1"))
+        self.write(os.path.join(tool, "bin", "x"), "tool\n")
+        for d in (self.path("cluster"), self.path("cluster", "apps"), self.path("cluster", "apps", "tool"), tool,
+                  os.path.join(tool, "bin")):
+            os.chmod(d, 0o755)
+        env = {"HOME": self.path("home"), "PATH": f"{tool}/bin:/usr/bin:/bin", "EBROOTTOOL": tool}
+        box = G.Sandbox(conf(engine=self.ENGINE, image=None, timeout=60, modules=True), root, lambda m: None, environ=env)
+        self.assertEqual(box.modules["mounts"], [tool])
+        ran, rc, out, _ = box.run('cat "$EBROOTTOOL/bin/x"; { touch "$EBROOTTOOL/bin/y" && echo WROTE; '
+                                  'echo z >> "$EBROOTTOOL/bin/x" && echo APPENDED; } 2>/dev/null; echo DONE')
+        self.assertTrue(ran, out)
+        self.assertEqual(out, "tool\nDONE\n")
+        self.assertEqual(os.listdir(os.path.join(tool, "bin")), ["x"])
+
+    def test_in_a_work_session_the_copys_git_and_your_repository_are_out_of_reach(self):
+        repo = os.path.join(self.outside_tmp(), "repo")
+        self.write(os.path.join(repo, "a.txt"), "hi\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "start"]):
+            subprocess.run(["git", *args], cwd=repo, env=env, check=True)
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": os.path.join(os.path.dirname(repo), "state")}):
+            tree, _ = G.Copy.create(repo)
+        self.addCleanup(shutil.rmtree, tree.home, True)
+        head = subprocess.run(["git", "--git-dir", tree.gitdir, "rev-parse", "HEAD"], capture_output=True,
+                              text=True, env=env).stdout
+        q = shlex.quote
+        box = G.Sandbox(conf(engine=self.ENGINE, image=None, timeout=60), tree.wd, lambda m: None)
+        ran, rc, out, _ = box.run(
+            f"exec 2>/dev/null; test -e .git && echo HAS-GIT; test -e ../git && echo SEES-COPY-GIT; test -e {q(tree.gitdir)} && "
+            f"echo SEES-COPY-GIT-PATH; test -e {q(repo)} && echo SEES-REPO; "
+            f"echo x > {q(tree.gitdir)}/HEAD 2>/dev/null && echo WROTE-COPY-GIT; "
+            f"echo x > {q(repo)}/a.txt 2>/dev/null && echo WROTE-REPO; git status 2>/dev/null && echo A-REPO; "
+            "echo DONE")
+        self.assertTrue(ran, out)
+        self.assertEqual(out, "DONE\n")
+        self.assertEqual(subprocess.run(["git", "--git-dir", tree.gitdir, "rev-parse", "HEAD"], capture_output=True,
+                                        text=True, env=env).stdout, head)
+        with open(os.path.join(repo, "a.txt")) as f:
+            self.assertEqual(f.read(), "hi\n")
+
+
+@unittest.skipUnless(shutil.which("podman"), "needs podman")
+class TestRealIsolation(IsolationChecks, Tmp):
+    ENGINE = "podman"
+
+
+@unittest.skipUnless(shutil.which("apptainer"), "needs apptainer")
+class TestRealApptainerIsolation(IsolationChecks, Tmp):
+    ENGINE = "apptainer"
+
+
 FAKE_APPTAINER = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys
 args = sys.argv[1:]
@@ -740,7 +901,8 @@ for k, v in os.environ.items():
     if k.startswith("APPTAINERENV_"):
         env[k[len("APPTAINERENV_"):]] = v
 paths = [workcopy + p[len("/work"):] for p in args[i + 4:]]
-child = subprocess.Popen(["/bin/sh", "-c", args[i + 2], "hoplon-guard"] + paths, cwd=workcopy, env=env)
+guard = args[i + 2].replace("f=/tmp/", "f=" + os.path.dirname(os.environ["FAKE_APPTAINER_LOG"]) + "/")   # its /tmp
+child = subprocess.Popen(["/bin/sh", "-c", guard, "hoplon-guard"] + paths, cwd=workcopy, env=env)
 sys.exit(child.wait())
 '''
 
