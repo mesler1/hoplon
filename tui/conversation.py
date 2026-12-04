@@ -957,16 +957,21 @@ class Card(Block):
         role = self.STATE_ROLE.get(self.state, Q)
         inner = max(w - 4, 8)
         place = self.place()
-        head = f"─ {self.id} · {f'{place} · ' if place else ''}{self.title()}{f' · Alt+{self.key}' if self.key else ''} "
+        title, key = self.title(), f" · Alt+{self.key}" if self.key else ""
+        head = f"─ {self.id} · {f'{place} · ' if place else ''}{title}{key} "
         tail = f" {STATE_MARK.get(self.state, '·')} {self.state} ─"
         max_head = w - 2 - width(tail) - 1
+        title_rows = []
+        if width(head) > max_head:      # a long title goes whole on its own lines, so nothing of it is left out
+            head = f"─ {self.id}{f' · {place}' if place else ''}{key} "
+            title_rows = [(t, "bold") for t in wrap(title, inner)]
         head_cut = width(head) > max_head
         head = fit(head, max_head)
         fill = max(w - 2 - width(head) - width(tail), 1)
         out = [[], [("╭" + head + "─" * fill + tail + "╮", role)]]
         body = self.body()
         shown = body if len(body) <= CARD_BODY_LINES + 1 else body[:CARD_BODY_LINES]
-        rows = [(fit(t, inner), r) for t, r in shown]
+        rows = title_rows + [(fit(t, inner), r) for t, r in shown]
         self.cut = head_cut or len(shown) < len(body) or any(width(t) > inner for t, _ in shown)
         if len(shown) < len(body):
             rows.append((f"… {len(body) - len(shown)} more lines (v views it all)", Q))
