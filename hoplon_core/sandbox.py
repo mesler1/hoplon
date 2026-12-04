@@ -1150,6 +1150,63 @@ def run_git(args, cwd, env=None, ok=(0,)):
     return r.returncode, r.stdout
 
 
+SAVED_REF = "refs/hoplon/saved"
+SAVE_IDENTITY = {"GIT_AUTHOR_NAME": "hoplon", "GIT_AUTHOR_EMAIL": "hoplon@localhost",
+                 "GIT_COMMITTER_NAME": "hoplon", "GIT_COMMITTER_EMAIL": "hoplon@localhost"}
+
+
+def git_where(root, path):
+    """(repository top, the file's path in it) for a file of the project at root, or None when it isn't in a git
+    work tree (or git can't be run)."""
+    try:
+        rc, out = run_git(["rev-parse", "--is-inside-work-tree", "--show-toplevel"], root, ok=(0, 128))
+    except HoplonError:
+        return None
+    lines = out.split("\n")
+    if rc or len(lines) < 2 or lines[0] != "true" or not lines[1]:
+        return None
+    top = os.path.realpath(lines[1])
+    full = os.path.join(os.path.realpath(os.path.join(root, os.path.dirname(path) or ".")), os.path.basename(path))
+    rel = os.path.relpath(full, top)
+    if rel == ".." or rel.startswith("../") or os.path.isabs(rel):
+        return None
+    return top, rel
+
+
+def git_has(top, rel, data):
+    """Is this exactly the content of the file in the last commit (HEAD)? False when it isn't committed at all."""
+    try:
+        rc, out = run_git(["rev-parse", "-q", "--verify", f"HEAD:{rel}"], top, ok=(0, 1, 128))
+    except HoplonError:
+        return False
+    oid = out.strip()
+    if rc or len(oid) not in (40, 64):
+        return False
+    h = hashlib.sha1 if len(oid) == 40 else hashlib.sha256
+    return h(b"blob %d\0" % len(data) + data).hexdigest() == oid
+
+
+def git_save(top, rel, data, executable=False):
+    """Save one file's content in the repository at top as a commit on refs/hoplon/saved, and nowhere else: not on
+    a branch, in the index or in the working tree, and no hook or signing runs. Each commit holds that one file,
+    its parent the previous save. Returns the commit id. Raises HoplonError."""
+    with tempfile.TemporaryDirectory(prefix="hoplon-save-") as d:
+        blob_file = os.path.join(d, "blob")
+        with open(blob_file, "wb") as f:
+            f.write(data)
+        blob = run_git(["hash-object", "-w", "--no-filters", "--", blob_file], top)[1].strip()
+        env = dict(SAVE_IDENTITY, GIT_INDEX_FILE=os.path.join(d, "index"))
+        mode = "100755" if executable else "100644"
+        run_git(["update-index", "--add", "--cacheinfo", f"{mode},{blob},{rel}"], top, env)
+        tree = run_git(["write-tree"], top, env)[1].strip()
+        rc, out = run_git(["rev-parse", "-q", "--verify", SAVED_REF + "^{commit}"], top, ok=(0, 1, 128))
+        parent = out.strip() if rc == 0 else ""
+        commit = run_git(["commit-tree", tree, *(["-p", parent] if parent else []),
+                          "-m", "hoplon saved a file before an edit"], top, env)[1].strip()
+        run_git(["update-ref", "-m", "hoplon: save before an edit", SAVED_REF, commit, parent], top)
+    return commit
+
+
 def git_line(out):
     """A path git printed: its line, without the newline but with any spaces it ends with."""
     return out.rstrip("\n")

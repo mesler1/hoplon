@@ -293,6 +293,12 @@ in between.
   on `PATH` or `LD_LIBRARY_PATH`. The hook files must be owned by you and not writable by
   anyone else, and they are never mounted into the sandbox.
 
+- **Your version is kept before an edit.** When you approve an edit or write to a file whose current
+  version git doesn't have (uncommitted changes, or untracked), hoplon first saves that version as a
+  commit on `refs/hoplon/saved`, off every branch: your branch, index and other files are untouched,
+  no hook or signing runs, and a notice gives the `git restore --source=…` command that brings it
+  back. A file committed as it is, a new file, or one hoplon itself last wrote needs no save. Outside
+  a git repository nothing is kept, and the card says so in red: "NOT IN GIT … NO WAY BACK".
 - **Sandboxed runs** (`run_in_sandbox`, only in coding mode, only with a profile's `sandbox`) are
   the one place hoplon executes model output without a person in between, so the container
   carries the safety instead:
