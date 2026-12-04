@@ -181,7 +181,7 @@ class Panels(Feature):
         elif what == "close":
             m.actions.append(("panel_close", name))
         elif m.busy:
-            m.note("wait until hoplon has replied, then lock or unlock it", c.W)
+            m.wait_for_reply(f"/panel {name} {what}")
         else:
             self.open[name].unlocked = what == "unlock"
             self.sync(m)

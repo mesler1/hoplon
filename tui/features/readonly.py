@@ -22,6 +22,9 @@ class ReadOnly(Feature):
         info = self.info if self.info is not None else (m.hello or {}).get("read_only")
         return info if isinstance(info, dict) else {"file": ".hoplon/read-only", "rules": []}
 
+    def looks(self, cmd, arg):
+        return not arg              # the list is shown from what hoplon last said: no message, any time
+
     def command(self, m, cmd, arg):
         words = arg.split(None, 1)
         if not words:

@@ -9,7 +9,8 @@ and merge what you want, with git.
 ```
 
 1. **hoplon makes the copy.** It needs a git repository with no uncommitted changes to tracked
-   files (commit or stash first). The copy is a new git repository under
+   files (commit or stash first). In a folder that isn't in a repository at all, hoplon offers to
+   set one up first: see [Outside a git repository](#outside-a-git-repository). The copy is a new git repository under
    `~/.local/state/hoplon/work/` holding your last commit and nothing else: no history, no other
    branches. Each item the model finishes is committed there and fetched straight into a new
    branch `hoplon/work-N` in your repository. Untracked files aren't in the copy, and
@@ -110,3 +111,59 @@ git identity, or `hoplon` if you have none. If a session ends with a problem (gi
 the model wrote isn't in its commits), the copy stays where it is for you to look at, and git works
 in it as in any checkout. One left by a hoplon that was killed outright stays too; there, git needs
 `--git-dir=../git` (the sandbox gets no `.git` at all, so a build that runs git sees no repository).
+
+## Outside a git repository
+
+`:work TASK` (or `/work TASK`) in a folder that isn't in a git repository doesn't refuse: hoplon
+looks at the folder and offers two ways to start, showing what each would hold before anything is
+made.
+
+- **A temporary tree** (the default). hoplon makes a private git repository under
+  `~/.local/state/hoplon/scratch/`, holding a snapshot of the files you keep, and the session runs
+  on it as on any repository. Your folder isn't written until you copy work back.
+- **Git here.** `git init` in the folder, a `.gitignore` for what you leave out, and one commit of
+  the rest. From then on it is an ordinary repository: the session's branch, `:merge` and all.
+  That commit uses your git identity; if git has none, it is made as `hoplon <hoplon@localhost>`
+  and hoplon says so (`git commit --amend --reset-author` makes it yours later). hoplon doesn't
+  write your git config.
+
+**The list.** Both start from a list of the folder, one path per line after its mark; a folder line
+covers everything under it, and the line naming the longest part of a path wins:
+
+```
+r  ./
+w  src/
+-  data/outputs/      # a folder of 38.0 GB
+-  .venv/             # a virtual environment
+!  .env               # looks secret
+```
+
+- `w` **writable** (temporary tree only): the model may change it, and it can be copied back.
+- `r` **read-only**: in the snapshot; the model can read it, and its edits to it are refused, with
+  the reason, so it learns the limits at once. (For git here, `+` keeps a path in the repository.)
+- `-` **left out**: not in the snapshot or the repository (git here writes it to `.gitignore`).
+- `!` **always left out**: files that look like they hold secrets, and `.git` folders. This can't be
+  changed; git here puts them in `.gitignore` too, and refuses to commit if git would take one.
+
+Nothing is writable until you mark it `w`. hoplon suggests leaving out virtual environments,
+`node_modules` and other dependency caches, `build/` and `dist/`, any file over 50 MB and any folder
+over 500 MB; it goes by size, not file type, so large data and outputs show up whatever they are
+called. Symlinks are never followed or copied. As in a sandbox run, a virtual environment's
+packages and dependency caches aren't checked for secrets, and a folder with more than 50,000
+entries is refused.
+
+**What you see.** The list is shown as a tree in the chat, each line starting with its mark so it
+reads without colour: writable in green, read-only plain, left out grey, always left out red. A
+folder whose files share one mark is one line with its count and size; a folder of several marks
+is opened. You choose a temporary tree or git here, edit the list in `$EDITOR` (`e`; a list hoplon
+can't read is refused whole, with the line and why), or cancel. The tree is shown again when the
+session starts, and the model is told which paths are writable.
+
+**Copying back.** When a temporary tree's session ends, hoplon shows what copying back would do,
+file by file. `:merge` (`m` in hoplon-tui) copies the writable files the work changed into your
+folder, or deletes one the work deleted; `:merge diff` (`d`) shows the diff first. A file is not
+copied if it isn't writable, if you changed it in your folder since the snapshot, if a symlink is in
+its way, or if its new version looks secret; those are listed, and the temporary tree is then kept
+so the work isn't lost (`:leftovers` lists it). Otherwise the tree is removed once the work is
+copied. A file the work made keeps the mode git recorded; one it changed keeps yours. Nothing is
+copied without your `:merge`, and the writable list can't change during the session.

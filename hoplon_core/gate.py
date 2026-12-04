@@ -98,7 +98,8 @@ class Proposal:
 GATE_REQUESTS = {
     "run": ("a command in the model's sandbox, on a throwaway copy of the project", "Sandbox.run"),
     "tool": ("a tool from a blessed tool set, on the live system", "Gate.run_tool"),
-    "edit": ("a change to a file in the project: an edit or a write", "Workdir.write"),
+    "edit": ("a change to a file in the project: an edit or a write (and, when git doesn't have the file as it is, "
+             "saving that version on refs/hoplon/saved first)", "Workdir.write"),
     "model": ("what goes to the model endpoint, including what the file tools read for it", "Client.chat"),
 }
 
@@ -627,6 +628,51 @@ class Gate:
                              "use propose_memory instead")
         if getattr(self, "work", None) and ".git" in parts:
             raise ValueError("in a work session, nothing under .git can be written: hoplon keeps the copy's git")
+        scratch = getattr(getattr(self, "work", None), "scratch", None)
+        if scratch and not scratch.writable("/".join(parts)):
+            writable = [p or "./" for m, p, _ in scratch.rules if m == "w"]
+            raise ValueError(f"{path} is read-only in this work session: the user marked only "
+                             + (", ".join(writable) if writable else "nothing") + " writable. Leave it as it is, "
+                             "and say in your notes if it needs changing")
+
+    def git_note(self, path, state, previous, fields):
+        """Before an edit to a real file, is its current version in git? fields["git"] is "save" (approving saves it
+        on refs/hoplon/saved first) or "none" (not in a git repository: no way back). Nothing is said for a new file,
+        a work session's copy, a file committed as it is, or one whose last change was hoplon's own write."""
+        if state is None or getattr(self, "work", None) or previous is None:
+            return
+        key = Gate.file_key(path)
+        if key and getattr(self, "own_writes", {}).get(key) == hashlib.sha256(previous).hexdigest():
+            return
+        where = git_where(self.wd.root, path)
+        if where is None:
+            fields["git"] = "none"
+        elif not git_has(where[0], where[1], previous):
+            fields["git"], fields["_git"] = "save", where
+
+    def save_old(self, p):
+        """Carry out fields["git"] == "save": the file's version as reviewed goes on refs/hoplon/saved before it is
+        written. Raises StaleApproval if it changed since, ValueError if git can't save it (then nothing is written)."""
+        if p.fields.get("git") != "save":
+            return None
+        path = p.fields["path"]
+        state, data = self.wd.snapshot(path)
+        if state is None or state[0] != p.fields["_state"][0]:
+            raise StaleApproval("the target changed")
+        top, rel = p.fields["_git"]
+        try:
+            commit = git_save(top, rel, data, executable=bool(stat.S_IMODE(state[0][2]) & 0o111))
+        except HoplonError as e:
+            raise ValueError(f"its current version couldn't be saved in git, so nothing was written: {e}") from None
+        self.audit.log("git_save", id=p.id, path=os.path.join(top, rel), ref=SAVED_REF, commit=commit)
+        return (f"{path}'s previous version is saved in git ({SAVED_REF}); to get it back: "
+                f"git -C {shlex.quote(top)} restore --source={commit[:12]} -- {shlex.quote(rel)}")
+
+    def own_write(self, path, content):
+        """Note what hoplon wrote, so the next edit to it needn't save that version again (it never was the user's)."""
+        key = Gate.file_key(path)
+        if key and not getattr(self, "work", None) and hasattr(self, "own_writes"):
+            self.own_writes[key] = hashlib.sha256(content.encode("utf-8")).hexdigest()
 
     def read_only_rules(self):
         """The user's read-only list: the profile's read_only, then the project's .hoplon/read-only (so the project's
@@ -709,6 +755,7 @@ class Gate:
             except ValueError as e:
                 fields.update(diff=f"(cannot diff the existing file: {e})", undiffable=str(e),
                               mode=f"{stat.S_IMODE(state[0][2]):04o}")
+        Gate.git_note(self, path, state, previous, fields)
         return Proposal(pid, "write", call_id, **fields)
 
     def build_edit(self, pid, call_id, args, reason, name):
@@ -737,8 +784,10 @@ class Gate:
             p.reply = "declined by the user"
             return p
         updated = current.replace(old, new, 1)
+        fields = {}
+        Gate.git_note(self, path, state, previous, fields)
         return Proposal(pid, "edit", call_id, path=path, diff=unified_diff(current, updated, path),
-                        reason=reason, _content=updated, _state=state)
+                        reason=reason, _content=updated, _state=state, **fields)
 
     def build_plan(self, pid, call_id, args, reason, name):
         return Proposal(pid, "plan", call_id, **parse_plan(args))
@@ -1801,11 +1850,17 @@ class Gate:
                 result = "\n".join(lines) or "(empty directory)"
                 note = f"listed {len(rows)} entries"
             elif p.kind == "write":
+                saved = Gate.save_old(self, p)
                 n = self.wd.write(p.fields["path"], p.fields["content"], expected=p.fields["_state"])
+                Gate.own_write(self, p.fields["path"], p.fields["content"])
                 result = note = f"wrote {p.fields['path']} ({n} bytes)"
             else:
+                saved = Gate.save_old(self, p)
                 self.wd.write(p.fields["path"], p.fields["_content"], expected=p.fields["_state"])
+                Gate.own_write(self, p.fields["path"], p.fields["_content"])
                 result = note = f"edited {p.fields['path']}"
+            if p.kind in ("write", "edit") and saved:
+                self.ui.notice(saved)
         except StaleApproval:
             self.audit.log("file_op", id=p.id, kind=p.kind, path=p.fields["path"], status="stale")
             self.ui.result(p, "error", f"{p.fields['path']} changed after you reviewed it, so nothing was written")

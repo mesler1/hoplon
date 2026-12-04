@@ -92,6 +92,20 @@ class TestRunInShell(unittest.TestCase):
             rc, out, note = G.run_in_shell('echo "$PAGER $GIT_PAGER"; cat; echo end', lambda c: None, 5)
         self.assertEqual((rc, out, note), (0, "cat cat\nend\n", ""))
 
+    def test_the_command_is_not_on_the_shells_command_line(self):
+        """Every user on the host can read a process's command line; the shell reads the command from a file."""
+        for shell in ("/bin/sh", "/bin/bash"):
+            if not os.path.exists(shell):
+                continue
+            with mock.patch.dict(os.environ, {"SHELL": shell}):
+                rc, out, note = G.run_in_shell('x=SECRET-42; cd /; tr "\\0" " " < /proc/$$/cmdline; echo; pwd\n'
+                                               'echo "two lines, $x"; exit 5', lambda c: None, 5)
+            self.assertEqual(rc, 5, out)
+            cmdline, cwd, last = out.splitlines()
+            self.assertNotIn("SECRET", cmdline)
+            self.assertRegex(cmdline, r"^\S+ /dev/fd/[0-9]+ $")
+            self.assertEqual((cwd, last), ("/", "two lines, SECRET-42"))
+
 
 
 class TestRunShell(Tmp):
