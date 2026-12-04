@@ -337,6 +337,16 @@ in between.
     your last commit and nothing else, fetched with depth 1, so neither the model nor the sandbox
     can read your history, other branches or tags, including a secret that was committed once and
     removed. Your own files and branch are never written; you merge the branch yourself, with git.
+  - In a folder that isn't a git repository, nothing is made until you have seen the list of what
+    each way would hold and chosen one. A temporary tree is a snapshot under
+    `~/.local/state/hoplon/scratch/` without the files you leave out, secret-looking files or
+    `.git` folders, and without following symlinks; the model's edits to anything you didn't mark
+    writable are refused. Your folder is written only by `:merge`, which copies back only writable
+    files, and only one you haven't changed since the snapshot (compared byte for byte), whose
+    new version doesn't look secret, with no symlink on its way; each file is written to a
+    temporary name beside it and renamed into place. Git here writes `.gitignore` (appending to
+    yours) and makes one commit, refusing, and removing the new repository, if git would commit a
+    file that looks secret.
   - hoplon reads your repository at the start: `git status`, in your own checkout with your own
     config, as you would run it, and read-only lookups of your last commit and branch names (and
     the fetch of that commit into the copy reads it too). It writes it in one place only: `git

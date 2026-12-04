@@ -2661,9 +2661,17 @@ class App:
                               (" view it in full first   ", ""), ("e", A), (" edit   ", ""), ("n", A), (" cancel", "")])
                 return lines, None, "y or v view the whole command first · e edit · n or Esc cancel"
             if ask["kind"] == "work_merge":
-                return ([[(ask["question"], W)], [("  m", A), (" merge it   ", ""), ("d", A), (" look at the diff first   ",
-                                                   ""), ("k", A), (" keep the branch", "")]], None,
-                        "m merge · d diff · k or Esc keep it")
+                verb = ask.get("verb", "merge it")
+                return ([[(ask["question"], W)], [("  m", A), (f" {verb}   ", ""), ("d", A),
+                                                   (" look at the diff first   ", ""), ("k", A),
+                                                   (" keep the branch", "")]], None,
+                        f"m {verb} · d diff · k or Esc keep it")
+            if ask["kind"] == "work_setup":
+                other = ("g", " git here instead   ") if ask.get("mode") == "scratch" else \
+                    ("t", " temporary tree instead   ")
+                return ([[(ask["question"], W)], [("  s", A), (" start   ", ""), (other[0], A), (other[1], ""),
+                                                   ("e", A), (" edit the list   ", ""), ("c", A), (" cancel", "")]],
+                        None, f"s start · {other[0]} {other[1].strip()} · e edit the list · c or Esc cancel")
             if ask["kind"] == "profile_quit":
                 return ([[(ask["question"], W)], [("  s", A), (" save them, then quit   ", ""), ("d", A),
                                                    (" discard them and quit   ", ""), ("c", A), (" stay", "")]], None,
@@ -3331,7 +3339,7 @@ class App:
             elif k in ("n", "\x1b"):
                 m.ask = None
                 m.note(f"{card.id}: not run")
-        elif ask["kind"] == "work_merge":
+        elif ask["kind"] in ("work_merge", "work_setup"):
             w = m.feature("work")
             if w:
                 w.answer(m, k)

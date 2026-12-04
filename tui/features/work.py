@@ -27,6 +27,13 @@ def took(secs):
     return f"{secs // 3600}h{secs // 60 % 60:02d}m"
 
 
+def size_text(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
 def word(v):
     """A field hoplon sends as a short string (a role, a status): anything else counts as none."""
     return v if isinstance(v, str) else None
@@ -39,8 +46,8 @@ class Work(Feature):
                 "/merge": "the last work session's branch into yours, once git finds no conflict · /merge diff first"}
     needs = "work"
     cant = "run work sessions"
-    events = ("work", "merge")
-    actions = ("work_diff",)
+    events = ("work", "merge", "work_setup")
+    actions = ("work_diff", "work_setup_edit")
 
     def __init__(self):
         self.info = None           # the session's last state from hoplon, while one is on
@@ -51,6 +58,7 @@ class Work(Feature):
         self.item_since = None     # ... and when the current item did
         self.took = {}             # item number -> seconds it took, once it moved on
         self.waiting = None        # the ended session's branch, while hoplon can merge it: branch, commands
+        self.setup = None          # a folder that isn't a git repository, being set up: task, mode, offers
 
     def command(self, m, cmd, arg):
         core = self.core
@@ -129,19 +137,127 @@ class Work(Feature):
             m.actions.append(("work_diff", str(ev["diff"])))
             return
         self.waiting = None
-        m.note(f"merged {core.one_row(str(ev.get('branch', '?')))} into {core.one_row(str(ev.get('merged', '?')))} "
-               f"as {core.one_row(str(ev.get('commit', '?')))[:12]}, and deleted the branch", core.D)
+        if isinstance(ev.get("copied"), list):
+            self.copied(m, ev)
+        else:
+            m.note(f"merged {core.one_row(str(ev.get('branch', '?')))} into {core.one_row(str(ev.get('merged', '?')))}"
+                   f" as {core.one_row(str(ev.get('commit', '?')))[:12]}, and deleted the branch", core.D)
         mf = m.feature("memory")
         if mf and mf.pending_work and not m.ask:
             mf.ask_next_deferred(m)
 
+    def copied(self, m, ev):
+        """hoplon's answer to merge for a temporary tree: what it copied into your folder, and what it left."""
+        core, row = self.core, self.core.one_row
+        done, skipped = ev.get("copied") or [], ev.get("skipped") if isinstance(ev.get("skipped"), list) else []
+        sign = {"A": "+", "M": "~", "D": "-"}
+        m.note(f"copied {len(done)} file{'s' if len(done) != 1 else ''} into {row(str(ev.get('folder', '?')))}", core.D)
+        for it in done:
+            if isinstance(it, list) and len(it) == 2:
+                self.line(m, f"  {sign.get(it[0], '?')} {row(str(it[1]))}", "w")
+        if skipped:
+            m.note(f"not copied ({len(skipped)}):", core.W)
+            for it in skipped:
+                if isinstance(it, list) and len(it) == 2:
+                    self.line(m, f"  {row(str(it[0]))}: {row(str(it[1]))}", "-")
+            m.note(f"the temporary tree stays at {row(str(ev.get('kept', '?')))}", core.Q)
+
+    def line(self, m, text, mark):
+        """A line of a setup tree or copy-back list, coloured by its mark: writable green, left out grey,
+        always left out red; the mark is also written first, so it reads without colour."""
+        core = self.core
+        role = {"w": core.D, "-": core.Q, "!": core.R, "more": core.Q}.get(mark, "")
+        m.add(core.Note(text, role, "  "))
+
+    def show_setup(self, m):
+        """The list as a tree, for the mode being looked at."""
+        core, st = self.core, self.setup
+        o = (st["offers"] or {}).get(st["mode"]) or {}
+        name = "temporary tree" if st["mode"] == "scratch" else "git here"
+        m.note(f"{name} for {core.one_row(str(o.get('folder', '?')))}", core.A)
+        m.note("  w writable · r read-only · – left out · ! always left out (looks secret, or a .git folder)"
+               if st["mode"] == "scratch" else
+               "  + in the repository · – left out (.gitignore) · ! always left out (looks secret, or .git)", core.Q)
+        self.tree(m, o, st["mode"])
+        if st["mode"] == "scratch" and not o.get("writable"):
+            m.note("nothing is writable yet: e edits the list; mark with w what the work may change", core.W)
+
+    def tree(self, m, o, mode):
+        row = self.core.one_row
+        label = ({"w": "w", "r": "r", "-": "–", "!": "!", "mixed": "·", "more": " "} if mode == "scratch" else
+                 {"w": "+", "r": "+", "-": "–", "!": "!", "mixed": "·", "more": " "})
+        for r in o.get("rows") if isinstance(o.get("rows"), list) else []:
+            if not isinstance(r, dict) or r.get("mark") not in label:
+                continue
+            bits = []
+            if isinstance(r.get("files"), int):
+                bits.append(f"{r['files']} file{'s' if r['files'] != 1 else ''}")
+            if isinstance(r.get("size"), int) and r["size"]:
+                bits.append(size_text(r["size"]))
+            if r["mark"] == "mixed" and isinstance(r.get("marks"), dict):
+                bits.append(", ".join(f"{n} {label.get(k, '?')}" for k, n in sorted(r["marks"].items())))
+            elif r.get("why"):
+                bits.append(row(str(r["why"])))
+            depth = r.get("depth") if isinstance(r.get("depth"), int) else 0
+            text = f"  {label[r['mark']]} {'  ' * depth}{row(str(r.get('path', '')))}" + \
+                (f"  ({'; '.join(bits)})" if bits else "")
+            self.line(m, text, r["mark"])
+        c = o.get("counts") if isinstance(o.get("counts"), dict) else {}
+
+        def n(k):
+            v = c.get(k)
+            return v[0] if isinstance(v, list) and v and isinstance(v[0], int) else 0
+        m.note(f"  {n('w')} writable · {n('r')} read-only · {n('-')} left out · {n('!')} always left out"
+               if mode == "scratch" else
+               f"  {n('w') + n('r')} in the repository · {n('-')} left out · {n('!')} always left out", self.core.Q)
+
+    def ask_setup(self, m):
+        st = self.setup
+        if st and not m.ask:
+            m.ask = {"kind": "work_setup", "mode": st["mode"],
+                     "question": "Start the work session with a temporary tree? Your folder isn't touched; you are "
+                                 "asked before work is copied back." if st["mode"] == "scratch" else
+                                 "Start the work session after git init here, committing what the list keeps?"}
+
     def ask_merge(self, m):
         w = self.waiting
         if w and not m.ask:
-            m.ask = {"kind": "work_merge", "question": f"Merge {w['branch']} into your branch?"}
+            if w.get("folder"):
+                n = w.get("copies", 0)
+                m.ask = {"kind": "work_merge", "verb": "copy them back",
+                         "question": f"Copy {n} file{'s' if n != 1 else ''} back into {w['folder']}?"}
+            else:
+                m.ask = {"kind": "work_merge", "question": f"Merge {w['branch']} into your branch?"}
+
+    def answer_setup(self, m, k):
+        """A key for the work_setup question: s start, g or t look at the other way, e edit the list, c cancel."""
+        st = self.setup
+        if not st:
+            m.ask = None
+            return
+        if k == "s":
+            m.ask, self.setup = None, None
+            o = st["offers"][st["mode"]]
+            m.busy, self.starting = True, True
+            m.send({"type": "work", "task": st["task"], "setup": {"mode": st["mode"], "list": o.get("list", "")}})
+        elif k in ("g", "t") and (k == "g") == (st["mode"] == "scratch"):
+            m.ask = None
+            st["mode"] = "init" if k == "g" else "scratch"
+            self.show_setup(m)
+            self.ask_setup(m)
+        elif k == "e":
+            m.ask = None
+            o = st["offers"][st["mode"]]
+            m.actions.append(("work_setup_edit", st["mode"], str(o.get("list", "")), str(o.get("folder", ""))))
+        elif k in ("c", "n", "\x1b"):
+            m.ask, self.setup = None, None
+            m.note("no work session", self.core.Q)
 
     def answer(self, m, k):
         """A key for the work_merge question: m merge, d look first (then asked again), k or n keep it."""
+        if m.ask and m.ask.get("kind") == "work_setup":
+            self.answer_setup(m, k)
+            return
         core, w = self.core, self.waiting
         if k not in ("m", "d", "k", "n", "\x1b") or not w:
             return
@@ -160,6 +276,15 @@ class Work(Feature):
                 mf.ask_next_deferred(m)
 
     def action(self, app, action):
+        if action[0] == "work_setup_edit":
+            _, mode, text, folder = action
+            edited = app.edit(text, f"work session: {'temporary tree' if mode == 'scratch' else 'git here'} for "
+                              f"{folder}", "the list: a mark, then a path; a longer path wins", "leave it as it was")
+            if edited and edited.strip() and self.setup:
+                app.m.send({"type": "work_setup", "mode": mode, "list": edited + "\n"})
+            else:
+                self.ask_setup(app.m)
+            return
         app.view_text(f"{self.core.clean(action[1])}\n")
         self.ask_merge(app.m)
 
@@ -167,6 +292,13 @@ class Work(Feature):
         core = self.core
         if ev.get("type") == "merge":
             self.merged(m, ev)
+            return
+        if ev.get("type") == "work_setup":       # the list you edited, as hoplon reads it
+            if self.setup and ev.get("mode") in ("scratch", "init"):
+                self.setup["offers"][ev["mode"]] = ev
+                self.setup["mode"] = ev["mode"]
+                self.show_setup(m)
+                self.ask_setup(m)
             return
         clean, state = core.clean, ev.get("state")
         self.starting = False
@@ -195,8 +327,16 @@ class Work(Feature):
         if state == "started":
             mins = (number(ev.get("time_limit")) or 0) // 60
             test = f"tests with {clean(str(ev['test']))}" if ev.get("test") else "no test command"
-            m.note(f"work session on branch {clean(str(ev.get('branch', '?')))}, a copy of your last commit "
-                   f"({clean(str(ev.get('base', '')))[:7]}). Your own files are not touched.", core.A)
+            su = ev.get("setup") if isinstance(ev.get("setup"), dict) else None
+            if su and su.get("mode") == "scratch":
+                m.note(f"work session on branch {clean(str(ev.get('branch', '?')))}, in a temporary tree: a snapshot "
+                       f"of {core.one_row(str(su.get('folder', '?')))}. Your folder is not touched until you copy "
+                       "work back.", core.A)
+            else:
+                m.note(f"work session on branch {clean(str(ev.get('branch', '?')))}, a copy of your last commit "
+                       f"({clean(str(ev.get('base', '')))[:7]}). Your own files are not touched.", core.A)
+            if su and su.get("mode") in ("scratch", "init"):
+                self.tree(m, su, su["mode"])
             m.note(f"  {ev.get('steps_per_item', '?')} model steps per item · {mins} min without you · {test}",
                    core.Q)
             pl = ev.get("planner")
@@ -255,9 +395,22 @@ class Work(Feature):
         for line in clean(str(ev.get("stat") or "")).rstrip("\n").split("\n")[-1:]:
             if line.strip():
                 m.note(f"  {line.strip()}", core.Q)
+        sc = ev.get("scratch") if isinstance(ev.get("scratch"), dict) else None
+        copies = 0
+        if sc:
+            plan = [p for p in sc.get("plan") or [] if isinstance(p, dict)]
+            copies = sum(1 for p in plan if p.get("what") in ("copy", "delete"))
+            m.note(f"  copying back into {core.one_row(str(sc.get('folder', '?')))} would do this:", core.A)
+            sign = {"A": "+", "M": "~", "D": "-"}
+            for p in plan:
+                what = str(p.get("what", ""))
+                self.line(m, f"  {sign.get(p.get('status'), '?')} {core.one_row(str(p.get('path', '')))}: "
+                             f"{core.one_row(what)}", "w" if what in ("copy", "delete") else "-")
         if isinstance(ev.get("commands"), list) and ev["commands"]:
-            if "merge" in ((m.hello or {}).get("features") or []):
-                self.waiting = {"branch": branch, "commands": [str(c) for c in ev["commands"]]}
+            if "merge" in ((m.hello or {}).get("features") or []) and (not sc or copies):
+                self.waiting = {"branch": branch, "commands": [str(c) for c in ev["commands"]],
+                                **({"folder": core.one_row(str(sc.get("folder", "?"))), "copies": copies}
+                                   if sc else {})}
                 self.ask_merge(m)
                 if m.ask and m.ask.get("kind") == "work_merge":
                     return
@@ -272,6 +425,23 @@ class Work(Feature):
         if ev.get("code") == "not_running" and self.ending:     # the answer to /work end: no session is on
             self.info, self.ending = None, False
             m.note("no work session is on", self.core.Q)
+            return True
+        if ev.get("code") == "work_setup" and isinstance(ev.get("setup"), dict):
+            self.starting = False
+            if m.busy and not m.pending:
+                m.busy = False
+            offers = {k: v for k, v in ev["setup"].items() if k in ("scratch", "init") and isinstance(v, dict)}
+            if not offers:
+                return False
+            self.setup = {"task": str(ev.get("task", "")), "mode": "scratch" if "scratch" in offers else "init",
+                          "offers": offers}
+            m.note(f"{self.core.clean(ev.get('message', ''))}", self.core.W)
+            self.show_setup(m)
+            self.ask_setup(m)
+            return True
+        if ev.get("code") == "bad_setup" and self.setup:
+            m.note(f"{self.core.clean(ev.get('message', ''))}: the list is as it was", self.core.R)
+            self.ask_setup(m)
             return True
         if ev.get("code") == "work_refused":
             self.starting = False
