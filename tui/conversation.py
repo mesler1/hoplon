@@ -3464,9 +3464,11 @@ class App:
             if not remote:                               # a shell on another host can't see it
                 self.shell.show()                        # first, so the line is drawn as wide as the pane you see
                 self.shell.mark(f"{kind} {what} {cid}".rstrip())     # yellow sandbox, or red live, above its output
-            # A plan step's output goes to the model on its own, and nobody is there to answer a pager or a prompt:
-            # shellrc's __hoplon_batch runs it with no input and PAGER=cat, in this shell (so a cd still holds).
-            self.shell.type(f"__hoplon_batch {shlex.quote(command)}" if plan else command, expected=context)
+            # Its output is shared, so shellrc's __hoplon_run makes every pager cat (git log would otherwise wait for
+            # a q), in this shell (so a cd still holds). A plan step's goes to the model on its own, and nobody is
+            # there to answer a prompt either: __hoplon_batch also gives it no input.
+            wrap = "__hoplon_batch" if plan else "__hoplon_run"
+            self.shell.type(f"{wrap} {shlex.quote(command)}", expected=context)
         except Busy as e:
             self.shell_unmark()
             self.m.note(f"{card.id} not run: the shell pane is busy ({e}). /shell shows it; when it is back at its "

@@ -263,9 +263,14 @@ while that command is still the one running. A full-screen program you ran from 
 `exit 130 · stopped at its time limit`, and the output it got so far goes to the model (a plan step's on its own,
 otherwise when you share it) with a line saying it was stopped at its time limit.
 
-A step of a plan you let run on its own is typed as `__hoplon_batch 'COMMAND'`: it runs in your shell as usual (a
-`cd` still holds) but with no input and `PAGER=cat` and `GIT_PAGER=cat`, so a pager or a prompt ends it instead
-of waiting for someone who isn't there. A command you run by hand is typed as it is.
+A command run from a card is typed as `__hoplon_run 'COMMAND'`: it runs in your shell as usual (a `cd` still
+holds), with `PAGER`, `GIT_PAGER`, `MANPAGER`, `SYSTEMD_PAGER` and `PSQL_PAGER` set to `cat` for that command
+only, so `git log` or `systemctl status` prints its output instead of waiting in a pager for a `q`. It keeps its
+input, so a password prompt still works. A step of a plan you let run on its own is typed as
+`__hoplon_batch 'COMMAND'`, which also gives it no input, so a prompt ends it instead of waiting for someone who
+isn't there. The info panel and what you share show the command itself, without the wrapper; your shell's own
+history (the up arrow) keeps the line as it was typed. A command you type in the shell pane yourself, or one a card
+leaves at the prompt for you to edit, is run as you typed it.
 
 On another host (`hoplon-ssh`, or remote mode's shell pane), hoplon-tui can only send Ctrl-C: its processes
 aren't here. If the command goes on, a note says so and you stop it in the shell pane yourself. Commands you type

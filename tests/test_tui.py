@@ -3263,7 +3263,8 @@ class TestLiveLimit(unittest.TestCase):
                                           type=lambda t, expected=None: typed.append(t))
             app = types.SimpleNamespace(rec=types.SimpleNamespace(done=3, serial=5), shell=shell, m=m)
             C.App.start_run(app, card, "make test", ("123", "/w"), plan=plan)
-            self.assertEqual((card.limit, typed[0].startswith("__hoplon_batch")), (want, bool(plan)), (plan, hello))
+            self.assertEqual((card.limit, typed[0]), (want, ("__hoplon_batch" if plan else "__hoplon_run") + " 'make test'"),
+                             (plan, hello))
 
     def test_stop_limit_and_ctrl_c_reach_the_shell_run(self):
         m = C.Model()
@@ -3304,6 +3305,26 @@ class TestLiveLimit(unittest.TestCase):
         out = subprocess.run(["bash", "-c", script], env=dict(env, HOME=home), input="typed\n", text=True,
                              capture_output=True, timeout=10).stdout
         self.assertEqual(out, "pager=cat/cat\nno-input\nrc=3 pwd=/ pager=less git=unset\n")
+
+    def test_a_card_you_run_gets_cat_as_every_pager_and_keeps_its_input(self):
+        home = tempfile.mkdtemp(prefix="hoplon-rc-")
+        self.addCleanup(shutil.rmtree, home, True)
+        script = (f". {os.path.join(REPO, 'tui', 'shellrc')} 2>/dev/null; export PAGER=less; "
+                  "__hoplon_run \"cd /; echo \\$PAGER/\\$GIT_PAGER/\\$MANPAGER/\\$SYSTEMD_PAGER/\\$PSQL_PAGER; "
+                  "read -r x && echo read=\\$x; (exit 4)\"; echo rc=$? pwd=$PWD pager=$PAGER git=${GIT_PAGER-unset}")
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("TMUX", "TMUX_PANE", "PAGER", "GIT_PAGER", "MANPAGER", "SYSTEMD_PAGER", "PSQL_PAGER")}
+        out = subprocess.run(["bash", "-c", script], env=dict(env, HOME=home), input="typed\n", text=True,
+                             capture_output=True, timeout=10).stdout
+        self.assertEqual(out, "cat/cat/cat/cat/cat\nread=typed\nrc=4 pwd=/ pager=less git=unset\n")
+
+    def test_the_recorder_shows_a_card_command_without_its_wrapper(self):
+        for line, want in (("__hoplon_run 'git log -n 3'", "git log -n 3"),
+                           ("__hoplon_batch 'cd /tmp && echo '\"'\"'it'\"'\"''", "cd /tmp && echo 'it'"),
+                           ("  __hoplon_run 'ls'  ", "ls"), ("__hoplon_run 'a' 'b'", "__hoplon_run 'a' 'b'"),
+                           ("__hoplon_run 'unclosed", "__hoplon_run 'unclosed"), ("git log", "git log"),
+                           ("__hoplon_runner x", "__hoplon_runner x")):
+            self.assertEqual(REC.typed_command(line), want, line)
 
     def test_the_recorder_knows_a_full_screen_program_is_open(self):
         rec = REC.Recorder()
