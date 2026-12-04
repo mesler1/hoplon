@@ -146,7 +146,8 @@ writes the files and stops, and blessing them stays your step.
 A tool's output is redacted for your endpoint key and common secret patterns, cut like
 sandbox output, and escaped wherever it is shown. Shipped examples include `tools/slurm/` (`sinfo`, `squeue`,
 `scontrol show`, `sacct`), `tools/man/` (`man -k`, `man -f`, `man [section] page`), `tools/git/` (`status`,
-`branches`, `log`, `diff`, `show`), and `tools/systemd/` (`systemctl`, `journalctl`), all read-only; you can
+`branches`, `log`, `diff`, `show`), `tools/systemd/` (`systemctl`, `journalctl`), `tools/account/` (`id`, `df` for your home,
+`quota`, for your own account only), `tools/lustre/` (`findmnt`, `lfs df`, `lfs quota` for you) and `tools/clock/` (`date`), all read-only; you can
 write your own. Over JSON, see the
 `tool_sets`, `tool_set` and `run` messages in the [JSON protocol](json-protocol.md).
 

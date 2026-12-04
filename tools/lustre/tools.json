@@ -1,0 +1,130 @@
+{
+  "name": "lustre",
+  "description": "Lustre filesystems: which are mounted, their free space and inodes, and your own quota (read-only)",
+  "search": [
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin"
+  ],
+  "tools": {
+    "mounts": {
+      "describe": "the Lustre filesystems mounted on this host: mount point and source (findmnt -t lustre)",
+      "usage": [
+        "One line per filesystem: mount point, then source (MGS-node@net:/fsname). Nothing printed means none are mounted."
+      ],
+      "argv": [
+        "findmnt",
+        "-rn",
+        "-t",
+        "lustre",
+        "-o",
+        "TARGET,SOURCE"
+      ],
+      "access": "read",
+      "network": "none",
+      "max_output": 16384,
+      "min_interval": 1,
+      "cache": 60
+    },
+    "df": {
+      "describe": "free space on one Lustre filesystem, per MDT and OST and in total (lfs df -h PATH)",
+      "usage": [
+        "path: the mount point (from mounts) or any path on it.",
+        "The filesystem_summary line is the total. One OST nearly full can make writes fail even when the total has room.",
+        "A line with 'inactive device' or a long wait means a server is down: say so rather than retrying."
+      ],
+      "argv": [
+        "lfs",
+        "df",
+        "-h",
+        "{path}"
+      ],
+      "params": {
+        "path": {
+          "path": {
+            "under": [
+              "/"
+            ]
+          },
+          "describe": "a Lustre mount point, or a path on it"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "timeout": 30,
+      "max_output": 131072,
+      "min_interval": 2,
+      "cache": 30
+    },
+    "df_all": {
+      "describe": "free space on every mounted Lustre filesystem, per MDT and OST and in total (lfs df -h)",
+      "argv": [
+        "lfs",
+        "df",
+        "-h"
+      ],
+      "access": "read",
+      "network": "none",
+      "timeout": 30,
+      "max_output": 262144,
+      "min_interval": 2,
+      "cache": 30
+    },
+    "inodes": {
+      "describe": "how many files one Lustre filesystem can hold and how many are used, per MDT and OST (lfs df -i PATH)",
+      "argv": [
+        "lfs",
+        "df",
+        "-i",
+        "{path}"
+      ],
+      "params": {
+        "path": {
+          "path": {
+            "under": [
+              "/"
+            ]
+          },
+          "describe": "a Lustre mount point, or a path on it"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "timeout": 30,
+      "max_output": 131072,
+      "min_interval": 2,
+      "cache": 30
+    },
+    "my_quota": {
+      "describe": "your own quota, and your primary group's, on one Lustre filesystem: space and files used, soft and hard limits, grace (lfs quota -h PATH)",
+      "usage": [
+        "A * after a number means over that limit. 'quota' is the soft limit, 'limit' the hard one; 0 means no limit.",
+        "It shows the user running it and that user's primary group only: there is no tool for other users or groups."
+      ],
+      "argv": [
+        "lfs",
+        "quota",
+        "-h",
+        "{path}"
+      ],
+      "params": {
+        "path": {
+          "path": {
+            "under": [
+              "/"
+            ]
+          },
+          "describe": "the Lustre mount point"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "timeout": 30,
+      "max_output": 65536,
+      "min_interval": 2,
+      "cache": 30
+    }
+  }
+}

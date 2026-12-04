@@ -40,6 +40,11 @@ def program(path, body):
     os.chmod(path, 0o755)
 
 
+
+def fake_row(rows):
+    """The test set's row: hoplon's shipped sets are listed too, in name order."""
+    return next(r for r in rows if r["name"] == "fake")
+
 class ToolSetBase(Tmp):
     """A tool set called 'fake' whose programs are shell scripts in a private directory that log what they get."""
 
@@ -628,10 +633,10 @@ class TestBlessing(ToolSetBase):
         self.assertIn("tools:    fake", prof.summary()[0])
         with self.assertRaises(G.HoplonError):
             G.Profile({"name": "p", "tools": "fake"}, "p.json")
-        rows = G.tool_set_rows(self.cfg, ["fake"])
-        self.assertEqual((rows[0]["name"], rows[0]["status"], rows[0]["enabled"], rows[0]["blessed"]),
+        row = fake_row(G.tool_set_rows(self.cfg, ["fake"]))
+        self.assertEqual((row["name"], row["status"], row["enabled"], row["blessed"]),
                          ("fake", "blessed", True, True))
-        self.assertEqual(rows[0]["tools"][0]["name"], "queue")
+        self.assertEqual(row["tools"][0]["name"], "queue")
 
     def test_each_set_says_where_it_was_found_and_what_it_hides(self):
         """The first directory searched wins; a set of the same name further on is listed as hidden by it."""
@@ -684,7 +689,7 @@ class TestBlessing(ToolSetBase):
         kill = eng.set_tools["fake__kill"]
         self.assertTrue(kill.auto)
         self.assertIn("runs without asking, as the user chose", kill.schema("h")["function"]["description"])
-        self.assertEqual(G.tool_set_rows(self.cfg, ["fake"])[0]["tools"][2]["name"], "kill")
+        self.assertEqual(fake_row(G.tool_set_rows(self.cfg, ["fake"]))["tools"][2]["name"], "kill")
 
     def test_a_write_asks_unless_the_user_said_otherwise(self):
         answers = iter([True, False])
@@ -727,9 +732,9 @@ class TestBlessing(ToolSetBase):
         self.assertEqual((status.as_user, status.auto), ("root", False))
         self.assertIn("read-only; runs as root; the user is asked first",
                       status.schema("h")["function"]["description"])
-        row = [c for c in G.tool_set_rows(self.cfg, ["fake"])[0]["tools"] if c["name"] == "status"][0]
+        row = [c for c in fake_row(G.tool_set_rows(self.cfg, ["fake"]))["tools"] if c["name"] == "status"][0]
         self.assertEqual((row["as"], row["auto"]), ("root", False))
-        self.assertIsNone([c for c in G.tool_set_rows(self.cfg, ["fake"])[0]["tools"]
+        self.assertIsNone([c for c in fake_row(G.tool_set_rows(self.cfg, ["fake"]))["tools"]
                            if c["name"] == "queue"][0]["as"])
         with self.assertRaises(G.HoplonError) as e:                # a pane can't run it either
             eng.run_user("fake", "status", {"unit": "nginx"})
@@ -784,7 +789,7 @@ class TestBlessing(ToolSetBase):
         self.assertEqual((p.auto, p.fields["network"]), (False, "ANY host"))
         self.assertNotIn("network", eng.build_tool("p2", "c2", {"user": "alice", "fmt": "long"}, "",
                                                       "fake__queue").fields)
-        row = [c for c in G.tool_set_rows(self.cfg, ["fake"])[0]["tools"] if c["name"] == "net"][0]
+        row = [c for c in fake_row(G.tool_set_rows(self.cfg, ["fake"]))["tools"] if c["name"] == "net"][0]
         self.assertEqual(row["network"], ["ctl.example:6817"])
 
     def test_the_guide_goes_to_the_model_while_the_set_is_on(self):
@@ -1112,7 +1117,7 @@ class TestJson(ToolSetBase):
             self.assertEqual(queue["argv"], ["fakeq", "-u", "{user}", "--fmt={fmt}"])
             self.assertEqual(queue["params"]["fmt"], {"enum": ["short", "long"], "describe": ""})
             g.send({"type": "tool_sets"})
-            self.assertEqual(g.until("tool_sets")["tool_sets"][0]["name"], "fake")
+            self.assertIn("fake", [r["name"] for r in g.until("tool_sets")["tool_sets"]])
             g.close()
 
     def test_model_calls_a_read_only_tool(self):

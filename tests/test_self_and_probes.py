@@ -167,6 +167,9 @@ class TestBundledTriggerWords(unittest.TestCase):
     }
 
     TOOL_SET_TRIGGERS = {
+        "account": ("account", "group", "quota"),
+        "clock": ("date", "time"),
+        "lustre": ("lustre", "quota"),
         "git": ("git", "status", "diff", "log"),
         "man": ("manual", "man -k", "man -f"),
         "slurm": ("slurm", "nodes", "queue", "jobs"),
