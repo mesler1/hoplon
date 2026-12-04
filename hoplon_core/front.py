@@ -368,6 +368,9 @@ class TtyUI(PlainUI):
                 continue
             else:
                 head = f"Call {p.kind}?"
+            if p.kind in ("edit", "write") and git_card(f):      # above the diff, where it can't be missed
+                first, _, rest = head.partition("\n")
+                head = first + git_card(f) + ("\n" + rest if rest else "")
             self.out.write(f"\n\033[1m[{p.id}] {tagged(p.kind, f)}{p.kind}\033[0m — {one_line(f.get('reason', ''))[0]}\n"
                            f"{head}\n")
             self.out.flush()
@@ -1700,6 +1703,21 @@ def page(text):
 def sandbox_work_host():
     """The host path of /work, as sandbox/run reported it. Display only, so it is escaped."""
     return one_line(os.environ.get("HOPLON_SANDBOX_WORK_HOST", "").strip())[0]
+
+
+GIT_SAVE_LINE = ("git doesn't have this file as it is: approving first saves its current version on "
+                 "refs/hoplon/saved (your branch, staged changes and files are untouched)")
+GIT_NONE_LINE = ("NOT IN GIT: this folder isn't a git repository, so no copy of the current version is kept. "
+                 "If this change is wrong, there is NO WAY BACK.")
+
+
+def git_card(f):
+    """The edit card's line on whether the current version is safe in git, or ""."""
+    if f.get("git") == "save":
+        return "\n  " + GIT_SAVE_LINE
+    if f.get("git") == "none":
+        return "\n  \033[1;31m[!] " + GIT_NONE_LINE + "\033[0m"
+    return ""
 
 
 class Repl:

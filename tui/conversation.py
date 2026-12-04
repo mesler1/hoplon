@@ -855,6 +855,10 @@ class Card(Block):
             self.shown_secs = self.elapsed()
             out.append((f"running {self.shown_secs}s · " + ("Ctrl-C (or /stop) stops it" if self.stoppable else
                         "it can't be stopped from here in remote mode yet"), A))
+        if k in ("edit", "write") and ev.get("git") == "save":
+            out.append(("not in git as it is: approving saves it first (refs/hoplon/saved)", A))
+        elif k in ("edit", "write") and ev.get("git") == "none":
+            out.append(("▲ NOT IN GIT: no copy is kept. If this is wrong: NO WAY BACK", R))
         if k in ("sandbox", "tool", "finish") and self.output is not None:
             lines = clean(self.output).rstrip("\n").split("\n") if self.output.strip() else ["(no output)"]
             if not full and len(lines) > OUTPUT_LINES:

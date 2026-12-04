@@ -497,6 +497,7 @@ class Engine(Gate):
         self.work = None                # the work session in progress (Work), if any; never saved
         self.edits = profile.edits if profile else "ask"
         self.approved_files = set()     # files an edit or write was approved for, this process only; never saved
+        self.own_writes = {}            # file -> sha256 of what hoplon last wrote to it, this process only
         self.log_unlocked = False       # session-only unlock for hoplon_log; never saved with the session
         self.halt = None                # set from the JSON listener's thread: "stop" the turn, or "end" the work too
         self.coding_from = "session" if session.coding else None

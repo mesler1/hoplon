@@ -259,6 +259,15 @@ class TestApprovalDisplay(unittest.TestCase):
         self.assertIn("replacement", card.full_text())
         self.assertIn("0755 (executable)", card.full_text())
 
+    def test_the_card_says_whether_the_current_version_is_safe_in_git(self):
+        diff = "--- a/x\n+++ b/x\n" + "".join(f"@@ -{i} +{i} @@\n-a\n+b\n" for i in range(40))
+        for git, words in (("save", "saves it first (refs/hoplon/saved)"), ("none", "NO WAY BACK")):
+            card = C.Card({"id": "p1", "kind": "edit", "path": "x", "diff": diff, "git": git})
+            shown = "\n".join("".join(t for t, _ in row) for row in card.lines(80))
+            self.assertIn(words, shown)              # in the card as first shown, before a long diff, uncut at 80
+        card = C.Card({"id": "p1", "kind": "edit", "path": "x", "diff": diff})
+        self.assertNotIn("git", "\n".join("".join(t for t, _ in row) for row in card.lines(80)).lower())
+
     def test_diff_keeps_content_that_looks_like_headers(self):
         card = C.Card({"kind": "edit", "diff": "--- a/x\n+++ b/x\n@@ -1 +1 @@\n---remove\n+++add"})
         self.assertIn("---remove\n+++add", card.full_text())

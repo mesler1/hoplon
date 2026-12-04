@@ -293,6 +293,12 @@ in between.
   on `PATH` or `LD_LIBRARY_PATH`. The hook files must be owned by you and not writable by
   anyone else, and they are never mounted into the sandbox.
 
+- **Your version is kept before an edit.** When you approve an edit or write to a file whose current
+  version git doesn't have (uncommitted changes, or untracked), hoplon first saves that version as a
+  commit on `refs/hoplon/saved`, off every branch: your branch, index and other files are untouched,
+  no hook or signing runs, and a notice gives the `git restore --source=…` command that brings it
+  back. A file committed as it is, a new file, or one hoplon itself last wrote needs no save. Outside
+  a git repository nothing is kept, and the card says so in red: "NOT IN GIT … NO WAY BACK".
 - **Command lines on a shared host.** Other users can usually read every process's command line, so
   hoplon never puts a command there: `:run` gives your shell the command in an already-deleted private
   file, a sandboxed run passes it to podman or Apptainer in the environment and to the container's
