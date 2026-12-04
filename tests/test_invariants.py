@@ -247,7 +247,7 @@ class TestFrontCommands(unittest.TestCase):
 
     # A form of each command as the REPL takes it. Its fields must be ones the JSON check accepts, so the two
     # front ends can't drift into taking different things.
-    FORMS = {"coding": "on", "edits": "reset", "network": "", "fixtures": "add a.txt", "leftovers": "",
+    FORMS = {"coding": "on", "edits": "reset", "readonly": "add data/", "network": "", "fixtures": "add a.txt", "leftovers": "",
              "skills": "", "skill": "x on", "tool_sets": "", "tool_set": "x off", "models": "",
              "model": "m", "clear": "", "compact": "-e", "log": "unlock", "memory": "", "not_secret": "a.txt", "panels": "", "profile": "save mine", "merge": "diff"}
 

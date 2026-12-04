@@ -293,6 +293,11 @@ in between.
   on `PATH` or `LD_LIBRARY_PATH`. The hook files must be owned by you and not writable by
   anyone else, and they are never mounted into the sandbox.
 
+- **Read-only files.** Patterns in the project's `.hoplon/read-only` and the profile's `read_only`
+  (as in `.gitignore`) mark files the model may not change. Its edits and writes to them are refused
+  outright, never asked about, so no hasty approval undoes it; sandboxed runs mount them read-only;
+  and a work session whose branch changed one is not merged. The list file itself is always
+  read-only to the model; only you add to it (`:readonly add`, `/readonly add`, or your editor).
 - **Your version is kept before an edit.** When you approve an edit or write to a file whose current
   version git doesn't have (uncommitted changes, or untracked), hoplon first saves that version as a
   commit on `refs/hoplon/saved`, off every branch: your branch, index and other files are untouched,
@@ -355,7 +360,7 @@ in between.
     `~/.local/state/hoplon/scratch/` without the files you leave out, secret-looking files or
     `.git` folders, and without following symlinks; the model's edits to anything you didn't mark
     writable are refused. Your folder is written only by `:merge`, which copies back only writable
-    files, and only one you haven't changed since the snapshot (compared byte for byte), whose
+    files not on your read-only list, and only one you haven't changed since the snapshot (compared byte for byte), whose
     new version doesn't look secret, with no symlink on its way; each file is written to a
     temporary name beside it and renamed into place. Git here writes `.gitignore` (appending to
     yours) and makes one commit, refusing, and removing the new repository, if git would commit a

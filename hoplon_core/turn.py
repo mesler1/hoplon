@@ -819,11 +819,12 @@ class Engine(Gate):
         if not removed:
             w.tree.keep()
         self.merge_ready = {"top": w.tree.top, "branch": w.tree.branch, "head": w.tree.published,
-                            "scratch": w.scratch} if keep else None
+                            "sub": w.tree.sub, "scratch": w.scratch} if keep else None
         plan = None
         if w.scratch and keep:
             try:
-                plan = w.scratch.plan(w.tree.published)
+                plan = w.scratch.plan(w.tree.published,
+                                      lambda names: self.read_only_among(names, w.tree.sub))
             except HoplonError as e:
                 problems.append(f"what would be copied back could not be worked out: {e}")
         elif w.scratch and not problems:

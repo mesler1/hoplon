@@ -236,6 +236,19 @@ class TestWorkOutsideGit(FakePodman):
             self.assertEqual(f.read(), "mine\n")
         self.assertTrue(os.path.isdir(merged["kept"]))                 # kept, so the work isn't lost
 
+    def test_a_file_on_your_read_only_list_is_not_copied_back(self):
+        def protect_it(root):
+            os.makedirs(os.path.join(root, ".hoplon"), exist_ok=True)
+            with open(os.path.join(root, ".hoplon", "read-only"), "w") as f:
+                f.write("src/b.txt\n")
+        root, _, _, diff, merged = self.run_scratch(protect_it)
+        self.assertIn("on your read-only list: not copied", diff)
+        self.assertEqual([rel for _, rel in merged["copied"]], ["src/c.txt"])
+        self.assertEqual(merged["skipped"], [["src/b.txt", "on your read-only list: not copied"]])
+        with open(os.path.join(root, "src", "b.txt")) as f:
+            self.assertEqual(f.read(), "old\n")
+        self.assertTrue(os.path.isdir(merged["kept"]))                 # kept, so the work isn't lost
+
     def test_git_here_ignores_what_is_left_out_and_commits_as_hoplon_without_an_identity(self):
         turns = [call("propose_work_plan", goal="fix b", items=["change b"]),
                  call("edit_file", path="src/b.txt", old_text="old", new_text="new", reason="r"),

@@ -3,7 +3,7 @@
 # PlainUI, TtyUI and JsonUI present proposals; Repl is the terminal REPL and run_json the JSON Lines protocol;
 # FRONT_COMMANDS is the table of commands both have. Also the editor review, the pager, and main.
 #
-# Uses: base, images, tools, sandbox, config, leftovers, gate, turn
+# Uses: base, files, images, tools, sandbox, config, leftovers, gate, turn
 
 # --------------------------------------------------------------------------
 # Front ends
@@ -968,14 +968,15 @@ def merge_act(e, m, front):
         raise HoplonError("no work session's branch is waiting: none ended with commits, or it is merged", EXIT_USAGE,
                           "merge")
     sc = r.get("scratch")
+    protected = lambda names: e.read_only_among(names, r.get("sub", "."))    # noqa: E731
     if sc and m.get("diff"):
-        plan = scratch_plan_text(sc.plan(r["head"]))
+        plan = scratch_plan_text(sc.plan(r["head"], protected))
         text = run_git(["log", "-p", "--stat", "--no-ext-diff", "--no-textconv", "--reverse",
                         f"{sc.base}..{r['head']}"], sc.top)[1]
         return {"branch": r["branch"], "diff": f"Copying back into {sc.folder}:\n" + "\n".join(plan) + "\n\n"
                 + text[:2_000_000]}
     if sc:
-        done, skipped = sc.copy_back(r["head"])
+        done, skipped = sc.copy_back(r["head"], protected)
         e.merge_ready = None
         kept = None
         if skipped:
@@ -990,7 +991,7 @@ def merge_act(e, m, front):
         text = run_git(["log", "-p", "--stat", "--no-ext-diff", "--no-textconv", "--reverse", f"HEAD..{r['head']}"],
                        r["top"])[1]
         return {"branch": r["branch"], "diff": text[:2_000_000] or "(your branch already has all of it)\n"}
-    into, commit = merge_work(r["top"], r["branch"], r["head"])
+    into, commit = merge_work(r["top"], r["branch"], r["head"], protected=protected)
     e.merge_ready = None
     e.audit.log("work_merge", branch=r["branch"], into=into, commit=commit)
     return {"branch": r["branch"], "merged": into, "commit": commit}
@@ -1049,6 +1050,27 @@ def edits_act(e, m, front):
     if m.get("mode") is not None:
         e.set_edits(m["mode"], front.source)
     return e.edits_info()
+
+
+def readonly_words(t):
+    w = t.split(None, 1)
+    return {} if not w else {"add": w[1].strip()} if w[0] == "add" and len(w) == 2 else None
+
+
+def readonly_act(e, m, front):
+    added = e.add_read_only(m["add"], front.source) if m.get("add") else None
+    return dict(e.read_only_info(), **({"added": added} if added else {}))
+
+
+def readonly_show(e, m, r):
+    lines = [f"added {one_line(r['added'])[0]} to {READ_ONLY_FILE}"] if r.get("added") else []
+    rules = r.get("rules") or []
+    if not rules:
+        return lines + [f"read-only: nothing yet besides {READ_ONLY_FILE} itself (:readonly add PATTERN adds one; "
+                        "patterns as in .gitignore; your profile's read_only adds more)"]
+    return lines + ["read-only (the model can't edit or write these, sandboxed runs see them read-only, and a work "
+                    "session that changed one isn't merged):"] + [
+        f"  {one_line(x['pattern'])[0]}  ({one_line(x['source'])[0]})" for x in rules]
 
 
 def edits_show(e, m, r):
@@ -1483,6 +1505,11 @@ FRONT_COMMANDS = {c.name: c for c in [
                  edits_act, edits_show, ":edits, :edits ask, :edits approved-files or :edits reset",
                  "edits takes 'mode': \"ask\" or \"approved-files\", and/or 'reset': true",
                  looks=lambda m: not m.get("reset") and m.get("mode") is None),
+    FrontCommand("readonly", readonly_words,
+                 lambda m: m.get("add") is None or (isinstance(m["add"], str) and m["add"].strip() != ""),
+                 readonly_act, readonly_show, ":readonly or :readonly add PATTERN",
+                 "readonly takes nothing to list, or 'add': a pattern, as a .gitignore line",
+                 looks=lambda m: m.get("add") is None),
     FrontCommand("network", lambda t: on_off(t, {}), lambda m: m.get("on") is None or isinstance(m["on"], bool),
                  network_act, lambda e, m, r: [box_line(e) if e.box else "no sandbox: the profile has no 'sandbox'"],
                  ":network, :network on or :network off", "network needs 'on': true or false, or nothing to ask",
@@ -2255,7 +2282,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                           "fixtures", "leftovers", "not_secret", "images", "panels",
                           "unregister_tools", "profile", "merge",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
-                          "models", "tool_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress",
+                          "models", "tool_sets", "interrupt", "edits", "readonly", "stop", "digest", "work", "halt", "progress",
                           "shell_run", "auto_compact", "log", "run_output", "audit_log", "memory", "work_setup", "busy_reads"],
              "endpoint": engine.endpoint.info(), "context": engine.context_info(),
              "profile": dict({"name": engine.profile.name, "description": engine.profile.description},
@@ -2269,6 +2296,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
              "where": engine.runs_in, "audit": engine.audit.path,
              "live_timeout": engine.live_limit(),
              "runner": engine.box.info() if engine.box else None, "edits": engine.edits_info(),
+             "read_only": engine.read_only_info(),
              "proc_hidden": proc_hidden(),
              "skills": [s.name for s in engine.skills],
              "tool_sets": [p.name for p in engine.tool_sets],

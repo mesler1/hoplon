@@ -4,7 +4,7 @@
 # Work is a work session's private repository and its branch in yours. Fixtures are the files a sandbox may read.
 # Also run_in_shell (the REPL's :run, once the user has confirmed it) and coding_refusal.
 #
-# Uses: base, tools
+# Uses: base, files, tools
 
 # --------------------------------------------------------------------------
 # Sandbox runner: commands the model runs itself, in a container, on a throwaway copy of the project
@@ -615,6 +615,8 @@ class Sandbox:
     def __init__(self, conf, root, notice, environ=None):
         self.conf, self.root, self.notice = conf, os.path.realpath(root), notice
         self.display_root = self.root       # stays the project's real path even during a work session (same_path)
+        self.read_only = []                 # the user's read-only rules (read_only_rules), set by the engine
+        self.ro_paths = []                  # what masks() found they cover: mounted read-only
         self.podman = shutil.which("podman")
         self.apptainer = shutil.which("apptainer")
         want = conf["engine"]
@@ -694,8 +696,8 @@ class Sandbox:
         are not scanned; a .git directory only has its config checked. Raises HoplonError if the project is too big to check.
         Sets let_through: the files that look like secrets but that you marked as holding none (Config.not_secret)."""
         files, dirs, seen, venvs = [], [], 0, set()
-        self.let_through = []
-        stack = [""]
+        self.let_through, self.ro_paths = [], []
+        stack, ro_under = [""], set()       # ro_under: directories already mounted read-only, whole
         while stack:
             rel = stack.pop()
             try:
@@ -712,10 +714,17 @@ class Sandbox:
                 try:
                     if e.is_symlink():
                         continue
+                    ro = (self.read_only or r == READ_ONLY_FILE) and rel not in ro_under \
+                        and read_only_match(self.read_only, r) is not None
                     if e.is_dir():
                         if secret_name(e.name) or r == ".hoplon/memory" or r.endswith("/.hoplon/memory"):
                             dirs.append(r)
-                        elif e.name == ".git":
+                            continue
+                        if ro or rel in ro_under:
+                            ro_under.add(r)         # what is inside is covered; secrets in it are still hidden
+                            if ro:
+                                self.ro_paths.append(r)
+                        if e.name == ".git":
                             if self.secret_file(os.path.join(e.path, "config"), values, r + "/config"):
                                 files.append(r + "/config")
                         elif e.name not in SCAN_SKIP and not (e.name in VENV_PARTS and rel in venvs):
@@ -724,9 +733,26 @@ class Sandbox:
                                 venvs.add(r)
                     elif e.is_file() and (secret_name(e.name) or self.secret_file(e.path, values, r)):
                         files.append(r)
+                    elif e.is_file() and ro:
+                        self.ro_paths.append(r)
                 except OSError:
                     continue
         return files, dirs
+
+    def mask_problem(self, files, dirs):
+        """Why the paths masks() found can't all be hidden or mounted read-only, or None."""
+        bad = [p for p in files + dirs if any(c in p for c in ":,")]
+        if bad:
+            return f"can't hide {show_exact(bad[0])}: its name contains ':' or ','"
+        if len(files) + len(dirs) > SANDBOX_MASKS:
+            return f"more than {SANDBOX_MASKS} files look like secrets, too many to hide"
+        bad = [p for p in self.ro_paths if any(c in p for c in ":,")]
+        if bad:
+            return f"can't mount {show_exact(bad[0])} read-only: its name contains ':' or ','"
+        if len(files) + len(dirs) + len(self.ro_paths) > SANDBOX_MASKS:
+            return (f"more than {SANDBOX_MASKS} files to hide or mount read-only; mark folders read-only "
+                    "rather than many files in them")
+        return None
 
     def secret_file(self, path, values, rel=None):
         try:
@@ -779,6 +805,7 @@ class Sandbox:
         limits = [f"--memory={self.conf['memory']}", f"--pids-limit={self.conf['pids']}"] if self.limits else []
         mounts = [f"--bind={d}:{d}:ro" for d in self.modules["mounts"]]
         mounts += [f"--bind={workcopy or self.root}:{wd}:rw"]
+        mounts += [f"--bind={workcopy or self.root}/{p}:{wd}/{p}:ro" for p in self.ro_paths]
         mounts += [f"--bind=/dev/null:{wd}/{f}:ro" for f in files]
         mounts += [f"--bind={empty}:{wd}/{d}:ro" for d in dirs]
         mounts += [f"--bind={fixtures}:/fixtures:ro"] if fixtures else []
@@ -805,6 +832,7 @@ class Sandbox:
         mod_env = [f"--env={k}={v}" for k, v in self.modules["env"].items()]
         mounts = [f"--volume={d}:{d}:ro" for d in self.modules["mounts"]]
         mounts += [f"--volume={self.root}:{wd}:O"]
+        mounts += [f"--volume={self.root}/{p}:{wd}/{p}:ro" for p in self.ro_paths]
         mounts += [f"--volume=/dev/null:{wd}/{f}:ro" for f in files]
         mounts += [f"--volume={empty}:{wd}/{d}:ro" for d in dirs]
         mounts += [f"--volume={fixtures}:/fixtures:ro"] if fixtures else []
@@ -841,11 +869,9 @@ class Sandbox:
         if problem:
             return False, None, problem
         files, dirs = self.masks(values)
-        bad = [p for p in files + dirs if any(c in p for c in ":,")]
-        if bad:
-            return False, None, f"can't hide {show_exact(bad[0])}: its name contains ':' or ','"
-        if len(files) + len(dirs) > SANDBOX_MASKS:
-            return False, None, f"more than {SANDBOX_MASKS} files look like secrets, too many to hide"
+        problem = self.mask_problem(files, dirs)
+        if problem:
+            return False, None, problem
         self.counter += 1
         is_apptainer = self.engine == "apptainer"
         hidden = len(files) + len(dirs)
@@ -910,11 +936,9 @@ class Sandbox:
         if problem:
             return False, None, "", problem
         files, dirs = self.masks(values)
-        bad = [p for p in files + dirs if any(c in p for c in ":,")]
-        if bad:
-            return False, None, "", f"can't hide {show_exact(bad[0])}: its name contains ':' or ','"
-        if len(files) + len(dirs) > SANDBOX_MASKS:
-            return False, None, "", f"more than {SANDBOX_MASKS} files look like secrets, too many to hide"
+        problem = self.mask_problem(files, dirs)
+        if problem:
+            return False, None, "", problem
         if "\x00" in command:
             return False, None, "", "the command may not contain NUL bytes"
         self.counter += 1
@@ -1455,7 +1479,7 @@ class Copy:
             raise HoplonError(f"{self.home}: {e.strerror or e}", EXIT_USAGE, "work") from None
 
 
-def merge_work(top, branch, head):
+def merge_work(top, branch, head, protected=None):
     """Merge a finished session's branch into the branch checked out in your repository top, then delete it: only
     while it still points at head, the session's last commit, and only when git finds no conflict first (merge-tree
     changes nothing), so a merge that would stop halfway is refused before it starts. Your uncommitted changes stay:
@@ -1464,6 +1488,14 @@ def merge_work(top, branch, head):
     if rc or out.strip() != head:
         raise HoplonError(f"the branch {branch} was moved or deleted since the session ended: merge it yourself",
                           EXIT_USAGE, "merge")
+    if protected:                           # protected(paths from top): those on the user's read-only list
+        changed = [n for n in run_git(["diff", "--name-only", "-z", "--no-renames", f"HEAD...{head}"], top)[1]
+                   .split("\0") if n]
+        hit = protected(changed)
+        if hit:
+            more = f" and {len(hit) - 3} more" if len(hit) > 3 else ""
+            raise HoplonError(f"the work changed read-only files ({', '.join(show_exact(h) for h in hit[:3])}{more}): "
+                              f"nothing was merged; the work is still on {branch}", EXIT_USAGE, "merge")
     rc, into = run_git(["symbolic-ref", "-q", "--short", "HEAD"], top, ok=(0, 1))
     if rc:
         raise HoplonError("your repository has no branch checked out (a detached HEAD): merge it yourself",
@@ -1958,12 +1990,18 @@ class Scratch:
         dest = os.path.join(self.folder, rel)
         return None if os.path.islink(dest) else dest
 
-    def plan(self, head):
-        """What copy_back would do: [(status, rel, what)], what being "copy", "delete" or why it won't."""
+    def plan(self, head, protected=None):
+        """What copy_back would do: [(status, rel, what)], what being "copy", "delete" or why it won't. protected:
+        names -> those of them on your read-only list, which are never copied back."""
         out = []
-        for status, rel, mark in self.changes(head):
+        changes = self.changes(head)
+        listed = set(protected([rel for _, rel, _ in changes])) if protected else set()
+        for status, rel, mark in changes:
             if mark != "w":
                 out.append((status, rel, "read-only: not copied"))
+                continue
+            if rel in listed:
+                out.append((status, rel, "on your read-only list: not copied"))
                 continue
             dest = self.target(rel)
             if dest is None:
@@ -1987,9 +2025,10 @@ class Scratch:
             out.append((status, rel, "delete" if status == "D" else "copy"))
         return out
 
-    def copy_back(self, head):
+    def copy_back(self, head, protected=None):
         """Copy each writable file the work changed into the folder (or delete it), unless you changed it there
-        since the snapshot. Returns plan(head) as done: (done [(status, rel)], skipped [(rel, why)])."""
+        since the snapshot or it is on your read-only list (protected, as for plan). Returns plan(head) as done:
+        (done [(status, rel)], skipped [(rel, why)])."""
         done, skipped = [], []
         modes = {}
         _, tree = run_git(["ls-tree", "-r", "-z", head], self.top)
@@ -1997,7 +2036,7 @@ class Scratch:
             if entry:
                 meta, _, rel = entry.partition("\t")
                 modes[rel] = meta.split()[0]
-        for status, rel, what in self.plan(head):
+        for status, rel, what in self.plan(head, protected):
             if what not in ("copy", "delete"):
                 skipped.append((rel, what))
                 continue

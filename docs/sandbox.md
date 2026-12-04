@@ -36,6 +36,10 @@ for Apptainer. Use that when the project needs tools or a system the host doesn'
   The command can write anything, and every change is discarded when it ends. The only
   way the real project changes is an edit or write you approve. So a test run can't plant a git
   hook, a `Makefile` or a `conftest.py` that later runs on your machine.
+- **Your read-only files stay read-only.** What your read-only list covers (the project's
+  `.hoplon/read-only` and the profile's `read_only`) is mounted read-only over the copy, so a test that
+  overwrites a reference output fails instead of passing on a changed file. A secret-looking file in a
+  read-only folder is still hidden. A name with `:` or `,` can't be mounted, so the run is refused.
 - **Nothing else of yours is writable.** A command can write its throwaway copy and its own `/tmp`,
   and nothing else of the host: not `..`, not the folder above the project by its real path, not a
   folder beside it, not the samples folder (`/fixtures`) or a module tree (both read-only), and in
