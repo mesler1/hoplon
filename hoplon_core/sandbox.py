@@ -323,7 +323,11 @@ _GUARD_EXIT = 97
 _GUARD = ('for p in "$@"; do if [ -d "$p" ]; then [ -z "$(ls -A "$p")" ] || { echo "$HOPLON_GUARD $p"; exit 97; }; '
           'elif [ -s "$p" ]; then echo "$HOPLON_GUARD $p"; exit 97; fi; done; '
           'printf "%s\\n" "$HOPLON_GUARD"; HOME=/tmp; export HOME; c=$HOPLON_CMD; '
-          'unset HOPLON_CMD HOPLON_GUARD; exec /bin/sh -c "$c"')
+          'unset HOPLON_CMD HOPLON_GUARD; m=$(umask); umask 077; f=/tmp/.hoplon-command-$$; '
+          'printf "%s\\n" "$c" > "$f" || exit 96; umask "$m"; unset c m; exec /bin/sh "$f"')
+# The command reaches the container in an environment variable, never on podman's command line, and runs from a
+# file in the container's own /tmp, never as `sh -c COMMAND`: a process's command line is readable by every user on
+# the host (rootless containers' processes are host processes), its environment only by the user who owns it.
 # Same hidden-path guard for a user-started interactive shell (:sandbox shell / /sandbox shell / --sandbox-shell).
 _SHELL_GUARD = ('for p in "$@"; do if [ -d "$p" ]; then [ -z "$(ls -A "$p")" ] || { echo "hoplon: refused: $p was not hidden" >&2; exit 97; }; '
                 'elif [ -s "$p" ]; then echo "hoplon: refused: $p was not hidden" >&2; exit 97; fi; done; '
@@ -548,6 +552,27 @@ def is_plain_file(path):
         return False
 
 
+def proc_hidden(mounts="/proc/mounts"):
+    """Are your processes hidden from other users on this host? True when /proc is mounted with hidepid (1 or
+    noaccess, 2 or invisible, 4 or ptraceable), False when it isn't: then anyone here can read every command line
+    (`ps`, /proc/PID/cmdline), the arguments of whatever a command starts included. None when it can't be told."""
+    try:
+        with open(mounts, encoding="utf-8", errors="replace") as f:
+            rows = [ln.split() for ln in f]
+    except OSError:
+        return None
+    procs = [r for r in rows if len(r) >= 4 and r[1] == "/proc" and r[2] == "proc"]
+    if not procs:
+        return None
+    opts = dict(o.partition("=")[::2] for o in procs[-1][3].split(","))
+    return opts.get("hidepid", "0") not in ("0", "off")
+
+
+PROC_VISIBLE = ("other users on this host can see the command lines of what runs here (/proc has no hidepid): "
+                "hoplon passes its own commands privately, but a program a command starts shows its arguments, so "
+                "keep secrets out of commands")
+
+
 def run_in_shell(command, show, limit=None):
     """Run a command in the user's shell, on this machine, as them: the REPL's :run, once the user has confirmed it.
     It runs with no input and no terminal (a pager or a password prompt ends instead of waiting), PAGER=cat, and a
@@ -555,8 +580,15 @@ def run_in_shell(command, show, limit=None):
     ^C stops it. Returns (exit, output with ANSI codes removed, note): exit is None when it was stopped, and note
     says why ("timed out after N s"; "" when it ended by itself)."""
     env = dict(os.environ, PAGER="cat", GIT_PAGER="cat")
-    rc, out, _, note = run_program([os.environ.get("SHELL") or "/bin/sh", "-c", command], env, None, limit,
-                                   OUTPUT_CAP * 8, show=show)
+    # The shell reads the command from a private file that is already unlinked, not from `-c COMMAND`: every user on
+    # this host can read a process's command line, and only you can read the file it has open.
+    with tempfile.TemporaryFile() as f:
+        f.write(command.encode("utf-8", "surrogateescape"))
+        f.flush()
+        f.seek(0)
+        fd = f.fileno()
+        rc, out, _, note = run_program([os.environ.get("SHELL") or "/bin/sh", f"/dev/fd/{fd}"], env, None, limit,
+                                       OUTPUT_CAP * 8, show=show, pass_fds=(fd,))
     return rc, strip_ansi(out.decode("utf-8", "replace")), note
 
 
@@ -786,7 +818,7 @@ class Sandbox:
             env_flags = [f"--env=TERM={term}"] if term else []
             entry = ["/bin/sh", "-c", _SHELL_GUARD, "hoplon-shell"]
         else:
-            env_flags = [f"--env=HOPLON_CMD={command}", f"--env=HOPLON_GUARD={guard}"]
+            env_flags = ["--env=HOPLON_CMD", "--env=HOPLON_GUARD"]      # their values: podman's own environment
             entry = ["/bin/sh", "-c", _GUARD, "hoplon-guard"]
         return ([self.podman, "--log-level=error", "run", "--rm"] + tty + [f"--name={name}"] + pull + ["--init",
                  "--userns=keep-id", f"--user={os.getuid()}:{os.getgid()}", "--read-only", f"--tmpfs=/tmp:rw,size={SANDBOX_TMP},mode=1777",
@@ -916,7 +948,7 @@ class Sandbox:
                         env = self._apptainer_env(command, guard)
                     else:
                         argv = self.argv(name, command, files, dirs, empty, guard, fixtures, host)
-                        env = None
+                        env = dict(os.environ, HOPLON_CMD=command, HOPLON_GUARD=guard)
                     rc, out = self._podman(argv, name, cap + len(guard) + 1, deadline, env=env,
                                            on_output=stream, guard=guard)
                     started, out, failed = _split_guard(out, guard)
@@ -1130,14 +1162,14 @@ GIT_SAFE = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c"
             "-c", "submodule.recurse=false")
 
 
-def run_git(args, cwd, env=None, ok=(0,)):
+def run_git(args, cwd, env=None, ok=(0,), input=None):
     """git on the host: (exit code, output). GIT_* variables from the environment are dropped, so only what hoplon
     sets here decides which repository is used. Raises HoplonError for an exit code not in ok, and for an argument git
     can't be given (a NUL)."""
     full = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     full.update({"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"}, **(env or {}))
     try:
-        r = subprocess.run(["git", *GIT_SAFE, *args], cwd=cwd, env=full, stdin=subprocess.DEVNULL,
+        r = subprocess.run(["git", *GIT_SAFE, *args], cwd=cwd, env=full, input=input or "",
                            capture_output=True, text=True, errors="replace", timeout=120)
     except FileNotFoundError:
         raise HoplonError("git is not installed", EXIT_USAGE, "work_refused") from None
@@ -1267,8 +1299,9 @@ class Copy:
                           ok=(0, 1))
         return out.strip() if rc == 0 else None
 
-    def git(self, args, ok=(0,), env=None):
-        return run_git(args, self.path, dict({"GIT_DIR": self.gitdir, "GIT_WORK_TREE": self.path}, **(env or {})), ok)
+    def git(self, args, ok=(0,), env=None, input=None):
+        return run_git(args, self.path, dict({"GIT_DIR": self.gitdir, "GIT_WORK_TREE": self.path}, **(env or {})), ok,
+                       input=input)
 
     def commit(self, message):
         """Commit everything in the copy: the short hash, or None if nothing changed. publish puts it on the branch."""
@@ -1280,7 +1313,7 @@ class Copy:
         if self.git(["config", "user.email"], ok=(0, 1))[0]:     # no identity configured: commit as hoplon
             who = {"GIT_AUTHOR_NAME": "hoplon", "GIT_AUTHOR_EMAIL": "hoplon@localhost",
                    "GIT_COMMITTER_NAME": "hoplon", "GIT_COMMITTER_EMAIL": "hoplon@localhost"}
-        self.git(["commit", "-q", "--no-verify", "-m", message], env=who)
+        self.git(["commit", "-q", "--no-verify", "-F", "-"], env=who, input=message)   # not on the command line
         return self.git(["rev-parse", "--short", "HEAD"])[1].strip()
 
     def publish(self):

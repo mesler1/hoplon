@@ -293,6 +293,13 @@ in between.
   on `PATH` or `LD_LIBRARY_PATH`. The hook files must be owned by you and not writable by
   anyone else, and they are never mounted into the sandbox.
 
+- **Command lines on a shared host.** Other users can usually read every process's command line, so
+  hoplon never puts a command there: `:run` gives your shell the command in an already-deleted private
+  file, a sandboxed run passes it to podman or Apptainer in the environment and to the container's
+  shell in a file in the container's `/tmp`, and a work session's commit messages go to git on its
+  input. What a command itself starts shows its own arguments, which only a `/proc` mounted with
+  `hidepid` hides; `:sandbox` says when it isn't. See [Command lines on a shared
+  host](docs/sandbox.md#command-lines-on-a-shared-host).
 - **Sandboxed runs** (`run_in_sandbox`, only in coding mode, only with a profile's `sandbox`) are
   the one place hoplon executes model output without a person in between, so the container
   carries the safety instead:
