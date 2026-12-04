@@ -1500,6 +1500,7 @@ class TestWorkParts(unittest.TestCase):
         self.addCleanup(ui.out.close)
         ui.engine = mock.Mock(work=None, halt=None)
         ui.lines, ui.busy = queue.Queue(), True
+        self.addCleanup(G.Sandbox.stop.clear)           # halt sets it, for every later test in this process
         self.assertFalse(ui.halt("end"))                # an ordinary turn: work_end waits for it
         ui.starting_work = True
         self.assertTrue(ui.halt("end"))
