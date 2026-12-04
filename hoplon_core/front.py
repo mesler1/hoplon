@@ -1683,6 +1683,8 @@ class Repl:
         else:
             print("  sandbox/run hoplon runs hoplon in a podman sandbox instead, but that is not a supported way to run it "
                   "(see docs/sandbox.md)")
+        if proc_hidden() is False:
+            print(f"  [!] {PROC_VISIBLE}")
         if self.e.box:
             print("  profile sandbox: " + box_line(self.e))
             info = self.e.box.info()
@@ -2108,6 +2110,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
              "where": engine.runs_in, "audit": engine.audit.path,
              "live_timeout": engine.live_limit(),
              "runner": engine.box.info() if engine.box else None, "edits": engine.edits_info(),
+             "proc_hidden": proc_hidden(),
              "skills": [s.name for s in engine.skills],
              "tool_sets": [p.name for p in engine.tool_sets],
              "memories": engine.memory_rows(),
