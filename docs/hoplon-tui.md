@@ -28,6 +28,19 @@ machine it didn't come from. `hoplon --list-sessions` shows where each remote on
 to resume. `{"save_sessions": false}` in `~/.config/hoplon/tui.json` makes that the default; `-S NAME`
 still saves to the session you name.
 
+## While hoplon is replying
+
+You can keep typing while hoplon works. A message waits, marked `queued`, and goes when the reply ends.
+Commands that only look answer at once, even mid-reply: `/skills`, `/tools`, `/panels`, `/edits`,
+`/memory` and `/memory show`, `/leftovers`, `/fixtures`, `/model` (the list), `/log`, `/network`,
+`/compact auto`, `/raw` and `/system`, and everything hoplon-tui answers itself (`/help`, `/files`,
+`/copy`, `/view`, `/audit` and the rest). Commands that change something, such as `/model NAME`,
+`/coding on`, `/network off`, `/clear`, `/compact`, `/skill`, `/tools NAME on`, `/attach`, `/merge` or
+`/work TASK`, never change the session halfway through a reply: they wait in line with the messages typed
+meanwhile, marked `queued: runs when the current reply ends`, and run in the order you typed them. A
+message starts a turn, so whatever was typed after it waits for that turn to end too. Ctrl-C (or `/stop`)
+stops the reply; `/work end` ends a work session's turn and then the session.
+
 ## Sandboxed coding
 
 `--coding` alone lets the model read and edit the project, but every build or test is only proposed: you

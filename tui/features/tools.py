@@ -72,7 +72,7 @@ class ToolSets(Feature):
             m.note(f"no tool set named {c.clean(name)} (/tools lists them)", c.R)
         elif what in ("on", "off") and len(words) == 2:
             if m.busy:
-                m.note("wait until hoplon has replied, then switch it", c.W)
+                m.wait_for_reply(f"/tools {name} {what}")
                 return
             m.send({"type": "tool_set", "name": name, "on": what == "on"})
         elif what == "pane" and len(words) == 2:

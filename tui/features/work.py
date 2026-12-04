@@ -59,6 +59,8 @@ class Work(Feature):
                 m.note("usage: /merge, or /merge diff to look first", core.R)
             elif "merge" not in ((m.hello or {}).get("features") or []):
                 m.note("this hoplon can't merge a work session's branch: merge it yourself", core.R)
+            elif m.busy:
+                m.wait_for_reply(f"/merge {arg}".strip())
             else:
                 m.send({"type": "merge", **({"diff": True} if arg else {})})
             return
@@ -71,6 +73,8 @@ class Work(Feature):
                 m.note("ending the work session: hoplon stops its turn first, then commits what is there", core.W)
             self.ending = True
             m.send({"type": "work_end"})
+        elif m.busy and m.exited is None and self.info is None:
+            m.wait_for_reply(f"/work {arg}")
         elif m.busy or m.exited is not None:
             m.note("/work has to wait until hoplon finishes this reply (Ctrl-C stops a long one)", core.W)
         elif self.info is not None:
