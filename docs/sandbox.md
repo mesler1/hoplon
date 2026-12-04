@@ -36,6 +36,13 @@ for Apptainer. Use that when the project needs tools or a system the host doesn'
   The command can write anything, and every change is discarded when it ends. The only
   way the real project changes is an edit or write you approve. So a test run can't plant a git
   hook, a `Makefile` or a `conftest.py` that later runs on your machine.
+- **Nothing else of yours is writable.** A command can write its throwaway copy and its own `/tmp`,
+  and nothing else of the host: not `..`, not the folder above the project by its real path, not a
+  folder beside it, not the samples folder (`/fixtures`) or a module tree (both read-only), and in
+  a work session not the copy's git directory or your repository (neither is in the sandbox). With
+  `same_path`, the folders above the project exist only as empty, read-only mount points. The tests
+  in `TestRealIsolation` try each of these in a real container (`TestRealApptainerIsolation`
+  where Apptainer is installed).
 - **Without your secrets.** Files that look like secrets are hidden: `.env*`, `.netrc`, `.npmrc`,
   `.pypirc`, `.git-credentials`, private keys and keystores, directories such as `.aws` and `.ssh`,
   a `.git/config` holding a credential, and any file whose contents look like a secret (including

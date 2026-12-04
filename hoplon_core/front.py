@@ -1797,6 +1797,7 @@ class Repl:
                         print("  module variables:  " + ", ".join(one_line(v)[0] for v in vars_))
                     for p, why in info.get("module_skipped") or []:
                         print(f"  module skipped:    {one_line(p)[0]} ({one_line(why)[0]})")
+                print("  it writes only its throwaway copy of the project and its own /tmp, nothing else of yours")
                 print("  :sandbox shell opens an interactive shell in it (throwaway copy, secrets hidden)")
 
     def run(self):
