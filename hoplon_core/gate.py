@@ -626,6 +626,12 @@ class Gate:
                              "use propose_memory instead")
         if getattr(self, "work", None) and ".git" in parts:
             raise ValueError("in a work session, nothing under .git can be written: hoplon keeps the copy's git")
+        scratch = getattr(getattr(self, "work", None), "scratch", None)
+        if scratch and not scratch.writable("/".join(parts)):
+            writable = [p or "./" for m, p, _ in scratch.rules if m == "w"]
+            raise ValueError(f"{path} is read-only in this work session: the user marked only "
+                             + (", ".join(writable) if writable else "nothing") + " writable. Leave it as it is, "
+                             "and say in your notes if it needs changing")
 
     def build_write(self, pid, call_id, args, reason, name):
         path, content = args.get("path"), args.get("content")

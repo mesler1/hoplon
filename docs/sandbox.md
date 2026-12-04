@@ -194,6 +194,27 @@ masking (`_SHELL_GUARD` verifies every hidden path is empty before starting the 
 root, and offline/network setting as `run_in_sandbox`, and records `sandbox_shell` /
 `sandbox_shell_exit` in the audit log. Changes made inside it are discarded when you exit.
 
+## Command lines on a shared host
+
+On a machine you share, such as an HPC login node, every user can usually read every process's command
+line (`ps`, `/proc/PID/cmdline`); only its environment and open files are yours alone. So hoplon keeps
+commands off command lines:
+
+- `:run` hands your shell the command in a private file that is already deleted (`$SHELL /dev/fd/N`),
+  not as `$SHELL -c COMMAND`.
+- A sandboxed run passes the command to podman in its environment (`--env=HOPLON_CMD` with no value
+  takes podman's own; Apptainer gets `APPTAINERENV_HOPLON_CMD`), and the shell in the container reads
+  it from a file in the container's own `/tmp` (`/bin/sh /tmp/.hoplon-command-PID`), not `sh -c`.
+  A rootless container's processes are ordinary processes on the host, so that matters too.
+- A work session's commit messages go to git on its input (`git commit -F -`).
+- hoplon-tui pastes a command into the shell pane through a tmux buffer it fills from its input.
+
+What a command starts still shows its own arguments: in `grep pattern file | sort`, anyone can see
+`grep pattern file`, whoever started it. Nothing short of the host hiding processes can change that, so
+keep secrets out of commands: put them in a file or a variable instead. Tool sets run their programs with
+their arguments, too. If `/proc` is mounted with `hidepid`, other users can't see your processes at all;
+when it isn't, `/sandbox` (`:sandbox`) says so.
+
 ## Running hoplon itself in a container (not supported)
 
 **This is not a supported way to run hoplon.** From inside `sandbox/run hoplon` hoplon can't start the model's
@@ -261,6 +282,7 @@ whether it is in use, why it is likely stale, and the exact command that removes
 | --- | --- | --- |
 | samples folder | `fixtures_dir` (`~/.local/state/hoplon/fixtures`) | the hoplon that made it has exited |
 | work session copy | `~/.local/state/hoplon/work` | its session has ended |
+| temporary tree | `~/.local/state/hoplon/scratch` | its session has ended (never marked safe: it holds work that wasn't copied back) |
 | `hoplon/work-N` branch | each repository a work session ran in, and the current one | it is merged into your current branch |
 | sandbox container | `podman ps -a`, named `hoplon-PID-…` | the hoplon that started it has exited |
 | temp file or folder | `$TMPDIR`, `hoplon-*` | it is over an hour old |

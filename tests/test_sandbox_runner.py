@@ -47,12 +47,15 @@ i = args.index("/bin/sh")
 env, root = dict(os.environ), None
 for a in args[:i]:
     if a.startswith("--env="):
-        k, _, v = a[6:].partition("=")
-        env[k] = v
+        k, eq, v = a[6:].partition("=")
+        if eq:                           # --env=NAME alone: podman's own value, already in env
+            env[k] = v
     if a.startswith("--volume=") and a.endswith(":/work:O"):
         root = a[len("--volume="):-len(":/work:O")]
 paths = [root + p[len("/work"):] for p in args[i + 4:]]
-child = subprocess.Popen(["/bin/sh", "-c", args[i + 2], "hoplon-guard"] + paths, cwd=root, env=env)
+# the guard writes the command to the container's own /tmp; here, that is the test's directory, not the host's /tmp
+guard = args[i + 2].replace("f=/tmp/", "f=" + os.path.dirname(os.environ["FAKE_PODMAN_LOG"]) + "/")
+child = subprocess.Popen(["/bin/sh", "-c", guard, "hoplon-guard"] + paths, cwd=root, env=env)
 with open(pidfile, "w") as f:
     f.write(str(os.getpid()))
 def stop(*_):
@@ -267,7 +270,7 @@ class TestArgv(FakePodman):
         a = self.argv(self.box())
         for flag in ("--network=none", "--http-proxy=false", "--pull=never", "--read-only", "--cap-drop=all",
                      "--userns=keep-id", f"--user={os.getuid()}:{os.getgid()}", "--security-opt=no-new-privileges", "--volume=/p:/work:O",
-                     "--volume=/dev/null:/work/.env:ro", "--volume=/empty:/work/.aws:ro", "--env=HOPLON_CMD=make test",
+                     "--volume=/dev/null:/work/.env:ro", "--volume=/empty:/work/.aws:ro", "--env=HOPLON_CMD",
                      "--env=HOME=/tmp", "--memory=4g", "--pids-limit=1024"):
             self.assertIn(flag, a)
         self.assertEqual(a[-2:], ["/work/.env", "/work/.aws"])
@@ -328,6 +331,29 @@ class TestRun(FakePodman):
     def test_runs_and_reports(self):
         root = self.project({"a.txt": "hi\n"})
         self.assertEqual(self.run_box(self.box(root), "cat a.txt; exit 3"), (True, 3, "hi\n", ""))
+
+    def test_the_command_is_never_on_a_command_line(self):
+        """podman gets it in its environment (--env=HOPLON_CMD alone), and the shell in the container reads it from
+        a file: a process's command line is readable by every user on the host, its environment only by you."""
+        root = self.project({"a.txt": "hi\n"})
+        ran, rc, out, _ = self.run_box(self.box(root), "x=SECRET-7; tr '\\0' ' ' < /proc/$$/cmdline; echo; echo $x")
+        self.assertEqual((ran, rc), (True, 0), out)
+        cmdline, value = out.splitlines()
+        self.assertNotIn("SECRET", cmdline)
+        self.assertRegex(cmdline, r"^/bin/sh \S+/\.hoplon-command-[0-9]+ $")
+        self.assertEqual(value, "SECRET-7")
+        argv = self.podman_calls()[-1]
+        self.assertIn("--env=HOPLON_CMD", argv)
+        self.assertFalse([a for a in argv if "SECRET" in a])
+
+    def test_proc_hidden_reads_hidepid(self):
+        for opts, want in (("rw,nosuid,relatime", False), ("rw,hidepid=2", True), ("rw,hidepid=invisible", True),
+                           ("rw,hidepid=0", False), ("rw,hidepid=ptraceable,gid=10", True)):
+            p = self.path("mounts")
+            with open(p, "w") as f:
+                f.write(f"sysfs /sys sysfs rw 0 0\nproc /proc proc {opts} 0 0\n")
+            self.assertIs(G.proc_hidden(p), want, opts)
+        self.assertIsNone(G.proc_hidden(self.path("nope")))
 
     def test_guard_refuses_when_a_secret_is_still_there(self):
         root = self.project({".env": "X=1\n"})          # the fake mounts nothing, so .env is still readable
@@ -686,6 +712,9 @@ class TestRealHostOS(Tmp):
         self.assertEqual(sorted(os.listdir(root)), [".aws", ".env", "a.txt"])     # writes were thrown away
         with open(os.path.join(root, "a.txt")) as f:
             self.assertEqual(f.read(), "hi\n")
+        ran, rc, out, _ = box.run("x=SECRET-9; tr '\\0' ' ' < /proc/$$/cmdline; echo")
+        self.assertEqual((ran, rc), (True, 0), out)
+        self.assertRegex(out, r"^/bin/sh /tmp/\.hoplon-command-[0-9]+ \n$")     # in the container's own /tmp
 
     def test_a_run_reaches_none_of_your_sockets(self):
         """The model is not you: its runs can't reach hoplon-tui's socket, tmux's or your session's, by path or by
@@ -872,7 +901,8 @@ for k, v in os.environ.items():
     if k.startswith("APPTAINERENV_"):
         env[k[len("APPTAINERENV_"):]] = v
 paths = [workcopy + p[len("/work"):] for p in args[i + 4:]]
-child = subprocess.Popen(["/bin/sh", "-c", args[i + 2], "hoplon-guard"] + paths, cwd=workcopy, env=env)
+guard = args[i + 2].replace("f=/tmp/", "f=" + os.path.dirname(os.environ["FAKE_APPTAINER_LOG"]) + "/")   # its /tmp
+child = subprocess.Popen(["/bin/sh", "-c", guard, "hoplon-guard"] + paths, cwd=workcopy, env=env)
 sys.exit(child.wait())
 '''
 

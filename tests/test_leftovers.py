@@ -135,6 +135,21 @@ class TestScan(Places):
         self.assertFalse(items[unknown]["safe"])
         self.assertIn("look in it before removing it", items[unknown]["note"])
 
+    def test_a_temporary_tree_left_behind_is_never_safe_to_remove(self):
+        base = os.path.join(self.state, "hoplon", "scratch")
+        gone, live = os.path.join(base, "f-aaa"), os.path.join(base, "f-bbb")
+        for home, pid in ((gone, dead_pid()), (live, os.getpid())):
+            os.makedirs(os.path.join(home, "tree"))
+            self.write(os.path.join(home, "scratch.json"),
+                       json.dumps({"folder": "/data/run", "pid": pid, "created": G.now()}))
+        with mock.patch.object(G, "hoplon_alive", lambda pid: pid == os.getpid()):
+            items = {i["path"]: i for i in self.by(G.leftovers(self.cfg), "scratch")}
+        self.assertIn("has ended", items[gone]["stale"])
+        self.assertFalse(items[gone]["safe"])
+        self.assertIn("copy what you want into /data/run", items[gone]["note"])
+        self.assertEqual(items[gone]["remove"], f"rm -rf -- {gone}")
+        self.assertIsNone(items[live]["stale"])
+
     def test_work_branches_merged_are_stale_and_unmerged_are_your_work(self):
         proj = self.repo("proj")
         git(proj, "branch", "hoplon/work-1")

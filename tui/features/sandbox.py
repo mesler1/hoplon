@@ -74,6 +74,9 @@ class SandboxInfo(Feature):
                      "(the model's sandboxed runs fail there); sandbox/run shell opens a shell in that one")
         note("your commands: " + (f"run {clean(m.shell_where)} when you approve them" if m.shell_where
                                   else "shown for you to run in your own shell"))
+        if h.get("proc_hidden") is False:
+            note("  other users on " + ("that host" if m.remote() else "this host") + " can see the command lines of "
+                 "what runs there (/proc has no hidepid): keep secrets out of commands", c.W)
         r = m.runner
         if not r:
             note("the model's sandbox: none (the profile has no 'sandbox')", c.Q)

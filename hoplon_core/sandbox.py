@@ -323,7 +323,11 @@ _GUARD_EXIT = 97
 _GUARD = ('for p in "$@"; do if [ -d "$p" ]; then [ -z "$(ls -A "$p")" ] || { echo "$HOPLON_GUARD $p"; exit 97; }; '
           'elif [ -s "$p" ]; then echo "$HOPLON_GUARD $p"; exit 97; fi; done; '
           'printf "%s\\n" "$HOPLON_GUARD"; HOME=/tmp; export HOME; c=$HOPLON_CMD; '
-          'unset HOPLON_CMD HOPLON_GUARD; exec /bin/sh -c "$c"')
+          'unset HOPLON_CMD HOPLON_GUARD; m=$(umask); umask 077; f=/tmp/.hoplon-command-$$; '
+          'printf "%s\\n" "$c" > "$f" || exit 96; umask "$m"; unset c m; exec /bin/sh "$f"')
+# The command reaches the container in an environment variable, never on podman's command line, and runs from a
+# file in the container's own /tmp, never as `sh -c COMMAND`: a process's command line is readable by every user on
+# the host (rootless containers' processes are host processes), its environment only by the user who owns it.
 # Same hidden-path guard for a user-started interactive shell (:sandbox shell / /sandbox shell / --sandbox-shell).
 _SHELL_GUARD = ('for p in "$@"; do if [ -d "$p" ]; then [ -z "$(ls -A "$p")" ] || { echo "hoplon: refused: $p was not hidden" >&2; exit 97; }; '
                 'elif [ -s "$p" ]; then echo "hoplon: refused: $p was not hidden" >&2; exit 97; fi; done; '
@@ -548,6 +552,27 @@ def is_plain_file(path):
         return False
 
 
+def proc_hidden(mounts="/proc/mounts"):
+    """Are your processes hidden from other users on this host? True when /proc is mounted with hidepid (1 or
+    noaccess, 2 or invisible, 4 or ptraceable), False when it isn't: then anyone here can read every command line
+    (`ps`, /proc/PID/cmdline), the arguments of whatever a command starts included. None when it can't be told."""
+    try:
+        with open(mounts, encoding="utf-8", errors="replace") as f:
+            rows = [ln.split() for ln in f]
+    except OSError:
+        return None
+    procs = [r for r in rows if len(r) >= 4 and r[1] == "/proc" and r[2] == "proc"]
+    if not procs:
+        return None
+    opts = dict(o.partition("=")[::2] for o in procs[-1][3].split(","))
+    return opts.get("hidepid", "0") not in ("0", "off")
+
+
+PROC_VISIBLE = ("other users on this host can see the command lines of what runs here (/proc has no hidepid): "
+                "hoplon passes its own commands privately, but a program a command starts shows its arguments, so "
+                "keep secrets out of commands")
+
+
 def run_in_shell(command, show, limit=None):
     """Run a command in the user's shell, on this machine, as them: the REPL's :run, once the user has confirmed it.
     It runs with no input and no terminal (a pager or a password prompt ends instead of waiting), PAGER=cat, and a
@@ -555,8 +580,15 @@ def run_in_shell(command, show, limit=None):
     ^C stops it. Returns (exit, output with ANSI codes removed, note): exit is None when it was stopped, and note
     says why ("timed out after N s"; "" when it ended by itself)."""
     env = dict(os.environ, PAGER="cat", GIT_PAGER="cat")
-    rc, out, _, note = run_program([os.environ.get("SHELL") or "/bin/sh", "-c", command], env, None, limit,
-                                   OUTPUT_CAP * 8, show=show)
+    # The shell reads the command from a private file that is already unlinked, not from `-c COMMAND`: every user on
+    # this host can read a process's command line, and only you can read the file it has open.
+    with tempfile.TemporaryFile() as f:
+        f.write(command.encode("utf-8", "surrogateescape"))
+        f.flush()
+        f.seek(0)
+        fd = f.fileno()
+        rc, out, _, note = run_program([os.environ.get("SHELL") or "/bin/sh", f"/dev/fd/{fd}"], env, None, limit,
+                                       OUTPUT_CAP * 8, show=show, pass_fds=(fd,))
     return rc, strip_ansi(out.decode("utf-8", "replace")), note
 
 
@@ -786,7 +818,7 @@ class Sandbox:
             env_flags = [f"--env=TERM={term}"] if term else []
             entry = ["/bin/sh", "-c", _SHELL_GUARD, "hoplon-shell"]
         else:
-            env_flags = [f"--env=HOPLON_CMD={command}", f"--env=HOPLON_GUARD={guard}"]
+            env_flags = ["--env=HOPLON_CMD", "--env=HOPLON_GUARD"]      # their values: podman's own environment
             entry = ["/bin/sh", "-c", _GUARD, "hoplon-guard"]
         return ([self.podman, "--log-level=error", "run", "--rm"] + tty + [f"--name={name}"] + pull + ["--init",
                  "--userns=keep-id", f"--user={os.getuid()}:{os.getgid()}", "--read-only", f"--tmpfs=/tmp:rw,size={SANDBOX_TMP},mode=1777",
@@ -916,7 +948,7 @@ class Sandbox:
                         env = self._apptainer_env(command, guard)
                     else:
                         argv = self.argv(name, command, files, dirs, empty, guard, fixtures, host)
-                        env = None
+                        env = dict(os.environ, HOPLON_CMD=command, HOPLON_GUARD=guard)
                     rc, out = self._podman(argv, name, cap + len(guard) + 1, deadline, env=env,
                                            on_output=stream, guard=guard)
                     started, out, failed = _split_guard(out, guard)
@@ -1130,14 +1162,14 @@ GIT_SAFE = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c"
             "-c", "submodule.recurse=false")
 
 
-def run_git(args, cwd, env=None, ok=(0,)):
+def run_git(args, cwd, env=None, ok=(0,), input=None):
     """git on the host: (exit code, output). GIT_* variables from the environment are dropped, so only what hoplon
     sets here decides which repository is used. Raises HoplonError for an exit code not in ok, and for an argument git
     can't be given (a NUL)."""
     full = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     full.update({"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"}, **(env or {}))
     try:
-        r = subprocess.run(["git", *GIT_SAFE, *args], cwd=cwd, env=full, stdin=subprocess.DEVNULL,
+        r = subprocess.run(["git", *GIT_SAFE, *args], cwd=cwd, env=full, input=input or "",
                            capture_output=True, text=True, errors="replace", timeout=120)
     except FileNotFoundError:
         raise HoplonError("git is not installed", EXIT_USAGE, "work_refused") from None
@@ -1267,8 +1299,9 @@ class Copy:
                           ok=(0, 1))
         return out.strip() if rc == 0 else None
 
-    def git(self, args, ok=(0,), env=None):
-        return run_git(args, self.path, dict({"GIT_DIR": self.gitdir, "GIT_WORK_TREE": self.path}, **(env or {})), ok)
+    def git(self, args, ok=(0,), env=None, input=None):
+        return run_git(args, self.path, dict({"GIT_DIR": self.gitdir, "GIT_WORK_TREE": self.path}, **(env or {})), ok,
+                       input=input)
 
     def commit(self, message):
         """Commit everything in the copy: the short hash, or None if nothing changed. publish puts it on the branch."""
@@ -1280,7 +1313,7 @@ class Copy:
         if self.git(["config", "user.email"], ok=(0, 1))[0]:     # no identity configured: commit as hoplon
             who = {"GIT_AUTHOR_NAME": "hoplon", "GIT_AUTHOR_EMAIL": "hoplon@localhost",
                    "GIT_COMMITTER_NAME": "hoplon", "GIT_COMMITTER_EMAIL": "hoplon@localhost"}
-        self.git(["commit", "-q", "--no-verify", "-m", message], env=who)
+        self.git(["commit", "-q", "--no-verify", "-F", "-"], env=who, input=message)   # not on the command line
         return self.git(["rev-parse", "--short", "HEAD"])[1].strip()
 
     def publish(self):
@@ -1395,12 +1428,564 @@ def merge_work(top, branch, head):
     return into.strip(), run_git(["rev-parse", "--short", "HEAD"], top)[1].strip()
 
 
+# --------------------------------------------------------------------------
+# Work sessions outside git: a folder that isn't in a repository gets one, either here (git init, with a .gitignore
+# you review) or as a private snapshot (a temporary tree) that never touches the folder until you copy work back.
+#
+# Both start from the same list: every file in the folder, marked w (writable: the model may change it, and you are
+# asked before it is copied back), r (read-only: in the snapshot, not to be changed) or - (left out: the model never
+# sees it). Files that look secret, and .git folders, are always left out (!). Nothing is writable until you mark it.
+# hoplon suggests leaving out virtual environments, dependency and build folders, files over SETUP_FILE_BIG and
+# folders over SETUP_DIR_BIG; you see the list, as a colour-coded tree, before anything is made.
+
+SETUP_FILE_BIG = 50 * 1024 * 1024      # a file this big is suggested to be left out
+SETUP_DIR_BIG = 500 * 1024 * 1024      # ... and a folder this big
+SETUP_SKIP = SCAN_SKIP | {"build", "dist"}     # folders suggested to be left out, whatever their size
+SETUP_SHOW = 60                         # tree rows shown before the rest is summed up
+SETUP_DEPTH = 4                         # folders deeper than this that hold several marks are summed up, not opened
+SETUP_MARKS = {"w": "writable", "r": "read-only", "-": "left out", "!": "always left out"}
+
+
+LEFTOVER_WALK = 50000           # entries counted for a size, at most
+
+
+def tree_size(path):
+    total, n = 0, 0
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return 0
+    if not stat.S_ISDIR(st.st_mode):
+        return st.st_size
+    for dirpath, dirs, files in os.walk(path):
+        for name in files + dirs:
+            n += 1
+            if n > LEFTOVER_WALK:
+                return total
+            try:
+                total += os.lstat(os.path.join(dirpath, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def human_bytes(n):
+    if n is None:
+        return ""
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def repo_top(cwd):
+    """The top of the git repository cwd is in, or None when it isn't in one."""
+    rc, out = run_git(["rev-parse", "--show-toplevel"], cwd, ok=(0, 128))
+    return None if rc else os.path.realpath(git_line(out))
+
+
+def scratch_home():
+    return os.path.join(state_home(), "hoplon", "scratch")
+
+
+def mark_of(rel, rules):
+    """The mark the list gives a path (relative, "/"-separated; "" is the folder itself): the rule naming the longest
+    part of it wins, so `r ./` then `w src/` makes everything read-only but src. With no rule, read-only."""
+    best, mark = -1, "r"
+    for m, path, is_dir in rules:
+        if path == "" or (is_dir and (rel == path or rel.startswith(path + "/"))) or (not is_dir and rel == path):
+            if len(path) > best:
+                best, mark = len(path), m
+    return mark
+
+
+def list_path(rel, is_dir):
+    """A path as the list writes it: relative, a folder ending in /, quoted only if it has to be."""
+    text = (rel + "/" if rel else "./") if is_dir else rel
+    return shlex.quote(text)
+
+
+class Folder:
+    """A folder that isn't in a git repository, as a work session would take it: its files and their sizes, which
+    look secret, and what hoplon suggests leaving out. box: the sandbox, whose secret check this uses."""
+
+    def __init__(self, root, box, values=()):
+        self.root = os.path.realpath(root)
+        self.files = {}             # rel -> size, for every regular file looked at
+        self.unscanned = {}         # rel of a folder not looked inside (dependencies, a venv's packages) -> its size
+        self.secret = set()         # rels (files and folders) that are always left out, with self.why saying why
+        self.secret_dirs = set()    # ... the folders among them
+        self.dirs = set()           # every folder looked at, rel ("" is the folder itself)
+        self.links = []             # symlinks and other non-regular files: never copied, never followed
+        self.why = {}               # rel -> why it is always left out, or why it is suggested to be
+        self.suggested = []         # [(rel, is_dir)] hoplon suggests leaving out
+        self.scan(box, values)
+
+    def scan(self, box, values):
+        seen, stack, venvs = 0, [""], set()
+        self.dirs.add("")
+        while stack:
+            rel = stack.pop()
+            try:
+                with os.scandir(os.path.join(self.root, rel)) as it:
+                    entries = sorted(it, key=lambda e: e.name)
+            except OSError:
+                continue
+            for e in entries:
+                seen += 1
+                if seen > SANDBOX_SCAN:
+                    raise HoplonError(f"the folder has more than {SANDBOX_SCAN} files, too many to check for secrets: "
+                                      "start the work session in a smaller folder", EXIT_USAGE, "work_refused")
+                r = f"{rel}/{e.name}" if rel else e.name
+                try:
+                    if e.is_symlink() or not (e.is_dir() or e.is_file()):
+                        self.links.append(r)
+                    elif e.is_dir():
+                        if e.name == ".git":
+                            self.secret.add(r)
+                            self.secret_dirs.add(r)
+                            self.why[r] = "a git folder"
+                        elif secret_name(e.name) or r == ".hoplon/memory" or r.endswith("/.hoplon/memory"):
+                            self.secret.add(r)
+                            self.secret_dirs.add(r)
+                            self.why[r] = "looks secret"
+                        elif e.name in SCAN_SKIP or (e.name in VENV_PARTS and rel in venvs):
+                            self.unscanned[r] = tree_size(e.path)
+                            self.dirs.add(r)
+                        else:
+                            self.dirs.add(r)
+                            stack.append(r)
+                            if is_plain_file(os.path.join(e.path, "pyvenv.cfg")):
+                                venvs.add(r)
+                                self.suggested.append((r, True))
+                                self.why[r] = "a virtual environment"
+                            elif e.name in SETUP_SKIP:
+                                self.suggested.append((r, True))
+                                self.why[r] = "build output"
+                    elif secret_name(e.name) or box.secret_file(e.path, values, r):
+                        self.secret.add(r)
+                        self.why[r] = "looks secret"
+                    else:
+                        self.files[r] = e.stat(follow_symlinks=False).st_size
+                except OSError:
+                    continue
+        for r in sorted(self.unscanned):
+            if not self.covered(r) and (r, True) not in self.suggested:
+                self.suggested.append((r, True))
+                self.why.setdefault(r, "dependencies or packages")
+        sizes = self.dir_sizes()
+        for d in sorted(self.dirs - {""}):
+            if sizes[d] > SETUP_DIR_BIG and not self.covered(d):
+                self.suggested.append((d, True))
+                self.why[d] = f"a folder of {human_bytes(sizes[d])}"
+        for f, size in sorted(self.files.items()):
+            if size > SETUP_FILE_BIG and not self.covered(f):
+                self.suggested.append((f, False))
+                self.why[f] = f"a file of {human_bytes(size)}"
+        self.suggested.sort()
+
+    def covered(self, rel):
+        """Is rel inside a folder already suggested to be left out?"""
+        return any(is_dir and rel.startswith(p + "/") for p, is_dir in self.suggested)
+
+    def dir_sizes(self):
+        sizes = collections.Counter()
+        for f, size in list(self.files.items()) + list(self.unscanned.items()):
+            parts = f.split("/")
+            for i in range(len(parts)):
+                sizes["/".join(parts[:i])] += size
+        return sizes
+
+    # -- the list
+
+    def text(self, mode):
+        """The list to review and edit: mode "scratch" (w, r, -) or "init" (+ in the repository, - left out)."""
+        keep = "r" if mode == "scratch" else "+"
+        rows = [f"{keep}  ./"] + [f"-  {list_path(p, d)}  # {self.why.get(p, '')}" for p, d in self.suggested]
+        rows += [f"!  {list_path(p, p in self.secret_dirs)}  # {self.why[p]}"
+                 for p in sorted(self.secret)]
+        return "\n".join(rows) + "\n"
+
+    def parse(self, text, mode):
+        """The rules a list gives: [(mark, rel, is_dir)], marks w, r and - (init: + is r). Raises HoplonError for a
+        line hoplon can't use, so nothing starts from a list it misread."""
+        rules, allowed = [], ({"w", "r", "-"} if mode == "scratch" else {"+", "r", "-"})
+        for n, line in enumerate(text.splitlines(), 1):
+            try:
+                words = shlex.split(line, comments=True)
+            except ValueError as e:
+                raise HoplonError(f"line {n} of the list: {e}", EXIT_USAGE, "bad_setup") from None
+            if not words or words[0] == "!":
+                continue                    # an always-left-out line is there to be seen; changing it does nothing
+            if len(words) != 2 or words[0] not in allowed:
+                raise HoplonError(f"line {n} of the list: expected a mark ({', '.join(sorted(allowed))}) and one path, "
+                                  f"got {show_exact(line.strip())}", EXIT_USAGE, "bad_setup")
+            mark, path = ("r" if words[0] == "+" else words[0]), words[1]
+            is_dir = path.endswith("/") or path in (".", "./")
+            rel = "/".join(p for p in path.split("/") if p not in ("", "."))
+            if ".." in rel.split("/") or path.startswith("/"):
+                raise HoplonError(f"line {n} of the list: {show_exact(path)} is not inside the folder", EXIT_USAGE,
+                                  "bad_setup")
+            if rel and rel not in self.files and rel not in self.dirs and rel not in self.secret:
+                raise HoplonError(f"line {n} of the list: there is no {show_exact(path)} in the folder", EXIT_USAGE,
+                                  "bad_setup")
+            is_dir = is_dir or rel in self.dirs
+            if mark != "-" and any(rel == s or rel.startswith(s + "/") for s in self.secret):
+                raise HoplonError(f"line {n} of the list: {show_exact(path)} is always left out "
+                                  f"({self.why.get(rel) or 'it is inside a folder that is'})", EXIT_USAGE, "bad_setup")
+            rules.append((mark, rel, is_dir))
+        return rules
+
+    def mark(self, rel, rules):
+        if any(rel == s or rel.startswith(s + "/") for s in self.secret):
+            return "!"
+        return mark_of(rel, rules)
+
+    def chosen(self, rules):
+        """(files kept, as rel -> size, unscanned folders kept): what a snapshot or the repository will hold."""
+        files = {f: s for f, s in self.files.items() if self.mark(f, rules) in ("w", "r")}
+        dirs = [d for d in self.unscanned if self.mark(d, rules) in ("w", "r")]
+        return files, dirs
+
+    def counts(self, rules):
+        """{mark: [files, bytes]} over every file (an unscanned folder counts once, as its size)."""
+        out = {m: [0, 0] for m in SETUP_MARKS}
+        for f, size in list(self.files.items()) + list(self.unscanned.items()):
+            c = out[self.mark(f, rules)]
+            c[0] += 1
+            c[1] += size
+        for s in self.secret:
+            out["!"][0] += 1
+        return out
+
+    def rows(self, rules, limit=SETUP_SHOW):
+        """The folder as a tree for the chat: [{"path", "depth", "mark", "files", "size", "why"}]. A folder whose
+        files all have one mark is one row; one with several is opened (down to SETUP_DEPTH), and its own row has
+        mark "mixed" with the counts per mark in "marks". After limit rows the rest is one "…" row."""
+        entries = collections.defaultdict(list)      # folder -> [(name, rel, is_dir)]
+        for rel in list(self.files) + list(self.unscanned) + sorted(self.secret):
+            parent, _, name = rel.rpartition("/")
+            is_dir = rel in self.unscanned or rel in self.secret_dirs
+            entries[parent].append((name, rel, is_dir))
+        for d in self.dirs - {""}:
+            parent, _, name = d.rpartition("/")
+            if d not in self.unscanned:
+                entries[parent].append((name, d, True))
+        marks_under = {}
+
+        def tally(d):
+            if d in marks_under:
+                return marks_under[d]
+            t = collections.Counter()
+            size = 0
+            for _, rel, is_dir in entries.get(d, []):
+                if is_dir and rel in self.dirs and rel not in self.unscanned:
+                    sub, s = tally(rel)
+                    t.update(sub)
+                    size += s
+                else:
+                    t[self.mark(rel, rules)] += 1
+                    size += self.files.get(rel, self.unscanned.get(rel, 0))
+            marks_under[d] = (t, size)
+            return marks_under[d]
+
+        rows, more = [], [0]
+
+        def walk(d, depth):
+            for name, rel, is_dir in sorted(entries.get(d, []), key=lambda x: (not x[2], x[0])):
+                opened = is_dir and rel in self.dirs and rel not in self.unscanned
+                if opened:
+                    t, size = tally(rel)
+                    files = sum(t.values())
+                    mark = next(iter(t)) if len(t) == 1 else self.mark(rel, rules) if not t else "mixed"
+                else:
+                    t, size, files = None, self.files.get(rel, self.unscanned.get(rel, 0)), None
+                    mark = self.mark(rel, rules)
+                if len(rows) >= limit:
+                    more[0] += files or 1
+                    continue
+                row = {"path": rel + ("/" if is_dir else ""), "depth": depth, "mark": mark,
+                       "files": files if is_dir else None, "size": size, "why": self.why.get(rel, "")}
+                if mark == "mixed":
+                    row["marks"] = dict(t)
+                rows.append(row)
+                if mark == "mixed" and depth + 1 < SETUP_DEPTH:
+                    walk(rel, depth + 1)
+
+        walk("", 0)
+        if more[0]:
+            rows.append({"path": "…", "depth": 0, "mark": "more", "files": more[0], "size": None, "why": ""})
+        return rows
+
+    def offer(self, mode, text=None):
+        """What a front end shows to set a session up: the list, the tree it gives, and the counts."""
+        text = self.text(mode) if text is None else text
+        rules = self.parse(text, mode)
+        return {"mode": mode, "folder": self.root, "list": text, "rows": self.rows(rules),
+                "counts": self.counts(rules), "writable": [p for m, p, _ in rules if m == "w"]}
+
+
+def setup_lines(rows, counts, mode, color=False):
+    """The tree for a terminal: one line per row, a mark first so it reads without colour too."""
+    paint = {"w": "\x1b[32m", "r": "", "-": "\x1b[90m", "!": "\x1b[31m", "mixed": "", "more": "\x1b[90m"}
+    label = {"w": "w", "r": "r", "-": "–", "!": "!", "mixed": "·", "more": " "} if mode == "scratch" else \
+        {"w": "+", "r": "+", "-": "–", "!": "!", "mixed": "·", "more": " "}
+    out = []
+    for row in rows:
+        bits = []
+        if row.get("files") is not None:
+            bits.append(f"{row['files']} file{'s' if row['files'] != 1 else ''}")
+        if row.get("size"):
+            bits.append(human_bytes(row["size"]))
+        if row["mark"] == "mixed":
+            bits.append(", ".join(f"{n} {label[m]}" for m, n in sorted(row.get("marks", {}).items())))
+        elif row.get("why"):
+            bits.append(row["why"])
+        text = f"  {label[row['mark']]} {'  ' * row['depth']}{show_exact(row['path'])}"
+        text += f"  ({'; '.join(bits)})" if bits else ""
+        out.append(f"{paint[row['mark']]}{text}\x1b[0m" if color and paint[row["mark"]] else text)
+    c = counts
+    if mode == "scratch":
+        out.append(f"  {c['w'][0]} writable · {c['r'][0]} read-only · {c['-'][0]} left out ({human_bytes(c['-'][1])})"
+                   f" · {c['!'][0]} always left out")
+    else:
+        out.append(f"  {c['r'][0] + c['w'][0]} in the repository ({human_bytes(c['r'][1] + c['w'][1])}) · "
+                   f"{c['-'][0]} left out ({human_bytes(c['-'][1])}) · {c['!'][0]} always left out")
+    return out
+
+
+SETUP_LEGEND = {"scratch": "w writable (asked before it is copied back) · r read-only · – left out · ! always left out "
+                           "(looks secret, or a .git folder)",
+                "init": "+ in the repository · – left out (.gitignore) · ! always left out (looks secret, or a .git "
+                        "folder)"}
+
+HOPLON_IDENTITY = {"GIT_AUTHOR_NAME": "hoplon", "GIT_AUTHOR_EMAIL": "hoplon@localhost",
+                   "GIT_COMMITTER_NAME": "hoplon", "GIT_COMMITTER_EMAIL": "hoplon@localhost"}
+
+
+def gitignore_line(rel, is_dir):
+    """A .gitignore pattern for exactly this path, anchored to the folder."""
+    esc = re.sub(r"([*?\[\\!#])", r"\\\1", rel)
+    esc = re.sub(r" $", r"\\ ", esc)
+    return "/" + esc + ("/" if is_dir else "")
+
+
+def init_here(folder, rules):
+    """Make the folder a git repository: a .gitignore for what is left out (and every secret-looking file), then one
+    commit of the rest. Returns (who the commit is by, the .gitignore lines added). Refuses, and undoes the
+    repository, if git would commit a file that looks secret."""
+    root = folder.root
+    out = [gitignore_line(rel, is_dir) for m, rel, is_dir in rules if m == "-" and rel]
+    out += [gitignore_line(s, s in folder.secret_dirs) for s in sorted(folder.secret)]
+    out += [gitignore_line(link, False) for link in folder.links]
+    ignore = os.path.join(root, ".gitignore")
+    if os.path.islink(ignore):
+        raise HoplonError(".gitignore here is a symlink: hoplon won't write through it", EXIT_USAGE, "work_refused")
+    had = os.path.exists(ignore)
+    block = ("\n" if had else "") + "# Left out of the repository when hoplon set it up for a work session\n" + \
+        "\n".join(out) + "\n"
+    made_git = False
+    try:
+        if out:
+            with open(ignore, "a", encoding="utf-8") as f:
+                f.write(block)
+        run_git(["init", "-q", "--", root], root)
+        made_git = True
+        run_git(["add", "-A"], root)
+        _, staged = run_git(["ls-files", "-z", "--cached"], root)
+        bad = [p for p in staged.split("\0") if p and any(p == s or p.startswith(s + "/") for s in folder.secret)]
+        if bad:
+            raise HoplonError(f"git would commit {show_exact(bad[0])}, which looks secret: nothing was committed",
+                              EXIT_USAGE, "work_refused")
+        if not [p for p in staged.split("\0") if p]:
+            raise HoplonError("nothing would be committed: the list leaves everything out", EXIT_USAGE, "work_refused")
+        who = {} if run_git(["config", "user.email"], root, ok=(0, 1))[0] == 0 else HOPLON_IDENTITY
+        run_git(["commit", "-q", "--no-verify", "-m", "Initial commit, made by hoplon for a work session"], root,
+                env=who)
+    except BaseException:
+        if made_git:
+            shutil.rmtree(os.path.join(root, ".git"), ignore_errors=True)
+        if out:
+            try:
+                if had:
+                    with open(ignore, "rb+") as f:
+                        f.seek(0, os.SEEK_END)
+                        f.truncate(f.tell() - len(block.encode("utf-8")))
+                else:
+                    os.remove(ignore)
+            except OSError:
+                pass
+        raise
+    return ("hoplon <hoplon@localhost>" if who else None), out
+
+
+class Scratch:
+    """A temporary tree: a private git repository under scratch_home() holding a snapshot of the folder's chosen
+    files, which a work session then copies as it would your own repository. The folder is only ever written by
+    copy_back, which you are asked about first, and only for files marked writable."""
+
+    def __init__(self, home, folder_root, rules, base):
+        self.home, self.folder, self.rules, self.base = home, folder_root, rules, base
+        self.top = os.path.join(home, "tree")
+
+    @classmethod
+    def create(cls, folder, rules):
+        files, dirs = folder.chosen(rules)
+        if not files and not dirs:
+            raise HoplonError("nothing would be in the snapshot: the list leaves everything out", EXIT_USAGE,
+                              "work_refused")
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(folder.root)) or "folder"
+        try:
+            home = os.path.realpath(tempfile.mkdtemp(prefix=f"{name}-", dir=ensure_dir(scratch_home())))
+        except OSError as e:
+            raise HoplonError(f"can't make the temporary tree under {scratch_home()}: {e.strerror or e}", EXIT_USAGE,
+                              "work_refused") from None
+        top = os.path.join(home, "tree")
+        try:
+            os.mkdir(top, 0o700)
+            for rel in files:
+                cls.copy_in(folder.root, top, rel)
+            for d in dirs:      # not looked inside for secrets: as in a sandbox run, a venv's packages aren't
+                for base_dir, subdirs, names in os.walk(os.path.join(folder.root, d)):
+                    subdirs[:] = [s for s in subdirs if not os.path.islink(os.path.join(base_dir, s))]
+                    for n in names:
+                        src = os.path.join(base_dir, n)
+                        if is_plain_file(src):
+                            cls.copy_in(folder.root, top, os.path.relpath(src, folder.root))
+            run_git(["init", "-q", "--", top], home)
+            run_git(["-c", "core.excludesFile=/dev/null", "add", "-A", "--force"], top)
+            run_git(["commit", "-q", "--no-verify", "--allow-empty", "-m",
+                     f"Snapshot of {plain_text(folder.root)} for a work session"], top, env=HOPLON_IDENTITY)
+            base = run_git(["rev-parse", "HEAD"], top)[1].strip()
+            s = cls(home, folder.root, rules, base)
+            with open(os.path.join(home, "scratch.json"), "x", encoding="utf-8") as f:
+                json.dump({"folder": folder.root, "base": base, "pid": os.getpid(), "created": now(),
+                           "rules": [list(r) for r in rules]}, f)
+        except BaseException:
+            shutil.rmtree(home, ignore_errors=True)
+            raise
+        return s
+
+    @staticmethod
+    def copy_in(root, top, rel):
+        dest = os.path.join(top, rel)
+        os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+        shutil.copyfile(os.path.join(root, rel), dest, follow_symlinks=False)
+        if os.stat(os.path.join(root, rel)).st_mode & 0o111:
+            os.chmod(dest, 0o755)
+
+    def writable(self, rel):
+        return mark_of(rel, self.rules) == "w"
+
+    def changes(self, head):
+        """What the work changed: [(status A/M/D, rel, mark)], from the snapshot to head."""
+        _, out = run_git(["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", self.base, head], self.top)
+        words = [w for w in out.split("\0") if w]
+        return [(words[i][0], words[i + 1], "w" if self.writable(words[i + 1]) else "r")
+                for i in range(0, len(words) - 1, 2)]
+
+    def blob(self, commit, rel):
+        """A file's bytes at commit, or None if it isn't there."""
+        r = subprocess.run(["git", *GIT_SAFE, "cat-file", "blob", f"{commit}:{rel}"], cwd=self.top,
+                           env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        return r.stdout if r.returncode == 0 else None
+
+    def target(self, rel):
+        """Where rel is in the folder, if every folder on the way is a real folder inside it (or not there yet)."""
+        path = self.folder
+        for part in rel.split("/")[:-1]:
+            path = os.path.join(path, part)
+            if os.path.islink(path) or (os.path.exists(path) and not os.path.isdir(path)):
+                return None
+        dest = os.path.join(self.folder, rel)
+        return None if os.path.islink(dest) else dest
+
+    def plan(self, head):
+        """What copy_back would do: [(status, rel, what)], what being "copy", "delete" or why it won't."""
+        out = []
+        for status, rel, mark in self.changes(head):
+            if mark != "w":
+                out.append((status, rel, "read-only: not copied"))
+                continue
+            dest = self.target(rel)
+            if dest is None:
+                out.append((status, rel, "a symlink is in the way: not copied"))
+                continue
+            try:
+                with open(dest, "rb") as f:
+                    now_bytes = f.read()
+            except FileNotFoundError:
+                now_bytes = None
+            except OSError as e:
+                out.append((status, rel, f"can't read it in your folder ({e.strerror or e}): not copied"))
+                continue
+            if now_bytes != self.blob(self.base, rel):
+                out.append((status, rel, "you changed it in your folder since the snapshot: not copied"))
+                continue
+            new = self.blob(head, rel) if status != "D" else None
+            if new is not None and looks_secret(new[:READ_CAP].decode("utf-8", "replace")):
+                out.append((status, rel, "the new version looks secret: not copied"))
+                continue
+            out.append((status, rel, "delete" if status == "D" else "copy"))
+        return out
+
+    def copy_back(self, head):
+        """Copy each writable file the work changed into the folder (or delete it), unless you changed it there
+        since the snapshot. Returns plan(head) as done: (done [(status, rel)], skipped [(rel, why)])."""
+        done, skipped = [], []
+        modes = {}
+        _, tree = run_git(["ls-tree", "-r", "-z", head], self.top)
+        for entry in tree.split("\0"):
+            if entry:
+                meta, _, rel = entry.partition("\t")
+                modes[rel] = meta.split()[0]
+        for status, rel, what in self.plan(head):
+            if what not in ("copy", "delete"):
+                skipped.append((rel, what))
+                continue
+            dest = self.target(rel)
+            try:
+                if what == "delete":
+                    os.remove(dest)
+                else:
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    tmp = f"{dest}.hoplon-{secrets.token_hex(4)}"
+                    with open(tmp, "xb") as f:
+                        f.write(self.blob(head, rel))
+                    keep = os.stat(dest).st_mode if os.path.exists(dest) else None
+                    os.chmod(tmp, stat.S_IMODE(keep) if keep is not None else
+                             (0o755 if modes.get(rel) == "100755" else 0o644) & ~current_umask())
+                    os.replace(tmp, dest)
+                done.append((status, rel))
+            except OSError as e:
+                skipped.append((rel, f"could not be written: {e.strerror or e}"))
+        return done, skipped
+
+    def remove(self):
+        shutil.rmtree(self.home, ignore_errors=True)
+
+
+def current_umask():
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
+
+
+def scratch_plan_text(plan):
+    """copy_back's plan for a person: one line per changed file."""
+    sign = {"A": "+", "M": "~", "D": "-"}
+    return [f"  {sign.get(st, st)} {show_exact(rel)}: {what}" for st, rel, what in plan]
+
+
 class Work:
     """A work session in progress: the copy, the task, the approved plan items and the limits."""
 
     def __init__(self, tree, task, steps, seconds, test, home):
         self.tree, self.task, self.steps, self.seconds, self.test = tree, task, steps, seconds, test
         self.home = home            # the Workdir hoplon goes back to when the session ends
+        self.scratch = None         # the temporary tree, when the folder isn't a git repository (Scratch)
+        self.setup = None           # what was chosen then: Folder.offer, for the front end to show
         self.goal = None
         self.items = None           # the approved plan: [{"n", "title", "check", "status", "commit"}]
         self.current = 0            # the item being worked on (0: no plan yet)
@@ -1454,6 +2039,7 @@ class Work:
         return {"branch": self.tree.branch, "base": self.tree.base[:12], "path": self.tree.path,
                 "steps_per_item": self.steps, "time_limit": self.seconds, "test": self.test,
                 "current": self.current, "items": self.items, "role": self.role,
+                "setup": getattr(self, "setup", None),
                 "planner": ({"endpoint": self.planner_ep[0].name, "model": self.planner_ep[0].model}
                             if self.planner_ep else None)}
 

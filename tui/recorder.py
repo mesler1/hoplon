@@ -35,6 +35,7 @@ import base64
 import os
 import re
 import secrets
+import shlex
 import threading
 import time
 
@@ -46,6 +47,22 @@ ALT_ON = re.compile(rb"\x1b\[\?(?:1049|1047|47)h")
 ALT_OFF = re.compile(rb"\x1b\[\?(?:1049|1047|47)l")
 REMOTE_WAIT = 20             # seconds from hoplon-ssh's announcement to the remote shell asking for its key
 
+
+# shellrc's wrappers for a command hoplon-tui runs from a card (pagers off; a plan step also gets no input)
+WRAPPERS = ("__hoplon_run", "__hoplon_batch")
+
+
+def typed_command(line):
+    """The command a history line ran: the command itself, not the wrapper hoplon-tui typed it in."""
+    line = line.strip()
+    if line.split(" ", 1)[0] in WRAPPERS:
+        try:
+            words = shlex.split(line)
+        except ValueError:
+            return line
+        if len(words) == 2:
+            return words[1]
+    return line
 
 class Command:
     def __init__(self, n, started):
@@ -275,7 +292,7 @@ class Recorder:
             c.in_history = len(args) >= 2 and args[1] == "1"
             if c.in_history and len(args) >= 3:
                 try:
-                    c.cmd = base64.b64decode(args[2]).decode("utf-8", "replace").strip()
+                    c.cmd = typed_command(base64.b64decode(args[2]).decode("utf-8", "replace"))
                 except ValueError:
                     c.cmd = ""
             self.commands.append(c)
@@ -329,7 +346,7 @@ class Recorder:
             c.in_history = len(args) >= 2 and args[1] == "1"
             if c.in_history and len(args) >= 3:
                 try:
-                    c.cmd = base64.b64decode(args[2]).decode("utf-8", "replace").strip()
+                    c.cmd = typed_command(base64.b64decode(args[2]).decode("utf-8", "replace"))
                 except ValueError:
                     c.cmd = ""
             self.commands.append(c)
