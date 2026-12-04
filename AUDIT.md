@@ -298,6 +298,33 @@ touch the system, and each part uses only the parts before it.
 | NUL bytes in sandbox commands are refused | `gate.py: Gate.build_sandbox`<br>`sandbox.py: Sandbox.run` | `test_sandbox_runner.TestRun.test_nul_byte_in_command_is_refused` |
 | `trusted_binary` walks ancestors of symlink paths as well as targets | `tools.py: trusted_binary` | `test_audit_claims.TestHardeningFixes.test_trusted_binary_checks_ancestors_of_symlink_path` |
 
+## Findings from the 2026-12-04 audit
+
+The full report is [docs/security-audit-2026-12-04.md](docs/security-audit-2026-12-04.md). Unlike the sections
+above, these rows are findings, not claims: `open` is a finding not yet fixed. Its test, in
+`tests/test_security_findings.py`, is marked `@open_finding`, so the suite passes while it is open and fails once
+a fix makes it pass, until the marker comes off and the row says `fixed`. `untested` is a finding with no test yet.
+`test_security_findings.TestFindingsTable` holds this table and the markers to each other.
+
+| Finding | Issue | State | Kept by | Shown by |
+| --- | --- | --- | --- | --- |
+| H1 | #161 | open | `sandbox.py: Sandbox.masks` | `test_security_findings.TestH1GitHistory.test_h1_a_projects_git_directory_is_hidden_from_sandboxed_runs` |
+| M1 | #162 | open | `base.py: looks_secret`<br>`base.py: redact` | `test_security_findings.TestM1SecretForms.test_m1_json_api_key`<br>`test_security_findings.TestM1SecretForms.test_m1_json_password`<br>`test_security_findings.TestM1SecretForms.test_m1_db_pass`<br>`test_security_findings.TestM1SecretForms.test_m1_basic_auth`<br>`test_security_findings.TestM1SecretForms.test_m1_url_password_with_slash`<br>`test_security_findings.TestM1SecretForms.test_m1_quoted_secret_with_spaces` |
+| M2 | #163 | open | `gate.py: _compile_search_regex` | `test_security_findings.TestM2SearchRegex.test_m2_exponential_patterns_are_refused` |
+| L1 | #164 | untested | `gate.py: Gate.decide` | none |
+| L2 | #164 | untested | `tools.py: find_tool_sets` | none |
+| L3 | #164 | untested | sandbox/run (hook_name_ok) | none |
+| L4 | #164 | untested | sandbox/run (ro_check) | none |
+| L5 | #164 | untested | tools/git/tools.json | none |
+| L6 | #164 | open | `gate.py: Gate.run_user` | `test_security_findings.TestL6RunUser.test_l6_the_gate_refuses_a_write_tool_asked_for_by_a_wrapper` |
+| L7 | #164 | untested | tui/shellrc | none |
+| L8 | #164 | untested | `gate.py: Gate.make_proposal` | none |
+| L9 | #164 | untested | tui/keyproxy.py | none |
+| L10 | #164 | untested | `base.py: Audit.log` | none |
+| L11 | #164 | open | `sandbox.py: coding_refusal` | `test_security_findings.TestL11CodingRefusal.test_l11_a_directory_holding_hoplons_config_or_state_is_refused` |
+| L12 | #164 | untested | several (see the report) | none |
+
 ## Claims with no test
 
-None — every claim above is covered by a test in `tests/`.
+None: every claim above is covered by a test in `tests/`. (The 2026-12-04 findings marked `untested` are
+findings waiting for a test, not claims.)
