@@ -259,6 +259,21 @@ class TestApprovalDisplay(unittest.TestCase):
         self.assertIn("replacement", card.full_text())
         self.assertIn("0755 (executable)", card.full_text())
 
+    def test_a_long_title_wraps_whole_so_one_y_accepts(self):
+        path = "src/" + "/".join(f"very_long_directory_name_{i}" for i in range(6)) + "/module.py"
+        card = C.Card({"id": "p1", "kind": "edit", "path": path, "diff": "@@ -1 +1 @@\n-a\n+b", "reason": "r"})
+        rows = ["".join(t for t, _ in row) for row in card.lines(80)]
+        self.assertFalse(card.cut, rows)                       # nothing left out, so y accepts at once
+        self.assertTrue(rows[1].startswith("╭─ p1"), rows[1])
+        self.assertNotIn("…", rows[1])
+        text = "".join(r.strip("│ ") for r in rows[2:])
+        self.assertIn(path.replace(" ", ""), text.replace(" ", ""))   # every character of the path is there
+        self.assertTrue(all(len(r) == 80 for r in rows[1:]), rows)
+        short = C.Card({"id": "p2", "kind": "edit", "path": "a.txt", "diff": "@@ -1 +1 @@\n-a\n+b"})
+        rows = ["".join(t for t, _ in row) for row in short.lines(80)]
+        self.assertIn("a.txt", rows[1])                         # a title that fits stays in the top line
+        self.assertFalse(short.cut)
+
     def test_the_card_says_whether_the_current_version_is_safe_in_git(self):
         diff = "--- a/x\n+++ b/x\n" + "".join(f"@@ -{i} +{i} @@\n-a\n+b\n" for i in range(40))
         for git, words in (("save", "saves it first (refs/hoplon/saved)"), ("none", "NO WAY BACK")):
@@ -800,7 +815,7 @@ class TestModel(unittest.TestCase):
         self.assertFalse(m.cards["p3"].cut)
         self.assertTrue(m.decide(True))
 
-    def test_a_card_whose_header_is_truncated_sets_cut(self):
+    def test_a_long_path_wraps_whole_and_a_header_that_cant_fit_still_sets_cut(self):
         m = C.Model()
         self.hello(m)
         m.submit("go")
@@ -808,9 +823,12 @@ class TestModel(unittest.TestCase):
         m.handle({"type": "proposal", "id": "p1", "kind": "edit", "origin": "builtin", "tool": "edit_file",
                   "path": long_path, "diff": f"--- a/{long_path}\n+++ b/{long_path}\n@@ -1 +1 @@\n-a\n+b\n"})
         card = m.cards["p1"]
-        text_of(card, 80)
+        shown = text_of(card, 80)
+        self.assertFalse(card.cut)                              # the path is on its own lines, whole
+        self.assertIn("secret_target_config.py", shown)
+        text_of(card, 16)                                       # too narrow even for the short header
         self.assertTrue(card.cut)
-        self.assertFalse(m.decide(True))
+        self.assertFalse(m.decide(True))                        # then y shows it all first
 
     def test_plan_line_and_progress_text_escape_hidden_and_newlines(self):
         line = C.plan_line({"n": 1, "kind": "command", "command": "echo hi\x1b[31m\u202eevil"})
