@@ -274,6 +274,8 @@ class TtyUI(PlainUI):
             eprint(f"  (coding mode) search {_search_label(p.fields)}")
         elif p.kind == "log":
             eprint(f"  (log unlocked) hoplon_log {one_line(str(p.fields.get('mode', 'summary')))[0]}")
+        elif p.kind == "state":
+            eprint("  (hoplon) read this session's settings")
         elif p.kind == "memory_read":
             eprint(f"  (memory) read {one_line(p.fields['scope'])[0]}/{one_line(p.fields['name'])[0]}")
         elif p.kind == "memory" and p.rule == "work_defer":

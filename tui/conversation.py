@@ -967,6 +967,8 @@ class Card(Block):
             k = self.ev.get("kind")
             if k == "memory_read":
                 why = "memory: read-only"
+            elif k == "state":
+                why = "hoplon's settings: read-only"
             elif k == "memory":
                 why = "work session: deferred until session ends"
             elif self.ev.get("work") or k in ("finish", "retry"):

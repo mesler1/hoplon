@@ -117,6 +117,11 @@ much permission and too much autonomy.
 - **Functionality.** Six tools: propose a command, read a file, list a directory, write a
   file, edit a file, propose a plan. No delete, no fetch, no execute on your system. A seventh,
   `run_in_sandbox`, exists only in coding mode with a profile's sandbox (section 5). Tool sets you bless and enable add their tools (below).
+  `hoplon_state` reads this session's own settings (endpoint and model, context use, profile, coding
+  mode, edits and its approved files, the read-only list, the sandbox, skills and tool sets on, a plan or work session) so
+  the model can answer questions about your setup; it runs without asking (rule `state_read`) because
+  none of that is secret: no key, no file contents. It is masked for the endpoint keys even so, and
+  it changes nothing.
 - **Permission.** File tools take relative paths only. `..`, absolute paths and `~` are
   rejected, and each path is walked one component at a time with `O_NOFOLLOW`, so a symlink
   anywhere in it is refused. Reads refuse FIFOs, devices and binary files. New files are

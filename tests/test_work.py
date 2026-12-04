@@ -417,7 +417,7 @@ class WorkTest(FakePodman):
                  + [call("read_file", path="big.txt", reason="r")] * 4 + [reply("NOTES: big.txt is all x"), reply("ok")])
         self.repo({"big.txt": big})
         with FakeAPI(turns) as api:
-            g = self.start(api, context_limit=8000)
+            g = self.start(api, context_limit=9000)
             g.send({"type": "work", "task": "t"})
             self.approve(g)
             self.assertEqual(g.until("done")["reason"], "reply")
@@ -1027,7 +1027,7 @@ class WorkTest(FakePodman):
                  + [call("read_file", path="big.txt", reason="r")] * 4 + [slow(reply("NOTES: slow"), 3)])
         self.repo({"big.txt": big})
         with FakeAPI(turns) as api:
-            g = self.start(api, context_limit=8000)
+            g = self.start(api, context_limit=9000)
             g.send({"type": "work", "task": "t"})
             self.approve(g)
             self.wait_requests(api, 6)
@@ -1500,6 +1500,7 @@ class TestWorkParts(unittest.TestCase):
         self.addCleanup(ui.out.close)
         ui.engine = mock.Mock(work=None, halt=None)
         ui.lines, ui.busy = queue.Queue(), True
+        self.addCleanup(G.Sandbox.stop.clear)           # halt sets it, for every later test in this process
         self.assertFalse(ui.halt("end"))                # an ordinary turn: work_end waits for it
         ui.starting_work = True
         self.assertTrue(ui.halt("end"))

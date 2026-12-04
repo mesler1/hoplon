@@ -116,6 +116,7 @@ AUTO_RULES = {
     "work_step": "finishing or retrying a work item, which only moves the work session along",
     "log_read": "log access unlocked for this session (:log unlock / /log unlock)",
     "memory_read": "reading a memory you already blessed",
+    "state_read": "reading hoplon's own settings for this session (hoplon_state), which hold no secrets",
     "work_defer": "deferring a proposed memory until the work session ends (nothing written yet)",
 }
 
@@ -158,6 +159,7 @@ PROPOSAL_KINDS = {k.name: k for k in (       # every kind of proposal there is; 
     Kind("finish", "finish_item", "build_finish", "perform_finish", rules=("work_step",)),
     Kind("retry", "retry_item", "build_retry", "perform_retry", rules=("work_step",)),
     Kind("log", "hoplon_log", "build_log", "perform_log", "model", ("log_read",), bulk=True),
+    Kind("state", "hoplon_state", "build_state", "perform_state", "model", ("state_read",), bulk=True),
     Kind("memory_read", "read_memory", "build_memory_read", "perform_memory_read", "model", ("memory_read",), bulk=True),
     Kind("memory", "propose_memory", "build_memory", "perform_memory", "edit", ("work_defer",)),
     Kind("external", None, "build_external", "perform_external", bulk=True, answered=True, origin=None),
@@ -497,7 +499,7 @@ class Gate:
         if name == "run_in_sandbox":
             return 1 if self.box and self.box.network else 0
         return {"propose_command": 2, "read_file": 0, "list_dir": 0, "search_files": 0, "hoplon_log": 0,
-                "read_memory": 0, "propose_memory": 1, "write_file": 1, "edit_file": 1}.get(name)
+                "read_memory": 0, "hoplon_state": 0, "propose_memory": 1, "write_file": 1, "edit_file": 1}.get(name)
 
     def shows_cost(self):
         """Is the model told each tool's cost, and which route to prefer? Where someone decides what runs, outside a
@@ -1183,6 +1185,8 @@ class Gate:
             return "log_read" if getattr(self, "log_unlocked", False) else None
         if k == "memory_read":
             return "memory_read" if self.ui.performs else None
+        if k == "state":
+            return "state_read"
         if k == "memory":
             return "work_defer" if self.work else None
         if k == "search":
@@ -1628,6 +1632,18 @@ class Gate:
                        chars=len(out), redacted=counts,
                        **{k: p.fields[k] for k in ("origin", "panel", "function", "source") if k in p.fields})
         return f"{status}" + (f":\n{external_block(p.fields['tool'], clip(out))}" if out else "")
+
+    def build_state(self, pid, call_id, args, reason, name):
+        if set(args) - {"reason"}:
+            raise ValueError("hoplon_state takes only reason")
+        return Proposal(pid, "state", call_id, reason=reason)
+
+    def perform_state(self, p):
+        text = json.dumps(self.state_info(), indent=1, ensure_ascii=False, default=str)
+        red, _ = redact(text, self.secrets())
+        self.audit.log("state_read", id=p.id, chars=len(red))
+        self.ui.result(p, "ok", f"read hoplon's settings ({len(red)} chars)")
+        return red
 
     def perform_log(self, p):
         f = p.fields

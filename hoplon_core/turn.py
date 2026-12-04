@@ -102,6 +102,15 @@ HOPLON_LOG_TOOL = _tool(
      "limit": {"type": "integer", "description": "Max entries in recent mode (1..50, default 20)."},
      "reason": _REASON}, ["reason"])
 
+STATE_TOOL = _tool(
+    "hoplon_state",
+    "Read hoplon's own settings for this session: the endpoint and model, how full the context is, the profile, "
+    "coding mode, edits (and the files further edits apply to without asking), the sandbox, skills and tool sets "
+    "that are on, an approved plan, and a work session in progress or waiting to be merged. Use it to answer the "
+    "user's questions about their setup instead of guessing. It runs without asking and never holds keys. You "
+    "can't change any of it; say which command the user would use (such as /edits, /network, /model or /profile).",
+    {"reason": _REASON}, ["reason"])
+
 MEMORY_READ_TOOL = _tool(
     "read_memory",
     "Read one blessed memory listed under '# Memories'. Memory is read-only context only; call this only when an "
@@ -982,9 +991,9 @@ class Engine(Gate):
                      + ([MEMORY_PROPOSE_TOOL] if self.ui.performs else []))
         if self.work:       # the copy only: nothing for the real system, and the work session's own plan
             return ([t for t in TOOLS if t["function"]["name"] not in ("propose_command", "propose_plan")]
-                    + [RUN_TOOL, WORK_PLAN_TOOL, FINISH_TOOL] + mem_tools
+                    + [RUN_TOOL, WORK_PLAN_TOOL, FINISH_TOOL, STATE_TOOL] + mem_tools
                     + ([RETRY_TOOL] if self.work.role == "review" else []))
-        tools = (TOOLS + mem_tools
+        tools = (TOOLS + [STATE_TOOL] + mem_tools
                  + ([RUN_TOOL, SAMPLES_TOOL] if self.can_run() else [])
                  + ([SKILLS_TOOL] if self.can_suggest_skills() else [])
                  + ([HOPLON_LOG_TOOL] if self.log_unlocked and self.ui.performs else [])
@@ -1148,6 +1157,31 @@ class Engine(Gate):
                     size = None
                 ep.listed_size(size)
         return ep.context_limit
+
+    def state_info(self):
+        """What hoplon_state tells the model: this session's settings, as hello and the front ends' commands show
+        them. Nothing secret is in it (no key, no file contents); it is masked for the endpoint keys even so."""
+        p, w = self.profile, self.work
+        return {
+            "hoplon": VERSION, "runs": self.runs_in or "directly on this machine, not in a container",
+            "project": self._project_root(), "session": self.session.id, "resumed": bool(self.session.resumed),
+            "endpoint": self.endpoint.info(), "context": self.context_info(),
+            "profile": {"name": p.name, "description": p.description} if p else None,
+            "coding": {"on": bool(self.session.coding), "from": self.coding_from if self.session.coding else None},
+            "edits": self.edits_info(),
+            "read_only": self.read_only_info(),
+            "live_command_time_limit_s": self.live_limit(),
+            "sandbox": self.box.info() if self.box else None,
+            "sandbox_runs_available": bool(self.box and self.can_run()),
+            "skills_on": [s.name for s in self.skills],
+            "tool_sets_on": [t.name for t in self.tool_sets],
+            "memories_blessed": len(self.blessed_memories()),
+            "log_unlocked": bool(self.log_unlocked),
+            "plan": ({"goal": self.plan["goal"], "steps": [{k: st.get(k) for k in ("n", "kind", "status")}
+                                                            for st in self.plan["steps"]]} if self.plan else None),
+            "work_session": dict(w.info(), task=w.task, minutes_left=max(0, int(w.left() // 60))) if w else None,
+            "work_waiting_to_merge": ({"branch": self.merge_ready["branch"]} if self.merge_ready else None),
+        }
 
     def context_info(self):
         """What the context gauge shows: used, limit, and where the limit came from (setting, model list or default;
