@@ -1,0 +1,141 @@
+{
+  "name": "account",
+  "description": "Your own account on this host: your user and group IDs, your groups, your home directory's space and your disk quota (read-only)",
+  "search": [
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin"
+  ],
+  "tools": {
+    "id": {
+      "describe": "your user, primary group and every group you belong to, with their numeric IDs (id)",
+      "usage": [
+        "One line: uid=N(name) gid=N(group) groups=N(name),N(name),...",
+        "Groups come from the host's name service (files, LDAP or AD through sssd), as the system sees them now; a group added since you logged in shows here but not in your running processes until you log in again."
+      ],
+      "argv": [
+        "id"
+      ],
+      "access": "read",
+      "network": "none",
+      "max_output": 16384,
+      "min_interval": 1,
+      "cache": 60
+    },
+    "groups": {
+      "describe": "the names of the groups you belong to, space separated (id -Gn)",
+      "argv": [
+        "id",
+        "-Gn"
+      ],
+      "access": "read",
+      "network": "none",
+      "max_output": 16384,
+      "min_interval": 1,
+      "cache": 60
+    },
+    "home_space": {
+      "describe": "size, used and free space of the filesystem holding your home directory, or a directory in it (df -h)",
+      "usage": [
+        "dir: ~ for your home itself, or a directory under it such as ~/projects.",
+        "This is the filesystem's space, shared with everyone on it; your own limit is in quota."
+      ],
+      "argv": [
+        "df",
+        "-h",
+        "--output=source,fstype,size,used,avail,pcent,target",
+        "--",
+        "{dir}"
+      ],
+      "params": {
+        "dir": {
+          "path": {
+            "under": [
+              "~/"
+            ]
+          },
+          "describe": "~ or a directory under it"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "timeout": 20,
+      "max_output": 4096,
+      "min_interval": 1,
+      "cache": 30
+    },
+    "home_inodes": {
+      "describe": "how many files the filesystem holding your home can hold, and how many are used (df -i)",
+      "argv": [
+        "df",
+        "-h",
+        "--output=source,itotal,iused,iavail,ipcent,target",
+        "--",
+        "{dir}"
+      ],
+      "params": {
+        "dir": {
+          "path": {
+            "under": [
+              "~/"
+            ]
+          },
+          "describe": "~ or a directory under it"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "timeout": 20,
+      "max_output": 4096,
+      "min_interval": 1,
+      "cache": 30
+    },
+    "space": {
+      "describe": "size, used and free space of the filesystem holding any directory, such as /scratch or /tmp (df -h)",
+      "argv": [
+        "df",
+        "-h",
+        "--output=source,fstype,size,used,avail,pcent,target",
+        "--",
+        "{dir}"
+      ],
+      "params": {
+        "dir": {
+          "path": {
+            "under": [
+              "/"
+            ]
+          },
+          "describe": "an absolute path, or ~ for your home"
+        }
+      },
+      "access": "read",
+      "network": "none",
+      "timeout": 20,
+      "max_output": 4096,
+      "min_interval": 1,
+      "cache": 30
+    },
+    "quota": {
+      "describe": "your disk quotas on every filesystem that has them: used, soft limit, hard limit, grace, for space and files (quota -s -w)",
+      "usage": [
+        "A * after a number means you are over that limit. Exit code 1 can mean you are over a quota, not that the command failed.",
+        "Nothing printed means no quotas are set for you (or none this command can see).",
+        "For Lustre, use the lustre tool set's quota tools; GPFS and others have their own commands."
+      ],
+      "argv": [
+        "quota",
+        "-s",
+        "-w"
+      ],
+      "access": "read",
+      "network": [
+        "the file server of a home on NFS (rpc.rquotad)"
+      ],
+      "timeout": 30,
+      "max_output": 16384,
+      "min_interval": 2,
+      "cache": 30
+    }
+  }
+}

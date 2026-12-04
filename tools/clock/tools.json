@@ -1,0 +1,25 @@
+{
+  "name": "clock",
+  "description": "The current date and time on this host, local and UTC (read-only)",
+  "search": ["/usr/local/bin", "/usr/bin", "/bin"],
+  "tools": {
+    "now": {
+      "describe": "the current local date and time, with the time zone, weekday, ISO week and day of the year (date)",
+      "usage": ["One line, for example: 2026-12-04 14:03:27 EST (UTC-05:00) Friday, ISO week 49, day 338"],
+      "argv": ["date", "+%Y-%m-%d %H:%M:%S %Z (UTC%:z) %A, ISO week %V, day %j"],
+      "access": "read",
+      "network": "none",
+      "max_output": 1024,
+      "min_interval": 0
+    },
+    "utc": {
+      "describe": "the current date and time in UTC, and as seconds since 1970 (date -u)",
+      "usage": ["One line, for example: 2026-12-04T19:03:27Z Friday, epoch 1796410007"],
+      "argv": ["date", "-u", "+%Y-%m-%dT%H:%M:%SZ %A, epoch %s"],
+      "access": "read",
+      "network": "none",
+      "max_output": 1024,
+      "min_interval": 0
+    }
+  }
+}

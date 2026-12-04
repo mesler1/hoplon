@@ -98,7 +98,10 @@ skills/security-review/     a checklist the model applies to its own proposals
 skills/agent-audit/         audit an agent platform against OWASP AISVS, step by step
 skills/hpc/                 a shared cluster: login nodes, modules, file systems (any scheduler)
 skills/slurm/               generic Slurm: srun/sbatch, batch scripts, job arrays, failed jobs
+tools/account/              read-only account tools: your id and groups, home space and inodes, quota
+tools/clock/                read-only date and time: local and UTC
 tools/git/                  read-only Git tools: status, branches, log, diff, show
+tools/lustre/               read-only Lustre tools: mounts, lfs df (space, inodes), lfs quota (your own)
 tools/man/                  read-only manual page tools: man -k, man -f, man [section] page
 tools/slurm/                read-only Slurm tools: sinfo, squeue, scontrol show, sacct
 tools/systemd/              read-only systemd tools: systemctl status/list/failed/timers, journalctl
