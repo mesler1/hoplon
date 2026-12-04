@@ -3,7 +3,7 @@
 # PlainUI, TtyUI and JsonUI present proposals; Repl is the terminal REPL and run_json the JSON Lines protocol;
 # FRONT_COMMANDS is the table of commands both have. Also the editor review, the pager, and main.
 #
-# Uses: base, images, tools, sandbox, config, leftovers, gate, turn
+# Uses: base, files, images, tools, sandbox, config, leftovers, gate, turn
 
 # --------------------------------------------------------------------------
 # Front ends
@@ -370,6 +370,9 @@ class TtyUI(PlainUI):
                 continue
             else:
                 head = f"Call {p.kind}?"
+            if p.kind in ("edit", "write") and git_card(f):      # above the diff, where it can't be missed
+                first, _, rest = head.partition("\n")
+                head = first + git_card(f) + ("\n" + rest if rest else "")
             self.out.write(f"\n\033[1m[{p.id}] {tagged(p.kind, f)}{p.kind}\033[0m — {one_line(f.get('reason', ''))[0]}\n"
                            f"{head}\n")
             self.out.flush()
@@ -382,8 +385,17 @@ class TtyUI(PlainUI):
         state = ev["state"]
         if state == "started":
             test = f"test command: {show_exact(ev['test'])}" if ev["test"] else "no test command"
-            eprint(f"hoplon: work session on branch {ev['branch']}, a copy of your last commit ({ev['base'][:7]}). "
-                   f"Your own files are not touched.\n  limits: {ev['steps_per_item']} model steps per plan item, "
+            su = ev.get("setup")
+            if su and su.get("mode") == "scratch":
+                where = (f"a temporary tree: a snapshot of {show_exact(su['folder'])}. Your folder is not touched "
+                         "until you copy work back")
+            else:
+                where = f"a copy of your last commit ({ev['base'][:7]}). Your own files are not touched"
+            eprint(f"hoplon: work session on branch {ev['branch']}, {where}."
+                   + ("".join("\n" + ln for ln in setup_lines(su["rows"], su["counts"], su["mode"],
+                                                                color=sys.stderr.isatty()))
+                      if su else "")
+                   + f"\n  limits: {ev['steps_per_item']} model steps per plan item, "
                    f"{ev['time_limit'] // 60} min without you; {test}. :work end stops it."
                    + (f"\n  plans with {one_line(ev['planner']['model'])[0]} on endpoint "
                       f"{one_line(ev['planner']['endpoint'])[0]}" if ev.get("planner") else ""))
@@ -405,6 +417,13 @@ class TtyUI(PlainUI):
             if ev["unfinished"]:
                 eprint(f"  changes not yet finished were committed as {ev['unfinished']}")
             eprint(f"  branch {ev['branch']}:\n" + margin("\n".join(ev["commits"]) + "\n" + ev["stat"]))
+            sc = ev.get("scratch")
+            if sc:
+                eprint(f"  in the temporary tree; copying back into {show_exact(sc['folder'])} would do this:\n"
+                       + "\n".join(scratch_plan_text([(p["status"], p["path"], p["what"]) for p in sc["plan"]]))
+                       + "\n  :merge copies it back (:merge diff to look first). To look yourself:\n"
+                       + "\n".join(f"    {c}" for c in ev["commands"]))
+                return
             eprint("  :merge merges it into your branch (:merge diff to look first), or yourself:\n"
                    + "\n".join(f"    {c}" for c in ev["commands"]))
 
@@ -466,6 +485,9 @@ def plan_choice(p, msg):
 HALT = object()     # put in JsonUI.lines to wake a read() when a turn is asked to stop
 
 
+INSPECT = ("trace", "system", "audit")      # what was sent and logged: answered even while hoplon is busy
+
+
 class JsonUI:
     """JSON Lines over stdio for wrappers and TUIs."""
     performs = True
@@ -475,11 +497,13 @@ class JsonUI:
         self.queue = []          # attachments waiting for the next user message
         self.engine = None
         self.lines = None        # stdin's lines, read by a thread of their own once reading starts
+        self.looking = None      # ... and of those, the ones that only look, read during a reply (see look)
         self.busy = False        # a turn is going on (run_json sets it, under lock)
         self.starting_work = False   # that turn is starting a work session (it may not be on yet)
         self.lock = threading.Lock()
         self._write_lock = threading.Lock()
         self.again = []          # messages read while a stop came in, handled next
+        self.remote = False      # run_json sets it: the commands answered while busy need it
 
     def emit(self, ev):
         line = json.dumps(ev, ensure_ascii=False) + "\n"
@@ -644,12 +668,14 @@ class JsonUI:
                 self.queue_attach(msg)
             elif t == "attach_image":
                 self.queue_image(msg)
-            elif t in ("trace", "system", "audit"):
+            elif t in INSPECT:
                 inspect(self.engine, self, msg)
             elif t in ("shell_run", "shell_run_exit"):
                 log_shell_event(self.engine, self, msg)
             elif t == "stop":
                 self.error("nothing is running in the sandbox", "not_running")
+            elif self.answer_now(msg):
+                pass
             else:
                 self.error(f"'{t}' is not allowed while proposals are pending", "busy")
         for p in waiting.values():
@@ -718,13 +744,46 @@ class JsonUI:
                 continue
             if t == "work_end" and self.halt("end"):
                 continue
+            if self.busy and self.looks(msg):
+                self.looking.put(msg)       # answered on a thread of its own: one that waits never delays a stop
+                continue
             self.lines.put(line)
         self.halt("end")
         self.lines.put("")
 
+    def looks(self, msg):
+        """A message that only reads (INSPECT, or a FrontCommand form it .looks calls so): answered even while busy."""
+        t = msg.get("type") if isinstance(msg, dict) else None
+        c = FRONT_COMMANDS.get(t)
+        return self.engine is not None and (t in INSPECT or c is not None and c.check(msg) and c.looks(msg))
+
+    def look(self):
+        """Answer, in order, what listen() read during a reply that only looks."""
+        while True:
+            self.answer_now(self.looking.get())
+
+    def answer_now(self, msg):
+        """A message that only reads, answered at once: during a reply (on look's thread) or in a wait for decisions.
+        True if it was one. What it reads may be changing as it reads; if that goes wrong, it asks again for after
+        the reply instead of ending hoplon."""
+        if not self.looks(msg):
+            return False
+        t = msg["type"]
+        c = FRONT_COMMANDS.get(t)
+        try:
+            if c is None:
+                inspect(self.engine, self, msg)
+            else:
+                json_command(c, self.engine, self, msg, self.remote)
+        except Exception as err:        # noqa: BLE001 -- a snapshot taken mid-change; never fatal
+            self.error(f"{t} could not be read while hoplon is busy ({type(err).__name__}); "
+                       "ask again when the reply ends", "busy")
+        return True
+
     def start_listening(self):
         if self.lines is None:
-            self.lines = queue.Queue()
+            self.lines, self.looking = queue.Queue(), queue.Queue()
+            threading.Thread(target=self.look, daemon=True).start()
             threading.Thread(target=self.listen, daemon=True).start()
 
     def read(self):
@@ -876,10 +935,12 @@ class FrontCommand:
     forms; bad: the JSON error when check fails. reply: the reply's type, when it isn't the name. ask: REPL only,
     (engine, fields) -> fields, or None to stop: it asks what hoplon-tui asks before sending. partial: the REPL
     shows the reply even when the action reported a problem, and both front ends show the problem after the reply,
-    not before."""
-    def __init__(self, name, words, check, act, show, usage, bad="", reply="", ask=None, partial=False):
+    not before. looks: fields -> True if that form only reads, so hoplon answers it even while it is busy with a
+    reply (see JsonUI.answer_now)."""
+    def __init__(self, name, words, check, act, show, usage, bad="", reply="", ask=None, partial=False, looks=None):
         self.name, self.words, self.check, self.act, self.show = name, words, check, act, show
         self.usage, self.bad, self.reply, self.ask, self.partial = usage, bad, reply or name, ask, partial
+        self.looks = looks or (lambda m: False)
 
 
 def on_off(text, empty=None):
@@ -908,14 +969,47 @@ def merge_act(e, m, front):
     if not (r := e.merge_ready):
         raise HoplonError("no work session's branch is waiting: none ended with commits, or it is merged", EXIT_USAGE,
                           "merge")
+    sc = r.get("scratch")
+    protected = lambda names: e.read_only_among(names, r.get("sub", "."))    # noqa: E731
+    if sc and m.get("diff"):
+        plan = scratch_plan_text(sc.plan(r["head"], protected))
+        text = run_git(["log", "-p", "--stat", "--no-ext-diff", "--no-textconv", "--reverse",
+                        f"{sc.base}..{r['head']}"], sc.top)[1]
+        return {"branch": r["branch"], "diff": f"Copying back into {sc.folder}:\n" + "\n".join(plan) + "\n\n"
+                + text[:2_000_000]}
+    if sc:
+        done, skipped = sc.copy_back(r["head"], protected)
+        e.merge_ready = None
+        kept = None
+        if skipped:
+            kept = sc.top
+        else:
+            sc.remove()
+        e.audit.log("work_copy_back", folder=sc.folder, copied=[rel for _, rel in done],
+                    skipped=[rel for rel, _ in skipped], kept=kept)
+        return {"branch": r["branch"], "folder": sc.folder, "copied": [[st, rel] for st, rel in done],
+                "skipped": [[rel, why] for rel, why in skipped], "kept": kept}
     if m.get("diff"):
         text = run_git(["log", "-p", "--stat", "--no-ext-diff", "--no-textconv", "--reverse", f"HEAD..{r['head']}"],
                        r["top"])[1]
         return {"branch": r["branch"], "diff": text[:2_000_000] or "(your branch already has all of it)\n"}
-    into, commit = merge_work(r["top"], r["branch"], r["head"])
+    into, commit = merge_work(r["top"], r["branch"], r["head"], protected=protected)
     e.merge_ready = None
     e.audit.log("work_merge", branch=r["branch"], into=into, commit=commit)
     return {"branch": r["branch"], "merged": into, "commit": commit}
+
+
+def copy_back_lines(r):
+    """What :merge did with a temporary tree's work: copied into your folder, and what it left."""
+    sign = {"A": "+", "M": "~", "D": "-"}
+    out = [f"copied {len(r['copied'])} file{'s' if len(r['copied']) != 1 else ''} into {show_exact(r['folder'])}"
+           + (":" if r["copied"] else "")]
+    out += [f"  {sign.get(st, st)} {show_exact(rel)}" for st, rel in r["copied"]]
+    if r["skipped"]:
+        out.append(f"not copied ({len(r['skipped'])}):")
+        out += [f"  {show_exact(rel)}: {one_line(why)[0]}" for rel, why in r["skipped"]]
+        out.append(f"the temporary tree stays at {show_exact(r['kept'])}, with the work on {one_line(r['branch'])[0]}")
+    return out
 
 
 def profile_show(e, m, r):
@@ -958,6 +1052,27 @@ def edits_act(e, m, front):
     if m.get("mode") is not None:
         e.set_edits(m["mode"], front.source)
     return e.edits_info()
+
+
+def readonly_words(t):
+    w = t.split(None, 1)
+    return {} if not w else {"add": w[1].strip()} if w[0] == "add" and len(w) == 2 else None
+
+
+def readonly_act(e, m, front):
+    added = e.add_read_only(m["add"], front.source) if m.get("add") else None
+    return dict(e.read_only_info(), **({"added": added} if added else {}))
+
+
+def readonly_show(e, m, r):
+    lines = [f"added {one_line(r['added'])[0]} to {READ_ONLY_FILE}"] if r.get("added") else []
+    rules = r.get("rules") or []
+    if not rules:
+        return lines + [f"read-only: nothing yet besides {READ_ONLY_FILE} itself (:readonly add PATTERN adds one; "
+                        "patterns as in .gitignore; your profile's read_only adds more)"]
+    return lines + ["read-only (the model can't edit or write these, sandboxed runs see them read-only, and a work "
+                    "session that changed one isn't merged):"] + [
+        f"  {one_line(x['pattern'])[0]}  ({one_line(x['source'])[0]})" for x in rules]
 
 
 def edits_show(e, m, r):
@@ -1390,25 +1505,35 @@ FRONT_COMMANDS = {c.name: c for c in [
                  lambda m: (m.get("mode") is None or m["mode"] in EDITS_MODES)
                  and (m.get("reset") is None or isinstance(m["reset"], bool)),
                  edits_act, edits_show, ":edits, :edits ask, :edits approved-files or :edits reset",
-                 "edits takes 'mode': \"ask\" or \"approved-files\", and/or 'reset': true"),
+                 "edits takes 'mode': \"ask\" or \"approved-files\", and/or 'reset': true",
+                 looks=lambda m: not m.get("reset") and m.get("mode") is None),
+    FrontCommand("readonly", readonly_words,
+                 lambda m: m.get("add") is None or (isinstance(m["add"], str) and m["add"].strip() != ""),
+                 readonly_act, readonly_show, ":readonly or :readonly add PATTERN",
+                 "readonly takes nothing to list, or 'add': a pattern, as a .gitignore line",
+                 looks=lambda m: m.get("add") is None),
     FrontCommand("network", lambda t: on_off(t, {}), lambda m: m.get("on") is None or isinstance(m["on"], bool),
                  network_act, lambda e, m, r: [box_line(e) if e.box else "no sandbox: the profile has no 'sandbox'"],
-                 ":network, :network on or :network off", "network needs 'on': true or false, or nothing to ask"),
+                 ":network, :network on or :network off", "network needs 'on': true or false, or nothing to ask",
+                 looks=lambda m: m.get("on") is None),
     FrontCommand("fixtures", fixtures_words, fixtures_check, fixtures_act, lambda e, m, r: fixtures_lines(r),
                  ":fixtures, :fixtures add FILE…, :fixtures use, :fixtures drop or :fixtures clear",
                  "fixtures takes 'action' (add with 'paths' and 'cwd', use with the listing's 'digest', drop or "
-                 "clear), or nothing to list", ask=fixtures_ask),
+                 "clear), or nothing to list", ask=fixtures_ask,
+                 looks=lambda m: not m.get("action")),
     FrontCommand("leftovers", lambda t: {"": {}, "clean": {"action": "clean"}}.get(t),
                  lambda m: m.get("action") in (None, "clean") and isinstance(m.get("ids") or [], list)
                  and all(isinstance(x, str) and x for x in m.get("ids") or [])
                  and (m.get("action") == "clean") == bool(m.get("ids")),
                  leftovers_act, leftovers_show, ":leftovers or :leftovers clean",
-                 "leftovers takes nothing to list, or 'action': 'clean' with the listing's 'ids'", ask=leftovers_ask),
+                 "leftovers takes nothing to list, or 'action': 'clean' with the listing's 'ids'", ask=leftovers_ask,
+                 looks=lambda m: not m.get("action")),
     FrontCommand("not_secret", not_secret_words, not_secret_check, not_secret_act, not_secret_show,
                  ":not_secret PATH…", "not_secret needs 'marks': a list of {'path', 'sha256'} from file events",
                  ask=not_secret_ask, partial=True),
     FrontCommand("skills", nothing, lambda m: True, lambda e, m, front: {"skills": e.skill_rows()},
-                 lambda e, m, r: skill_lines(r["skills"], mark=True) or ["no skills found"], ":skills", ""),
+                 lambda e, m, r: skill_lines(r["skills"], mark=True) or ["no skills found"], ":skills", "",
+                 looks=lambda m: True),
     FrontCommand("skill", named_on_off, lambda m: isinstance(m.get("name"), str) and isinstance(m.get("on"), bool),
                  switch("skill", "skills", "the profile's, default_skills and -k", turn_skill,
                         lambda e: e.skill_rows()),
@@ -1417,7 +1542,7 @@ FRONT_COMMANDS = {c.name: c for c in [
                  ":skill NAME on|off", "skill needs 'name' and 'on': true or false", reply="skills"),
     FrontCommand("tool_sets", nothing, lambda m: True,
                  lambda e, m, front: {"tool_sets": e.tool_set_rows()},
-                 lambda e, m, r: tool_set_lines(r["tool_sets"]), ":tool_sets", ""),
+                 lambda e, m, r: tool_set_lines(r["tool_sets"]), ":tool_sets", "", looks=lambda m: True),
     FrontCommand("tool_set", named_on_off,
                  lambda m: isinstance(m.get("name"), str) and isinstance(m.get("on"), bool),
                  switch("tool set", "tool_sets", "the profile's and default_tools",
@@ -1433,12 +1558,13 @@ FRONT_COMMANDS = {c.name: c for c in [
                  "profile takes 'save': true (and 'name') or 'reload': true", partial=True),
     FrontCommand("merge", lambda t: {"": {}, "diff": {"diff": True}}.get(t),
                  lambda m: m.get("diff") is None or isinstance(m["diff"], bool), merge_act,
-                 lambda e, m, r: [exact(r["diff"])[0]] if "diff" in r else
+                 lambda e, m, r: [exact(r["diff"])[0]] if "diff" in r else copy_back_lines(r) if "copied" in r else
                  [f"merged {one_line(r['branch'])[0]} into {one_line(r['merged'])[0]} ({r['commit']}), and deleted it"],
                  ":merge, or :merge diff to look first", "merge takes 'diff': true or nothing"),
     FrontCommand("panels", nothing, lambda m: True, lambda e, m, front: {"panels": panel_rows(e.cfg), "home": os.path.join(e.cfg.home, "panels")},
-                 lambda e, m, r: panel_lines(r["panels"]), ":panels", ""),
-    FrontCommand("models", nothing, lambda m: True, models_act, models_show, ":models", partial=True),
+                 lambda e, m, r: panel_lines(r["panels"]), ":panels", "", looks=lambda m: True),
+    FrontCommand("models", nothing, lambda m: True, models_act, models_show, ":models", partial=True,
+                 looks=lambda m: True),
     FrontCommand("model", lambda t: {"model": t} if t else None, lambda m: isinstance(m.get("model"), str),
                  model_act, lambda e, m, r: [f"model: {one_line(e.endpoint.shown_model())[0]} from your next message"],
                  ":model NAME (:model alone shows it)", "model needs 'model': a name from the models message"),
@@ -1449,14 +1575,16 @@ FRONT_COMMANDS = {c.name: c for c in [
                  ":clear", "", reply="cleared"),
     FrontCommand("compact", compact_words, compact_check, compact_act,
                  compact_show, ":compact, :compact -e, :compact auto [N|off]",
-                 "compact takes optional 'edit': true or 'auto': 'show'|false|20-95", reply="compacted"),
+                 "compact takes optional 'edit': true or 'auto': 'show'|false|20-95", reply="compacted",
+                 looks=lambda m: m.get("auto") == "show"),
     FrontCommand("log", log_words, lambda m: m.get("unlocked") is None or isinstance(m.get("unlocked"), bool),
                  log_act, log_show, ":log, :log unlock or :log lock",
-                 "log takes optional 'unlocked': true or false"),
+                 "log takes optional 'unlocked': true or false",
+                 looks=lambda m: m.get("unlocked") is None),
     FrontCommand("memory", memory_words, memory_check, memory_act, memory_show,
                  ":memory, :memory show SCOPE/NAME, :memory edit SCOPE/NAME or :memory forget SCOPE/NAME",
                  "memory takes nothing to list, or 'action' (show, save with 'text', forget) with 'scope' and 'name'",
-                 ask=memory_ask),
+                 ask=memory_ask, looks=lambda m: m.get("action") in (None, "show")),
 ]}
 
 
@@ -1606,6 +1734,21 @@ def sandbox_work_host():
     return one_line(os.environ.get("HOPLON_SANDBOX_WORK_HOST", "").strip())[0]
 
 
+GIT_SAVE_LINE = ("git doesn't have this file as it is: approving first saves its current version on "
+                 "refs/hoplon/saved (your branch, staged changes and files are untouched)")
+GIT_NONE_LINE = ("NOT IN GIT: this folder isn't a git repository, so no copy of the current version is kept. "
+                 "If this change is wrong, there is NO WAY BACK.")
+
+
+def git_card(f):
+    """The edit card's line on whether the current version is safe in git, or ""."""
+    if f.get("git") == "save":
+        return "\n  " + GIT_SAVE_LINE
+    if f.get("git") == "none":
+        return "\n  \033[1;31m[!] " + GIT_NONE_LINE + "\033[0m"
+    return ""
+
+
 class Repl:
     def __init__(self, engine):
         self.e = engine
@@ -1685,6 +1828,8 @@ class Repl:
         else:
             print("  sandbox/run hoplon runs hoplon in a podman sandbox instead, but that is not a supported way to run it "
                   "(see docs/sandbox.md)")
+        if proc_hidden() is False:
+            print(f"  [!] {PROC_VISIBLE}")
         if self.e.box:
             print("  profile sandbox: " + box_line(self.e))
             info = self.e.box.info()
@@ -1699,6 +1844,7 @@ class Repl:
                         print("  module variables:  " + ", ".join(one_line(v)[0] for v in vars_))
                     for p, why in info.get("module_skipped") or []:
                         print(f"  module skipped:    {one_line(p)[0]} ({one_line(why)[0]})")
+                print("  it writes only its throwaway copy of the project and its own /tmp, nothing else of yours")
                 print("  :sandbox shell opens an interactive shell in it (throwaway copy, secrets hidden)")
 
     def run(self):
@@ -1771,6 +1917,41 @@ class Repl:
             after = getattr(getattr(self.e, "client", None), "exchanges", 0)
             self.turns.append([before + 1, after] if after > before else None)
             self.review_pending_memories()
+
+    def work_setup(self, why, offers):
+        """A work session in a folder that isn't a git repository: show what each way would hold, let the list be
+        edited, and return the setup to start with, or None if you cancel."""
+        print(f"[{why}]")
+        mode = "scratch"
+        while True:
+            o = offers[mode]
+            name = "temporary tree" if mode == "scratch" else "git here"
+            print(f"\n{name} for {show_exact(o['folder'])}  ({SETUP_LEGEND[mode]})")
+            for line in setup_lines(o["rows"], o["counts"], mode, color=sys.stdout.isatty()):
+                print(line)
+            if mode == "scratch" and not o["writable"]:
+                print("  nothing is writable yet: [e]dit the list and mark with w what the work may change")
+            try:
+                ans = input(("[s]tart with a temporary tree, use [g]it here instead" if mode == "scratch" else
+                             "[s]tart: git init here and commit, use a [t]emporary tree instead")
+                            + ", [e]dit the list, or [c]ancel? ").strip().lower()
+            except EOFError:
+                return None
+            if ans in ("g", "t"):
+                mode = "init" if ans == "g" else "scratch"
+            elif ans == "e":
+                text = edit_text(o["list"], f"work session: {name} for {o['folder']}", "the list",
+                                 "leave it as it was")
+                if text:
+                    try:
+                        offers[mode] = Folder(o["folder"], self.e.box, self.e.secrets()).offer(mode, text + "\n")
+                    except HoplonError as err:
+                        print(f"[{err}: the list is as it was]")
+            elif ans == "s":
+                return {"mode": mode, "list": o["list"]}
+            elif ans in ("c", "n", ""):
+                print("no work session")
+                return None
 
     def review_pending_memories(self):
         raw = getattr(self.e, "pending_memories_ready", None)
@@ -1857,7 +2038,14 @@ class Repl:
             print("usage: :work [--steps N] [--minutes M] TASK, :work end, or :work")
             return
         try:
-            self.e.start_work(task, steps, secs)
+            try:
+                self.e.start_work(task, steps, secs)
+            except HoplonError as err:
+                if err.kind != "work_setup":
+                    raise
+                setup = self.work_setup(str(err), err.extra["setup"])
+                if setup:
+                    self.e.start_work(task, steps, secs, setup=setup)
         except KeyboardInterrupt:       # as in any other turn: the session pauses, hoplon goes on
             self.e.session.close_dangling("stopped: the user interrupted before deciding")
             print("\n(interrupted; the work session pauses: send a message to go on, or :work end)")
@@ -2080,7 +2268,7 @@ def log_shell_event(engine, ui, msg):
 
 
 def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()):
-    ui.engine = engine
+    ui.engine, ui.remote = engine, remote
 
     # SIGINT stops a sandboxed run, as Ctrl-C does in the REPL, and is ignored otherwise: the default would end
     # hoplon, and with it the conversation, wherever it happened to arrive.
@@ -2096,8 +2284,8 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                           "fixtures", "leftovers", "not_secret", "images", "panels",
                           "unregister_tools", "profile", "merge",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
-                          "models", "tool_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress",
-                          "shell_run", "auto_compact", "log", "run_output", "audit_log", "memory"],
+                          "models", "tool_sets", "interrupt", "edits", "readonly", "stop", "digest", "work", "halt", "progress",
+                          "shell_run", "auto_compact", "log", "run_output", "audit_log", "memory", "work_setup", "busy_reads"],
              "endpoint": engine.endpoint.info(), "context": engine.context_info(),
              "profile": dict({"name": engine.profile.name, "description": engine.profile.description},
                              **({"layout": engine.profile.layout} if engine.profile.layout else {}))
@@ -2110,6 +2298,8 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
              "where": engine.runs_in, "audit": engine.audit.path,
              "live_timeout": engine.live_limit(),
              "runner": engine.box.info() if engine.box else None, "edits": engine.edits_info(),
+             "read_only": engine.read_only_info(),
+             "proc_hidden": proc_hidden(),
              "skills": [s.name for s in engine.skills],
              "tool_sets": [p.name for p in engine.tool_sets],
              "memories": engine.memory_rows(),
@@ -2131,7 +2321,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
             ui.emit({"type": "done", "reason": reason, "context": engine.context_info(),
                      "exchanges": exchanges(first)})
         except HoplonError as err:
-            ui.error(str(err), err.kind, exchanges=exchanges(first))
+            ui.error(str(err), err.kind, exchanges=exchanges(first), **getattr(err, "extra", {}))
         finally:
             with ui.lock:
                 ui.busy, ui.starting_work, why, engine.halt = False, False, engine.halt, None
@@ -2173,10 +2363,29 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
             turn(text, att)
         elif t == "work":
             task, steps, secs = msg.get("task"), msg.get("steps_per_item"), msg.get("time_limit")
+            setup = msg.get("setup")
             if not isinstance(task, str) or not task.strip():
                 ui.error("work needs 'task': what the session is to do", "bad_message")
                 continue
-            turn(None, (), lambda: engine.start_work(task, steps, secs, "wrapper"))
+            if setup is not None and not isinstance(setup, dict):
+                ui.error("work's 'setup' must be an object: mode and list", "bad_message")
+                continue
+            turn(None, (), lambda: engine.start_work(task, steps, secs, "wrapper", setup))
+        elif t == "work_setup":
+            # A list you edited, before the session starts: the tree it gives, or what is wrong with it
+            mode, text = msg.get("mode"), msg.get("list")
+            if mode not in ("scratch", "init") or not isinstance(text, str):
+                ui.error("work_setup needs 'mode' (\"scratch\" or \"init\") and 'list'", "bad_message")
+                continue
+            try:
+                if repo_top(os.getcwd()) is not None:
+                    raise HoplonError("this folder is in a git repository: a work session needs no setup here",
+                                      EXIT_USAGE, "bad_setup")
+                if not engine.box:
+                    raise HoplonError("there is no sandbox: the profile has no 'sandbox'", EXIT_USAGE, "bad_setup")
+                ui.emit({"type": "work_setup", **Folder(os.getcwd(), engine.box, engine.secrets()).offer(mode, text)})
+            except HoplonError as err:
+                ui.error(str(err), err.kind)
         elif t == "work_end":
             try:
                 engine.end_work("ended")

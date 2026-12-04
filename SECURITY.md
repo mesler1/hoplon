@@ -298,6 +298,24 @@ in between.
   on `PATH` or `LD_LIBRARY_PATH`. The hook files must be owned by you and not writable by
   anyone else, and they are never mounted into the sandbox.
 
+- **Read-only files.** Patterns in the project's `.hoplon/read-only` and the profile's `read_only`
+  (as in `.gitignore`) mark files the model may not change. Its edits and writes to them are refused
+  outright, never asked about, so no hasty approval undoes it; sandboxed runs mount them read-only;
+  and a work session whose branch changed one is not merged. The list file itself is always
+  read-only to the model; only you add to it (`:readonly add`, `/readonly add`, or your editor).
+- **Your version is kept before an edit.** When you approve an edit or write to a file whose current
+  version git doesn't have (uncommitted changes, or untracked), hoplon first saves that version as a
+  commit on `refs/hoplon/saved`, off every branch: your branch, index and other files are untouched,
+  no hook or signing runs, and a notice gives the `git restore --source=…` command that brings it
+  back. A file committed as it is, a new file, or one hoplon itself last wrote needs no save. Outside
+  a git repository nothing is kept, and the card says so in red: "NOT IN GIT … NO WAY BACK".
+- **Command lines on a shared host.** Other users can usually read every process's command line, so
+  hoplon never puts a command there: `:run` gives your shell the command in an already-deleted private
+  file, a sandboxed run passes it to podman or Apptainer in the environment and to the container's
+  shell in a file in the container's `/tmp`, and a work session's commit messages go to git on its
+  input. What a command itself starts shows its own arguments, which only a `/proc` mounted with
+  `hidepid` hides; `:sandbox` says when it isn't. See [Command lines on a shared
+  host](docs/sandbox.md#command-lines-on-a-shared-host).
 - **Sandboxed runs** (`run_in_sandbox`, only in coding mode, only with a profile's `sandbox`) are
   the one place hoplon executes model output without a person in between, so the container
   carries the safety instead:
@@ -342,6 +360,16 @@ in between.
     your last commit and nothing else, fetched with depth 1, so neither the model nor the sandbox
     can read your history, other branches or tags, including a secret that was committed once and
     removed. Your own files and branch are never written; you merge the branch yourself, with git.
+  - In a folder that isn't a git repository, nothing is made until you have seen the list of what
+    each way would hold and chosen one. A temporary tree is a snapshot under
+    `~/.local/state/hoplon/scratch/` without the files you leave out, secret-looking files or
+    `.git` folders, and without following symlinks; the model's edits to anything you didn't mark
+    writable are refused. Your folder is written only by `:merge`, which copies back only writable
+    files not on your read-only list, and only one you haven't changed since the snapshot (compared byte for byte), whose
+    new version doesn't look secret, with no symlink on its way; each file is written to a
+    temporary name beside it and renamed into place. Git here writes `.gitignore` (appending to
+    yours) and makes one commit, refusing, and removing the new repository, if git would commit a
+    file that looks secret.
   - hoplon reads your repository at the start: `git status`, in your own checkout with your own
     config, as you would run it, and read-only lookups of your last commit and branch names (and
     the fetch of that commit into the copy reads it too). It writes it in one place only: `git

@@ -21,6 +21,9 @@ class Edits(Feature):
         info = self.info if self.info is not None else (m.hello or {}).get("edits")
         return info if isinstance(info, dict) else {"mode": "ask", "files": []}
 
+    def looks(self, cmd, arg):
+        return not arg
+
     def command(self, m, cmd, arg):
         if arg == "reset":
             m.send({"type": "edits", "reset": True})

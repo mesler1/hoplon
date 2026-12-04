@@ -330,6 +330,10 @@ class Profile:
         self.edits = data.get("edits", "ask")
         if self.edits not in EDITS_MODES:
             raise HoplonError(f"{path}: 'edits' must be \"ask\" or \"approved-files\"", EXIT_PROFILE)
+        self.read_only = data.get("read_only", [])
+        if not isinstance(self.read_only, list) or not all(
+                isinstance(x, str) and x.strip() and "\n" not in x and "\x00" not in x for x in self.read_only):
+            raise HoplonError(f"{path}: 'read_only' must be a list of patterns, like .gitignore lines", EXIT_PROFILE)
         self.sandbox = parse_sandbox(data["sandbox"], path) if "sandbox" in data else None
         self.live_timeout = live_timeout(data["live_timeout"], path) if "live_timeout" in data else None
         self.auto_compact_set = "auto_compact" in data

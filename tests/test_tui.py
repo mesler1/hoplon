@@ -259,6 +259,15 @@ class TestApprovalDisplay(unittest.TestCase):
         self.assertIn("replacement", card.full_text())
         self.assertIn("0755 (executable)", card.full_text())
 
+    def test_the_card_says_whether_the_current_version_is_safe_in_git(self):
+        diff = "--- a/x\n+++ b/x\n" + "".join(f"@@ -{i} +{i} @@\n-a\n+b\n" for i in range(40))
+        for git, words in (("save", "saves it first (refs/hoplon/saved)"), ("none", "NO WAY BACK")):
+            card = C.Card({"id": "p1", "kind": "edit", "path": "x", "diff": diff, "git": git})
+            shown = "\n".join("".join(t for t, _ in row) for row in card.lines(80))
+            self.assertIn(words, shown)              # in the card as first shown, before a long diff, uncut at 80
+        card = C.Card({"id": "p1", "kind": "edit", "path": "x", "diff": diff})
+        self.assertNotIn("git", "\n".join("".join(t for t, _ in row) for row in card.lines(80)).lower())
+
     def test_diff_keeps_content_that_looks_like_headers(self):
         card = C.Card({"kind": "edit", "diff": "--- a/x\n+++ b/x\n@@ -1 +1 @@\n---remove\n+++add"})
         self.assertIn("---remove\n+++add", card.full_text())
@@ -1584,11 +1593,73 @@ class TestWorkFeature(unittest.TestCase):
         m.outbox.clear()
         m.submit("/work t")
         self.assertEqual(m.outbox, [])
-        self.assertIn("has to wait", self.shown(m, 1))
+        self.assertIn("queued: runs when the current reply ends", self.shown(m, 1))     # starts after the reply
         m = self.model(features=())
         m.submit("/work t")
         self.assertEqual(m.outbox, [])
         self.assertIn("this hoplon can't run work sessions", self.shown(m, 1))
+
+    SETUP = {"scratch": {"mode": "scratch", "folder": "/f", "list": "r  ./\n!  .env\n", "writable": [],
+                         "counts": {"w": [0, 0], "r": [2, 10], "-": [0, 0], "!": [1, 0]},
+                         "rows": [{"path": "src/", "depth": 0, "mark": "r", "files": 1, "size": 9, "why": ""},
+                                  {"path": ".env", "depth": 0, "mark": "!", "files": None, "size": 0,
+                                   "why": "looks secret"}]},
+             "init": {"mode": "init", "folder": "/f", "list": "+  ./\n", "writable": [],
+                      "counts": {"w": [0, 0], "r": [2, 10], "-": [0, 0], "!": [1, 0]}, "rows": []}}
+
+    def test_outside_git_it_shows_the_tree_and_asks_how_to_set_up(self):
+        m = self.model(features=("work", "merge", "work_setup"))
+        w = m.feature("work")
+        m.submit("/work fix b")
+        m.handle({"type": "error", "code": "work_setup", "message": "this folder isn't in a git repository",
+                  "setup": self.SETUP, "task": "fix b"})
+        self.assertFalse(m.busy)
+        text = self.shown(m)
+        self.assertIn("temporary tree for /f", text)
+        self.assertIn("r src/  (1 file; 9 B)", text)
+        self.assertIn("! .env  (looks secret)", text)
+        self.assertIn("nothing is writable yet", text)
+        roles = {b.text.strip()[:1]: b.role for b in m.blocks[-6:] if isinstance(b, C.Note)}
+        self.assertEqual(roles["!"], C.R)                             # red, and marked so without colour too
+        self.assertEqual(m.ask["kind"], "work_setup")
+        w.answer(m, "g")                                              # look at git here instead
+        self.assertIn("git here for /f", self.shown(m))
+        self.assertEqual(m.ask["mode"], "init")
+        w.answer(m, "t")
+        w.answer(m, "e")
+        self.assertEqual(m.actions[-1][:2], ("work_setup_edit", "scratch"))
+        m.send({"type": "work_setup", "mode": "scratch", "list": "w src/\n"})       # what the editor sends
+        m.handle({"type": "error", "code": "bad_setup", "message": "line 1 of the list: no"})
+        self.assertIn("line 1 of the list: no: the list is as it was", self.shown(m))
+        edited = dict(self.SETUP["scratch"], list="r ./\nw src/\n", writable=["src"],
+                      rows=[dict(self.SETUP["scratch"]["rows"][0], mark="w")])
+        m.ask = None
+        m.handle({"type": "work_setup", **edited})
+        self.assertIn("w src/  (1 file; 9 B)", self.shown(m))
+        w.answer(m, "s")
+        self.assertEqual(m.outbox[-1], {"type": "work", "task": "fix b",
+                                        "setup": {"mode": "scratch", "list": "r ./\nw src/\n"}})
+        self.assertTrue(m.busy)
+        m.handle({"type": "work", "state": "started", "branch": "hoplon/work-1", "base": "abc", "items": [],
+                  "setup": edited})
+        self.assertIn("in a temporary tree: a snapshot of /f", self.shown(m))
+        m.handle({"type": "work", "state": "ended", "why": "done", "branch": "hoplon/work-1", "base": "abc",
+                  "commits": ["123 1. b"], "stat": "", "commands": ["git -C /s/tree diff abc hoplon/work-1"],
+                  "items": [], "scratch": {"folder": "/f", "tree": "/s/tree",
+                                           "plan": [{"status": "M", "path": "src/b.txt", "what": "copy"},
+                                                    {"status": "M", "path": "a.txt",
+                                                     "what": "read-only: not copied"}]}})
+        self.assertIn("~ src/b.txt: copy", self.shown(m))
+        self.assertEqual((m.ask["kind"], m.ask["question"], m.ask["verb"]),
+                         ("work_merge", "Copy 1 file back into /f?", "copy them back"))
+        w.answer(m, "m")
+        self.assertEqual(m.outbox[-1], {"type": "merge"})
+        m.handle({"type": "merge", "branch": "hoplon/work-1", "folder": "/f", "copied": [["M", "src/b.txt"]],
+                  "skipped": [["a.txt", "read-only: not copied"]], "kept": "/s/tree"})
+        text = self.shown(m)
+        self.assertIn("copied 1 file into /f", text)
+        self.assertIn("a.txt: read-only: not copied", text)
+        self.assertIn("the temporary tree stays at /s/tree", text)
 
     def test_work_end_and_stop_reach_a_busy_hoplon_that_can_halt(self):
         m = self.model(features=("work", "stop", "halt"))
@@ -2535,17 +2606,17 @@ class TestFeatures(unittest.TestCase):
 
     def test_all_built_in_features_load(self):
         on = F.load(core=C.CORE)
-        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
+        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m = C.Model()
         self.assertEqual([f.name for f in m.features], [f.name for f in on])
-        self.assertEqual(list(m.commands())[-21:], ["/model", "/copy", "/plain", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/tools", "/work", "/merge", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile", "/memory"])
+        self.assertEqual(list(m.commands())[-22:], ["/model", "/copy", "/plain", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/readonly", "/tools", "/work", "/merge", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile", "/memory"])
         self.assertEqual(C.feature_requests(on), {"menu": {"model", "models", "copy", "raw", "system"},
                           "files": {"list", "view", "attach", "insert", "not_secret"}, "pipe": {"piped"}})
 
     def test_environment_disables_a_feature(self):
         m, warning = self.model(self.environ(HOPLON_TUI_DISABLE="copy, model"))
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
+        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m.submit("/copy")
         self.assertIn("unknown command /copy (/help lists them)", text_of(m.blocks[-1]))
         m.submit("/help")
@@ -2561,7 +2632,7 @@ class TestFeatures(unittest.TestCase):
         self.write_config('{"disable": ["decline", "raw"]}')
         m, warning = self.model(self.environ())
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
+        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m.submit("/decline")
         self.assertIn("unknown command /decline", text_of(m.blocks[-1]))
 
@@ -2573,7 +2644,7 @@ class TestFeatures(unittest.TestCase):
         for text in ("{not json", '{"disable": "copy"}', '["copy"]', '{"disable": [1]}'):
             self.write_config(text)
             m, warning = self.model(self.environ())
-            self.assertEqual(len(m.features), 19, text)
+            self.assertEqual(len(m.features), 20, text)
             self.assertIn("was ignored, so every feature is on", warning)
 
     def test_the_hub_refuses_the_requests_of_a_disabled_feature(self):
@@ -3263,7 +3334,8 @@ class TestLiveLimit(unittest.TestCase):
                                           type=lambda t, expected=None: typed.append(t))
             app = types.SimpleNamespace(rec=types.SimpleNamespace(done=3, serial=5), shell=shell, m=m)
             C.App.start_run(app, card, "make test", ("123", "/w"), plan=plan)
-            self.assertEqual((card.limit, typed[0].startswith("__hoplon_batch")), (want, bool(plan)), (plan, hello))
+            self.assertEqual((card.limit, typed[0]), (want, ("__hoplon_batch" if plan else "__hoplon_run") + " 'make test'"),
+                             (plan, hello))
 
     def test_stop_limit_and_ctrl_c_reach_the_shell_run(self):
         m = C.Model()
@@ -3304,6 +3376,26 @@ class TestLiveLimit(unittest.TestCase):
         out = subprocess.run(["bash", "-c", script], env=dict(env, HOME=home), input="typed\n", text=True,
                              capture_output=True, timeout=10).stdout
         self.assertEqual(out, "pager=cat/cat\nno-input\nrc=3 pwd=/ pager=less git=unset\n")
+
+    def test_a_card_you_run_gets_cat_as_every_pager_and_keeps_its_input(self):
+        home = tempfile.mkdtemp(prefix="hoplon-rc-")
+        self.addCleanup(shutil.rmtree, home, True)
+        script = (f". {os.path.join(REPO, 'tui', 'shellrc')} 2>/dev/null; export PAGER=less; "
+                  "__hoplon_run \"cd /; echo \\$PAGER/\\$GIT_PAGER/\\$MANPAGER/\\$SYSTEMD_PAGER/\\$PSQL_PAGER; "
+                  "read -r x && echo read=\\$x; (exit 4)\"; echo rc=$? pwd=$PWD pager=$PAGER git=${GIT_PAGER-unset}")
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("TMUX", "TMUX_PANE", "PAGER", "GIT_PAGER", "MANPAGER", "SYSTEMD_PAGER", "PSQL_PAGER")}
+        out = subprocess.run(["bash", "-c", script], env=dict(env, HOME=home), input="typed\n", text=True,
+                             capture_output=True, timeout=10).stdout
+        self.assertEqual(out, "cat/cat/cat/cat/cat\nread=typed\nrc=4 pwd=/ pager=less git=unset\n")
+
+    def test_the_recorder_shows_a_card_command_without_its_wrapper(self):
+        for line, want in (("__hoplon_run 'git log -n 3'", "git log -n 3"),
+                           ("__hoplon_batch 'cd /tmp && echo '\"'\"'it'\"'\"''", "cd /tmp && echo 'it'"),
+                           ("  __hoplon_run 'ls'  ", "ls"), ("__hoplon_run 'a' 'b'", "__hoplon_run 'a' 'b'"),
+                           ("__hoplon_run 'unclosed", "__hoplon_run 'unclosed"), ("git log", "git log"),
+                           ("__hoplon_runner x", "__hoplon_runner x")):
+            self.assertEqual(REC.typed_command(line), want, line)
 
     def test_the_recorder_knows_a_full_screen_program_is_open(self):
         rec = REC.Recorder()

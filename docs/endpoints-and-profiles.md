@@ -43,6 +43,13 @@ model, default skills, sampling settings and coding mode:
   ask; declining an edit to a file takes it out of the set. `:edits` (or `/edits` in hoplon-tui)
   shows the files, `:edits reset` forgets them, and `:edits ask|approved-files` switches for this
   session. The set is never saved, so a resumed session starts empty. Blessing flags the field.
+- `"read_only"`: files the model may not change in any project, as `.gitignore` lines, such as
+  `["*.h5", "data/raw/"]`. They add to the project's own list, `.hoplon/read-only` (same patterns;
+  it comes after, so a `!` line there can exempt a file this list covers). The model's edits and
+  writes to a listed file are refused without asking (it is told why), sandboxed runs see them
+  read-only, and a work session that changed one isn't merged. The list file itself is always
+  read-only to the model. `:readonly` (or `/readonly` in hoplon-tui) shows the patterns and where
+  each comes from; `:readonly add PATTERN` adds one to the project's list.
 - `"layout"`: which of hoplon-tui's panes start shown, as `{"files": "shown", "panel": "hidden",
   "shell": "shown"}` (any of the three, each `"shown"` or `"hidden"`). Panes it leaves out start as
   they always do. `--files` and `--no-panel` on the command line win over it; `/files`, `/panel` and

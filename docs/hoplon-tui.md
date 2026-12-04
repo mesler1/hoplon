@@ -28,6 +28,19 @@ machine it didn't come from. `hoplon --list-sessions` shows where each remote on
 to resume. `{"save_sessions": false}` in `~/.config/hoplon/tui.json` makes that the default; `-S NAME`
 still saves to the session you name.
 
+## While hoplon is replying
+
+You can keep typing while hoplon works. A message waits, marked `queued`, and goes when the reply ends.
+Commands that only look answer at once, even mid-reply: `/skills`, `/tools`, `/panels`, `/edits`,
+`/memory` and `/memory show`, `/leftovers`, `/fixtures`, `/model` (the list), `/log`, `/network`,
+`/compact auto`, `/raw` and `/system`, and everything hoplon-tui answers itself (`/help`, `/files`,
+`/copy`, `/view`, `/audit` and the rest). Commands that change something, such as `/model NAME`,
+`/coding on`, `/network off`, `/clear`, `/compact`, `/skill`, `/tools NAME on`, `/attach`, `/merge` or
+`/work TASK`, never change the session halfway through a reply: they wait in line with the messages typed
+meanwhile, marked `queued: runs when the current reply ends`, and run in the order you typed them. A
+message starts a turn, so whatever was typed after it waits for that turn to end too. Ctrl-C (or `/stop`)
+stops the reply; `/work end` ends a work session's turn and then the session.
+
 ## Sandboxed coding
 
 `--coding` alone lets the model read and edit the project, but every build or test is only proposed: you
@@ -250,9 +263,14 @@ while that command is still the one running. A full-screen program you ran from 
 `exit 130 · stopped at its time limit`, and the output it got so far goes to the model (a plan step's on its own,
 otherwise when you share it) with a line saying it was stopped at its time limit.
 
-A step of a plan you let run on its own is typed as `__hoplon_batch 'COMMAND'`: it runs in your shell as usual (a
-`cd` still holds) but with no input and `PAGER=cat` and `GIT_PAGER=cat`, so a pager or a prompt ends it instead
-of waiting for someone who isn't there. A command you run by hand is typed as it is.
+A command run from a card is typed as `__hoplon_run 'COMMAND'`: it runs in your shell as usual (a `cd` still
+holds), with `PAGER`, `GIT_PAGER`, `MANPAGER`, `SYSTEMD_PAGER` and `PSQL_PAGER` set to `cat` for that command
+only, so `git log` or `systemctl status` prints its output instead of waiting in a pager for a `q`. It keeps its
+input, so a password prompt still works. A step of a plan you let run on its own is typed as
+`__hoplon_batch 'COMMAND'`, which also gives it no input, so a prompt ends it instead of waiting for someone who
+isn't there. The info panel and what you share show the command itself, without the wrapper; your shell's own
+history (the up arrow) keeps the line as it was typed. A command you type in the shell pane yourself, or one a card
+leaves at the prompt for you to edit, is run as you typed it.
 
 On another host (`hoplon-ssh`, or remote mode's shell pane), hoplon-tui can only send Ctrl-C: its processes
 aren't here. If the command goes on, a note says so and you stop it in the shell pane yourself. Commands you type
@@ -302,7 +320,7 @@ remote mode `PATH` is on the remote host.
 
 ## Features
 
-hoplon-tui's `/model`, `/copy`, `/decline`, `/raw`, `/system`, `/files`, `/sandbox`, `/edits`, `/tools`, `/work` (and `/merge`), `/panels`, `/bless` and `/profile`, and the `hoplon-ssh` handshake, are
+hoplon-tui's `/model`, `/copy`, `/decline`, `/raw`, `/system`, `/files`, `/sandbox`, `/edits`, `/readonly`, `/tools`, `/work` (and `/merge`), `/panels`, `/bless` and `/profile`, and the `hoplon-ssh` handshake, are
 features, each in its own module under `tui/features/`. To switch some off, list them in
 `~/.config/hoplon/tui.json` (`$XDG_CONFIG_HOME/hoplon/tui.json`):
 
