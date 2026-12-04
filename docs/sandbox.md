@@ -36,6 +36,10 @@ for Apptainer. Use that when the project needs tools or a system the host doesn'
   The command can write anything, and every change is discarded when it ends. The only
   way the real project changes is an edit or write you approve. So a test run can't plant a git
   hook, a `Makefile` or a `conftest.py` that later runs on your machine.
+- **Your read-only files stay read-only.** What your read-only list covers (the project's
+  `.hoplon/read-only` and the profile's `read_only`) is mounted read-only over the copy, so a test that
+  overwrites a reference output fails instead of passing on a changed file. A secret-looking file in a
+  read-only folder is still hidden. A name with `:` or `,` can't be mounted, so the run is refused.
 - **Without your secrets.** Files that look like secrets are hidden: `.env*`, `.netrc`, `.npmrc`,
   `.pypirc`, `.git-credentials`, private keys and keystores, directories such as `.aws` and `.ssh`,
   a `.git/config` holding a credential, and any file whose contents look like a secret (including

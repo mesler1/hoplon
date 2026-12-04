@@ -2535,17 +2535,17 @@ class TestFeatures(unittest.TestCase):
 
     def test_all_built_in_features_load(self):
         on = F.load(core=C.CORE)
-        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
+        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m = C.Model()
         self.assertEqual([f.name for f in m.features], [f.name for f in on])
-        self.assertEqual(list(m.commands())[-21:], ["/model", "/copy", "/plain", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/tools", "/work", "/merge", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile", "/memory"])
+        self.assertEqual(list(m.commands())[-22:], ["/model", "/copy", "/plain", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/readonly", "/tools", "/work", "/merge", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile", "/memory"])
         self.assertEqual(C.feature_requests(on), {"menu": {"model", "models", "copy", "raw", "system"},
                           "files": {"list", "view", "attach", "insert", "not_secret"}, "pipe": {"piped"}})
 
     def test_environment_disables_a_feature(self):
         m, warning = self.model(self.environ(HOPLON_TUI_DISABLE="copy, model"))
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
+        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m.submit("/copy")
         self.assertIn("unknown command /copy (/help lists them)", text_of(m.blocks[-1]))
         m.submit("/help")
@@ -2561,7 +2561,7 @@ class TestFeatures(unittest.TestCase):
         self.write_config('{"disable": ["decline", "raw"]}')
         m, warning = self.model(self.environ())
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
+        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m.submit("/decline")
         self.assertIn("unknown command /decline", text_of(m.blocks[-1]))
 
@@ -2573,7 +2573,7 @@ class TestFeatures(unittest.TestCase):
         for text in ("{not json", '{"disable": "copy"}', '["copy"]', '{"disable": [1]}'):
             self.write_config(text)
             m, warning = self.model(self.environ())
-            self.assertEqual(len(m.features), 19, text)
+            self.assertEqual(len(m.features), 20, text)
             self.assertIn("was ignored, so every feature is on", warning)
 
     def test_the_hub_refuses_the_requests_of_a_disabled_feature(self):

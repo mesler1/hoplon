@@ -770,7 +770,8 @@ class Engine(Gate):
                 problems.append(f"the copy could not be removed: {e}")
         if not removed:
             w.tree.keep()
-        self.merge_ready = {"top": w.tree.top, "branch": w.tree.branch, "head": w.tree.published} if keep else None
+        self.merge_ready = ({"top": w.tree.top, "branch": w.tree.branch, "head": w.tree.published, "sub": w.tree.sub}
+                            if keep else None)
         self.audit.log("work_end", why=why, branch=w.tree.branch, kept=keep, commits=len(commits), unfinished=left,
                        removed=removed, problems=problems)
         self.work, self.wd = None, w.home

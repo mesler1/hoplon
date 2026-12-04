@@ -38,6 +38,71 @@ class DiskError(ValueError):
 NO_HARD_LINKS = {errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS}
 
 
+READ_ONLY_FILE = ".hoplon/read-only"     # the project's list of files the model may not change; read-only itself
+
+
+def read_only_rules(text, source):
+    """Rules from a list of .gitignore-style patterns: [(regex, negated, pattern, source)]. A pattern with no slash
+    but a trailing one matches a name at any depth; one with a slash elsewhere is anchored to the project; a
+    trailing slash matches only a directory (and so everything in it); ** spans directories; ! exempts again."""
+    rules = []
+    for line in text.splitlines():
+        pat = line.rstrip()
+        if not pat or pat.startswith("#"):
+            continue
+        neg = pat.startswith("!")
+        if neg:
+            pat = pat[1:]
+        if pat.startswith("\\"):
+            pat = pat[1:]
+        dir_only = pat.endswith("/")
+        body = pat.rstrip("/")
+        if not body:
+            continue
+        anchored = "/" in body
+        body = body.lstrip("/")
+        rx, i = "", 0
+        while i < len(body):
+            if body.startswith("**/", i):
+                rx, i = rx + "(?:.*/)?", i + 3
+            elif body.startswith("/**", i) and i + 3 == len(body):
+                rx, i = rx + "/.*", i + 3
+            elif body.startswith("**", i):
+                rx, i = rx + ".*", i + 2
+            elif body[i] == "*":
+                rx, i = rx + "[^/]*", i + 1
+            elif body[i] == "?":
+                rx, i = rx + "[^/]", i + 1
+            elif body[i] == "[" and "]" in body[i + 2:]:
+                j = body.index("]", i + 2)
+                cls = body[i + 1:j].replace("\\", "\\\\")
+                rx, i = rx + "[" + ("^" + cls[1:] if cls.startswith("!") else cls) + "]", j + 1
+            else:
+                rx, i = rx + re.escape(body[i]), i + 1
+        rules.append((re.compile(("" if anchored else "(?:.*/)?") + rx + ("/" if dir_only else "") + r"\Z"),
+                      neg, line.strip(), source))
+    return rules
+
+
+def read_only_match(rules, path):
+    """The rule that makes path (relative to the project) read-only, or None. A path is read-only when it or a
+    directory it is in matches, the last matching rule deciding for each, as in .gitignore; the list file itself
+    always is."""
+    parts = path.strip("/").split("/")
+    if "/".join(parts) == READ_ONLY_FILE:
+        return (None, False, READ_ONLY_FILE, "always")
+    for n in range(1, len(parts) + 1):
+        prefix = "/".join(parts[:n])
+        cands = (prefix, prefix + "/")        # whether the last part is a directory isn't known: either counts
+        hit = None
+        for rule in rules:
+            if any(rule[0].match(c) for c in cands):
+                hit = None if rule[1] else rule
+        if hit:
+            return hit
+    return None
+
+
 class StaleApproval(ValueError):
     """The target no longer matches the approved snapshot."""
 

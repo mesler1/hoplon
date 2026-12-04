@@ -293,6 +293,11 @@ in between.
   on `PATH` or `LD_LIBRARY_PATH`. The hook files must be owned by you and not writable by
   anyone else, and they are never mounted into the sandbox.
 
+- **Read-only files.** Patterns in the project's `.hoplon/read-only` and the profile's `read_only`
+  (as in `.gitignore`) mark files the model may not change. Its edits and writes to them are refused
+  outright, never asked about, so no hasty approval undoes it; sandboxed runs mount them read-only;
+  and a work session whose branch changed one is not merged. The list file itself is always
+  read-only to the model; only you add to it (`:readonly add`, `/readonly add`, or your editor).
 - **Sandboxed runs** (`run_in_sandbox`, only in coding mode, only with a profile's `sandbox`) are
   the one place hoplon executes model output without a person in between, so the container
   carries the safety instead:

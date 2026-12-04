@@ -469,6 +469,7 @@ class Gate:
         self.audit.log("sandbox_shell", source=source, engine=self.box.engine, image=self.box.conf["image"],
                        network=self.box.network, work_dir=self.box.work_dir,
                        modules=bool(self.box.conf.get("modules")), fixtures=bool(mount))
+        self.box.read_only = Gate.read_only_rules(self)     # mounted read-only in it
         ran, rc, note = self.box.shell(self.secrets(), fixtures=mount, require_tty=require_tty)
         self.audit.log("sandbox_shell_exit", source=source, ran=ran, exit=rc, note=note or None)
         if not ran:
@@ -627,10 +628,75 @@ class Gate:
         if getattr(self, "work", None) and ".git" in parts:
             raise ValueError("in a work session, nothing under .git can be written: hoplon keeps the copy's git")
 
+    def read_only_rules(self):
+        """The user's read-only list: the profile's read_only, then the project's .hoplon/read-only (so the project's
+        can exempt one with !). In a work session, the list is the real project's, not the copy's."""
+        w = getattr(self, "work", None)
+        wd = w.home if w else getattr(self, "wd", None)
+        listed = getattr(getattr(self, "profile", None), "read_only", None)
+        rules = read_only_rules("\n".join(listed if isinstance(listed, list) else []), "your profile")
+        if wd is not None:
+            try:
+                rules += read_only_rules(wd.read(READ_ONLY_FILE), READ_ONLY_FILE)
+            except (ValueError, OSError):
+                pass
+        return rules
+
+    def read_only_why(self, path):
+        """Why the model may not change path, or None: it is on the user's read-only list."""
+        hit = read_only_match(Gate.read_only_rules(self), "/".join(split_rel(path)))
+        if not hit:
+            return None
+        if hit[3] == "always":
+            return f"{READ_ONLY_FILE} is the user's list of read-only files; only the user changes it"
+        return f"{path} is read-only: the user's read-only list protects it ({hit[3]}: {hit[2]})"
+
+    def read_only_among(self, names, sub="."):
+        """Those of names (paths from the repository's top) on the read-only list, which is of paths from sub."""
+        rules, hit = Gate.read_only_rules(self), []
+        for n in names:
+            rel = n if sub in (".", "") else n[len(sub) + 1:] if n.startswith(sub.rstrip("/") + "/") else None
+            if rel and read_only_match(rules, rel):
+                hit.append(n)
+        return hit
+
+    def read_only_info(self):
+        """The read-only list as front ends show it: {"file": the project's list, "rules": [{pattern, source}]}."""
+        return {"file": READ_ONLY_FILE, "rules": [{"pattern": r[2], "source": r[3]} for r in Gate.read_only_rules(self)]}
+
+    def add_read_only(self, pattern, source):
+        """The user adds a pattern to the project's .hoplon/read-only (the real project's, in a work session)."""
+        pattern = pattern.strip()
+        if not pattern or "\n" in pattern or "\r" in pattern or "\x00" in pattern or pattern.startswith("#") \
+                or len(read_only_rules(pattern, "")) != 1:
+            raise HoplonError("a read-only pattern is one line, as in .gitignore, such as data/ or *.h5",
+                              EXIT_USAGE, "readonly")
+        wd = self.work.home if self.work else self.wd
+        try:
+            old = wd.read(READ_ONLY_FILE)
+        except FileNotFoundError:
+            old = "# Files the model may not change (hoplon: :readonly / /readonly). Patterns as in .gitignore.\n"
+        except (ValueError, OSError) as err:
+            raise HoplonError(f"can't read {READ_ONLY_FILE}: {err}", EXIT_USAGE, "readonly") from None
+        if pattern not in [ln.strip() for ln in old.splitlines()]:
+            try:
+                wd.write(READ_ONLY_FILE, old + ("" if old.endswith("\n") or not old else "\n") + pattern + "\n")
+            except (ValueError, OSError) as err:
+                raise HoplonError(f"can't write {READ_ONLY_FILE}: {err}", EXIT_USAGE, "readonly") from None
+            self.audit.log("read_only_add", pattern=pattern, path=os.path.join(wd.root, READ_ONLY_FILE),
+                           source=source)
+        return pattern
+
+    def refuse_read_only(self, path):
+        why = Gate.read_only_why(self, path)
+        if why:
+            raise ValueError(why + ". Don't change it any other way either; if the task needs it changed, say so")
+
     def build_write(self, pid, call_id, args, reason, name):
         path, content = args.get("path"), args.get("content")
         split_rel(path)
         Gate.no_git(self, path)
+        Gate.refuse_read_only(self, path)
         if not isinstance(content, str):
             raise ValueError("content must be a string")
         state, previous = self.wd.snapshot(path)
@@ -651,6 +717,7 @@ class Gate:
             raise ValueError("old_text and new_text are required")
         parts = split_rel(path)
         Gate.no_git(self, path)
+        Gate.refuse_read_only(self, path)
         secret = False
         try:
             state, previous = self.wd.snapshot(path)
@@ -1442,6 +1509,7 @@ class Gate:
             on_out = (lambda text, trunc=False, rid=run_id, item=n, lbl=label:
                       emit_out(rid, text, truncated=trunc or None, item=item, label=lbl)) if emit_out else None
             try:
+                self.box.read_only = Gate.read_only_rules(self)     # mounted read-only in it
                 ran, rc, out, note = self.box.run(cmd, self.secrets(), timeout=w.left(), on_output=on_out)
             except KeyboardInterrupt:
                 if emit_out:
@@ -1782,6 +1850,7 @@ class Gate:
             mount = fx.mount(self.secrets())
             if mount and self.work:
                 fx.used_in_work = True
+            self.box.read_only = Gate.read_only_rules(self)     # mounted read-only in it
             ran, rc, out, note = self.box.run(p.fields["command"], self.secrets(), timeout=left, fixtures=mount,
                                               on_output=on_out)
         except KeyboardInterrupt:

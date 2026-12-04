@@ -302,7 +302,7 @@ remote mode `PATH` is on the remote host.
 
 ## Features
 
-hoplon-tui's `/model`, `/copy`, `/decline`, `/raw`, `/system`, `/files`, `/sandbox`, `/edits`, `/tools`, `/work` (and `/merge`), `/panels`, `/bless` and `/profile`, and the `hoplon-ssh` handshake, are
+hoplon-tui's `/model`, `/copy`, `/decline`, `/raw`, `/system`, `/files`, `/sandbox`, `/edits`, `/readonly`, `/tools`, `/work` (and `/merge`), `/panels`, `/bless` and `/profile`, and the `hoplon-ssh` handshake, are
 features, each in its own module under `tui/features/`. To switch some off, list them in
 `~/.config/hoplon/tui.json` (`$XDG_CONFIG_HOME/hoplon/tui.json`):
 

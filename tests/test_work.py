@@ -1828,6 +1828,22 @@ class TestMergeWork(unittest.TestCase):
         self.assertEqual(git(self.root, "status", "--porcelain"), "")
         self.assertIn("hoplon/work-1", git(self.root, "branch", "--list", "hoplon/*"))
 
+    def test_a_change_to_a_read_only_file_is_refused_before_anything_changes(self):
+        before = git(self.root, "rev-parse", "HEAD")
+        seen = []
+
+        def protected(names):
+            seen.append(names)
+            return [n for n in names if n == "a.txt"]
+        with self.assertRaisesRegex(G.HoplonError, "changed read-only files .*a.txt.*nothing was merged; "
+                                                   "the work is still on hoplon/work-1"):
+            G.merge_work(self.root, "hoplon/work-1", self.head, protected=protected)
+        self.assertEqual(seen, [["a.txt"]])                     # what the branch changed, nothing else
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), before)
+        self.assertIn("hoplon/work-1", git(self.root, "branch", "--list", "hoplon/*"))
+        into, _ = G.merge_work(self.root, "hoplon/work-1", self.head, protected=lambda names: [])
+        self.assertEqual(into, "main")
+
     def test_your_uncommitted_change_stays_and_the_merge_is_refused(self):
         self.write("a.txt", "one\ntwo\nthree\n")
         with self.assertRaisesRegex(G.HoplonError, "nothing was changed; the work is still on hoplon/work-1"):
