@@ -74,6 +74,10 @@ COMMANDS = {
 }
 # The commands of the features are in tui/features. Of the core's own, these wait while hoplon is replying:
 TO_HOPLON = ("/coding", "/skills", "/skill", "/compact", "/network", "/clear", "/log")
+# Of those, the forms that only look: hoplon answers them even while it is replying (hello feature busy_reads).
+# The rest wait in line with the messages typed meanwhile, and run when the reply ends.
+LOOKS = {"/skills": lambda a: True, "/network": lambda a: not a, "/log": lambda a: not a,
+         "/compact": lambda a: a == "auto", "/coding": lambda a: not a}
 
 # --------------------------------------------------------------------------
 # Text: what is safe to draw, and how wide it is
@@ -563,6 +567,18 @@ class UserMsg(Block):
         if self.queued:
             out.append([("  queued: sends when the current reply ends", Q)])
         return out
+
+
+class QueuedCommand(Block):
+    """A command typed while hoplon is replying that changes something: it runs, in its place in the line with the
+    messages typed meanwhile, when the reply ends."""
+    def __init__(self, line):
+        super().__init__()
+        self.line = line
+
+    def lines(self, w):
+        return [[], [("› ", A), (fit(clean(self.line), w - 2), A)],
+                [("  queued: runs when the current reply ends", Q)]]
 
 
 class Reply(Block):
@@ -1575,13 +1591,35 @@ class Model:
             self.turn += 1
             self.send_turn(self.add(UserMsg(text, attachments=attachments)))
 
+    def can_look(self):
+        """hoplon answers commands that only look even while it is replying."""
+        return "busy_reads" in ((self.hello or {}).get("features") or [])
+
+    def looks_now(self, cmd, arg, feature=None):
+        """cmd ARG only looks, and hoplon can answer it during this reply."""
+        looks = feature.looks(cmd, arg) if feature is not None else LOOKS.get(cmd, lambda a: False)(arg)
+        return looks and self.can_look()
+
+    def wait_for_reply(self, line):
+        """A command that changes something, typed during a reply: it waits its turn behind what is queued."""
+        if self.exited is not None:
+            self.note("hoplon is not running", R)
+        else:
+            self.queued.append(self.add(QueuedCommand(line)))
+
     def share(self, label, text, message):
         """Send reviewed output: as an attachment, so hoplon masks secrets in it, then a message about it."""
         self.say(message, attachments=[{"type": "attach", "label": label, "text": text}])
 
     def next_queued(self):
-        if self.queued and not self.busy:
+        """What was typed during the reply, in order: commands run until a message starts the next turn."""
+        while self.queued and not self.busy and self.exited is None:
             msg = self.queued.pop(0)
+            if isinstance(msg, QueuedCommand):
+                self.blocks.remove(msg)
+                self.note(f"{clean(msg.line)} (typed during the reply):")
+                self.command(msg.line)
+                continue
             self.turn += 1
             msg.queued, msg.turn = False, self.turn
             msg.changed()
@@ -1600,8 +1638,10 @@ class Model:
         arg = arg.strip()
         feature = next((f for f in self.features if cmd in f.commands), None)
         to_hoplon = cmd in TO_HOPLON or (feature is not None and cmd in feature.to_hoplon)
-        if to_hoplon and (self.busy or self.exited is not None):
-            self.note(f"{cmd} has to wait until hoplon finishes this reply", W)
+        if to_hoplon and self.exited is not None:
+            self.note("hoplon is not running", R)
+        elif to_hoplon and self.busy and not self.looks_now(cmd, arg, feature):
+            self.wait_for_reply(line)
         elif cmd == "/help":
             for c, d in self.commands().items():
                 self.note(f"{c:9} {d}")
@@ -1711,7 +1751,7 @@ class Model:
                 self.note(f"{clean(self.shell_run.id)}: " + (f"stopped at {lim}s" if lim else "no time limit"))
         elif cmd == "/plan":
             if arg == "clear" and self.busy:
-                self.note("/plan clear has to wait until hoplon finishes this reply", W)
+                self.wait_for_reply("/plan clear")
             elif arg == "clear":
                 self.plan_cmds, self.plan_auto, self.plan_context = {}, False, None
                 self.send({"type": "plan", "clear": True})
@@ -1793,7 +1833,7 @@ class Model:
         elif t == "skill" and isinstance(msg.get("name"), str) and isinstance(msg.get("on"), bool) \
                 and msg["name"].strip() and "\n" not in msg["name"]:
             self.command(f"/skill {msg['name']} {'on' if msg['on'] else 'off'}")
-        elif t == "skills" and not self.busy and self.exited is None:
+        elif t == "skills" and (not self.busy or self.can_look()) and self.exited is None:
             self.send({"type": "skills"})
         elif t == "share" and msg.get("what") in ("mark", "all", "last") and self.shell:
             self.actions.append(("share", msg["what"]))

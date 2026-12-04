@@ -1584,7 +1584,7 @@ class TestWorkFeature(unittest.TestCase):
         m.outbox.clear()
         m.submit("/work t")
         self.assertEqual(m.outbox, [])
-        self.assertIn("has to wait", self.shown(m, 1))
+        self.assertIn("queued: runs when the current reply ends", self.shown(m, 1))     # starts after the reply
         m = self.model(features=())
         m.submit("/work t")
         self.assertEqual(m.outbox, [])

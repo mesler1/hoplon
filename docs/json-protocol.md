@@ -78,6 +78,14 @@ unchanged, without computing it. An answer whose digest is missing or different 
 decides nothing: the proposal still waits. This catches mix-ups (an answer meant for another card, a queue race, a
 reconnect to a new hoplon whose IDs start again at `p1`), not a wrapper that means harm.
 
+**While hoplon is busy.** With the feature `busy_reads`, the forms of commands that only look are answered at
+once, even mid-reply or while proposals wait: `skills`, `tool_sets`, `panels`, `models`, `edits` (without
+`mode` or `reset`), `network` (without `on`), `fixtures` and `leftovers` (without `action`), `log` (without
+`unlocked`), `compact` with `auto` `"show"`, `memory` (without `action`, or `show`), `trace`, `system` and
+`audit`. Their answers describe the moment they were read, which may be partway through the turn; if one can't be
+read then, the error `busy` says to ask again when the reply ends. Every other message waits for the turn to end,
+except while proposals wait, when it is refused as `busy`; `stop` and `work_end` stop the turn.
+
 **Messages a wrapper sends**
 
 | `type` | Fields | What happens |
@@ -139,7 +147,7 @@ decision.
 | `context` | Before each model request: `used`, `limit` and `source` (`setting`, `model list` or `default`: a guess), in tokens, so a gauge keeps up during a long turn or a work session. (Near the limit, a `notice` warns as well.) |
 | `notice` | Something the user should know. |
 | `profile` | After hello, and whenever it changes: `name` (or `null`), `path`, `own` (whether it is in your `~/.config/hoplon/profiles/`) and `changes`, the session's unsaved changes to it (`+slurm`, `-bash`, `+tools db`, `model big`, `coding on`). |
-| `error` | `code` and `message`. Among the codes: `api` (the endpoint failed or couldn't be reached; nothing was performed), `busy` (not allowed while proposals wait), `unknown_id` (no waiting proposal with that ID and kind), `digest_mismatch` (see Digests), `not_running` (a `stop` with nothing running), `work_refused` and `work` (a work session can't start, or git failed; `work` also refuses the network on, or coding mode off, during a session), `bad_message`, `unknown_type`, and, at the start, `session_endpoint_changed` (a resumed session was made with another endpoint; `--allow-session-endpoint-change` allows it). |
+| `error` | `code` and `message`. Among the codes: `api` (the endpoint failed or couldn't be reached; nothing was performed), `busy` (not allowed while proposals wait, or a look that couldn't be read mid-reply), `unknown_id` (no waiting proposal with that ID and kind), `digest_mismatch` (see Digests), `not_running` (a `stop` with nothing running), `work_refused` and `work` (a work session can't start, or git failed; `work` also refuses the network on, or coding mode off, during a session), `bad_message`, `unknown_type`, and, at the start, `session_endpoint_changed` (a resumed session was made with another endpoint; `--allow-session-endpoint-change` allows it). |
 | `work` | A work session changed. `state` is `started` (`branch`, `base`, `path`, `steps_per_item`, `time_limit`, `test`, `planner`: `endpoint` and `model` for planning, or `null` when the profile's own model plans), `plan` (the plan was approved: `items`, each `n`, `title`, `status`, `commit`, and optional `check`, and `current`), `item` (an item was committed), `context` (a fresh context: `role` `item`, or `review` for the planner taking back a stuck item; `item`; `why`), or `ended` (`why`: `done`, `ended` or `hoplon exited`; `branch`, which has all the session's commits, or `null`: nothing changed, or (with `problems` and `path`) not all of the work reached it; `commits`, `stat`, `unfinished` (the commit of work left when it ended), `commands` to review and merge, `items`, `removed` (whether the copy was removed), `path` (where the copy still is, if it wasn't), `problems` (what went wrong, such as a git failure or a file the model wrote that isn't in its commits), and `pending_memories` (deferred memory proposals for the user to approve, edit, or decline)). |
 | `plan` | The approved plan changed: approved, a step done, or dropped. `plan` has `id`, `goal` and `steps`, each with `approved`, `status` (`todo`, `done`, `left out`) and `edited` when the user changed its command; `null` when there is none. A plan is never saved with the session. |
 | `attached`, `image_attached`, `registered`, `unregistered`, `profile`, `merge`, `panels`, `compacted`, `cleared`, `models`, `model`, `coding`, `skills`, `files`, `file`, `trace`, `system`, `network`, `tool_sets`, `ran`, `edits`, `memory` | Answers to the messages above. |
