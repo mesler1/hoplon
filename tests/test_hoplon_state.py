@@ -42,6 +42,7 @@ class TestHoplonState(T.Tmp):
         self.assertEqual(state["endpoint"]["model"], "fake-model")
         self.assertEqual(state["context"]["limit"], 100000)
         self.assertEqual(state["edits"], {"mode": "approved-files", "files": []})
+        self.assertEqual(state["read_only"], {"file": ".hoplon/read-only", "rules": []})
         self.assertFalse(state["coding"]["on"])
         self.assertIsNone(state["work_session"])
         self.assertEqual(state["hoplon"], hello["version"])

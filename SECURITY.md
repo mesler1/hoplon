@@ -118,7 +118,7 @@ much permission and too much autonomy.
   file, edit a file, propose a plan. No delete, no fetch, no execute on your system. A seventh,
   `run_in_sandbox`, exists only in coding mode with a profile's sandbox (section 5). Tool sets you bless and enable add their tools (below).
   `hoplon_state` reads this session's own settings (endpoint and model, context use, profile, coding
-  mode, edits and its approved files, the sandbox, skills and tool sets on, a plan or work session) so
+  mode, edits and its approved files, the read-only list, the sandbox, skills and tool sets on, a plan or work session) so
   the model can answer questions about your setup; it runs without asking (rule `state_read`) because
   none of that is secret: no key, no file contents. It is masked for the endpoint keys even so, and
   it changes nothing.

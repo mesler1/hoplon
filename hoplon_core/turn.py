@@ -1169,6 +1169,7 @@ class Engine(Gate):
             "profile": {"name": p.name, "description": p.description} if p else None,
             "coding": {"on": bool(self.session.coding), "from": self.coding_from if self.session.coding else None},
             "edits": self.edits_info(),
+            "read_only": self.read_only_info(),
             "live_command_time_limit_s": self.live_limit(),
             "sandbox": self.box.info() if self.box else None,
             "sandbox_runs_available": bool(self.box and self.can_run()),
