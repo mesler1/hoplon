@@ -1590,6 +1590,68 @@ class TestWorkFeature(unittest.TestCase):
         self.assertEqual(m.outbox, [])
         self.assertIn("this hoplon can't run work sessions", self.shown(m, 1))
 
+    SETUP = {"scratch": {"mode": "scratch", "folder": "/f", "list": "r  ./\n!  .env\n", "writable": [],
+                         "counts": {"w": [0, 0], "r": [2, 10], "-": [0, 0], "!": [1, 0]},
+                         "rows": [{"path": "src/", "depth": 0, "mark": "r", "files": 1, "size": 9, "why": ""},
+                                  {"path": ".env", "depth": 0, "mark": "!", "files": None, "size": 0,
+                                   "why": "looks secret"}]},
+             "init": {"mode": "init", "folder": "/f", "list": "+  ./\n", "writable": [],
+                      "counts": {"w": [0, 0], "r": [2, 10], "-": [0, 0], "!": [1, 0]}, "rows": []}}
+
+    def test_outside_git_it_shows_the_tree_and_asks_how_to_set_up(self):
+        m = self.model(features=("work", "merge", "work_setup"))
+        w = m.feature("work")
+        m.submit("/work fix b")
+        m.handle({"type": "error", "code": "work_setup", "message": "this folder isn't in a git repository",
+                  "setup": self.SETUP, "task": "fix b"})
+        self.assertFalse(m.busy)
+        text = self.shown(m)
+        self.assertIn("temporary tree for /f", text)
+        self.assertIn("r src/  (1 file; 9 B)", text)
+        self.assertIn("! .env  (looks secret)", text)
+        self.assertIn("nothing is writable yet", text)
+        roles = {b.text.strip()[:1]: b.role for b in m.blocks[-6:] if isinstance(b, C.Note)}
+        self.assertEqual(roles["!"], C.R)                             # red, and marked so without colour too
+        self.assertEqual(m.ask["kind"], "work_setup")
+        w.answer(m, "g")                                              # look at git here instead
+        self.assertIn("git here for /f", self.shown(m))
+        self.assertEqual(m.ask["mode"], "init")
+        w.answer(m, "t")
+        w.answer(m, "e")
+        self.assertEqual(m.actions[-1][:2], ("work_setup_edit", "scratch"))
+        m.send({"type": "work_setup", "mode": "scratch", "list": "w src/\n"})       # what the editor sends
+        m.handle({"type": "error", "code": "bad_setup", "message": "line 1 of the list: no"})
+        self.assertIn("line 1 of the list: no: the list is as it was", self.shown(m))
+        edited = dict(self.SETUP["scratch"], list="r ./\nw src/\n", writable=["src"],
+                      rows=[dict(self.SETUP["scratch"]["rows"][0], mark="w")])
+        m.ask = None
+        m.handle({"type": "work_setup", **edited})
+        self.assertIn("w src/  (1 file; 9 B)", self.shown(m))
+        w.answer(m, "s")
+        self.assertEqual(m.outbox[-1], {"type": "work", "task": "fix b",
+                                        "setup": {"mode": "scratch", "list": "r ./\nw src/\n"}})
+        self.assertTrue(m.busy)
+        m.handle({"type": "work", "state": "started", "branch": "hoplon/work-1", "base": "abc", "items": [],
+                  "setup": edited})
+        self.assertIn("in a temporary tree: a snapshot of /f", self.shown(m))
+        m.handle({"type": "work", "state": "ended", "why": "done", "branch": "hoplon/work-1", "base": "abc",
+                  "commits": ["123 1. b"], "stat": "", "commands": ["git -C /s/tree diff abc hoplon/work-1"],
+                  "items": [], "scratch": {"folder": "/f", "tree": "/s/tree",
+                                           "plan": [{"status": "M", "path": "src/b.txt", "what": "copy"},
+                                                    {"status": "M", "path": "a.txt",
+                                                     "what": "read-only: not copied"}]}})
+        self.assertIn("~ src/b.txt: copy", self.shown(m))
+        self.assertEqual((m.ask["kind"], m.ask["question"], m.ask["verb"]),
+                         ("work_merge", "Copy 1 file back into /f?", "copy them back"))
+        w.answer(m, "m")
+        self.assertEqual(m.outbox[-1], {"type": "merge"})
+        m.handle({"type": "merge", "branch": "hoplon/work-1", "folder": "/f", "copied": [["M", "src/b.txt"]],
+                  "skipped": [["a.txt", "read-only: not copied"]], "kept": "/s/tree"})
+        text = self.shown(m)
+        self.assertIn("copied 1 file into /f", text)
+        self.assertIn("a.txt: read-only: not copied", text)
+        self.assertIn("the temporary tree stays at /s/tree", text)
+
     def test_work_end_and_stop_reach_a_busy_hoplon_that_can_halt(self):
         m = self.model(features=("work", "stop", "halt"))
         m.submit("/work t")

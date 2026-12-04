@@ -254,6 +254,7 @@ whether it is in use, why it is likely stale, and the exact command that removes
 | --- | --- | --- |
 | samples folder | `fixtures_dir` (`~/.local/state/hoplon/fixtures`) | the hoplon that made it has exited |
 | work session copy | `~/.local/state/hoplon/work` | its session has ended |
+| temporary tree | `~/.local/state/hoplon/scratch` | its session has ended (never marked safe: it holds work that wasn't copied back) |
 | `hoplon/work-N` branch | each repository a work session ran in, and the current one | it is merged into your current branch |
 | sandbox container | `podman ps -a`, named `hoplon-PID-…` | the hoplon that started it has exited |
 | temp file or folder | `$TMPDIR`, `hoplon-*` | it is over an hour old |

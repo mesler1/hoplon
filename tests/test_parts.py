@@ -35,6 +35,7 @@ ELSEWHERE = {
     ("leftovers", "hoplon_alive"): ({"open", "os.kill"}, "is the hoplon that made it still running (signal 0)"),
     ("leftovers", "leftover_containers"): ({"shutil.which", "subprocess.run"}, "lists hoplon's podman containers"),
     ("leftovers", "leftover_copies"): ({"open"}, "reads a copy's record"),
+    ("leftovers", "leftover_scratch"): ({"open"}, "reads a temporary tree's record"),
     ("leftovers", "leftover_fixtures"): ({"open"}, "reads a fixtures record"),
     ("leftovers", "leftovers"): ({"open"}, "reads the list of projects"),
     ("leftovers", "remove_leftover"): ({"os.rmdir", "os.unlink", "shutil.rmtree", "subprocess.run"},
