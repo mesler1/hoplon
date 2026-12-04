@@ -480,6 +480,9 @@ def plan_choice(p, msg):
 HALT = object()     # put in JsonUI.lines to wake a read() when a turn is asked to stop
 
 
+INSPECT = ("trace", "system", "audit")      # what was sent and logged: answered even while hoplon is busy
+
+
 class JsonUI:
     """JSON Lines over stdio for wrappers and TUIs."""
     performs = True
@@ -489,11 +492,13 @@ class JsonUI:
         self.queue = []          # attachments waiting for the next user message
         self.engine = None
         self.lines = None        # stdin's lines, read by a thread of their own once reading starts
+        self.looking = None      # ... and of those, the ones that only look, read during a reply (see look)
         self.busy = False        # a turn is going on (run_json sets it, under lock)
         self.starting_work = False   # that turn is starting a work session (it may not be on yet)
         self.lock = threading.Lock()
         self._write_lock = threading.Lock()
         self.again = []          # messages read while a stop came in, handled next
+        self.remote = False      # run_json sets it: the commands answered while busy need it
 
     def emit(self, ev):
         line = json.dumps(ev, ensure_ascii=False) + "\n"
@@ -658,12 +663,14 @@ class JsonUI:
                 self.queue_attach(msg)
             elif t == "attach_image":
                 self.queue_image(msg)
-            elif t in ("trace", "system", "audit"):
+            elif t in INSPECT:
                 inspect(self.engine, self, msg)
             elif t in ("shell_run", "shell_run_exit"):
                 log_shell_event(self.engine, self, msg)
             elif t == "stop":
                 self.error("nothing is running in the sandbox", "not_running")
+            elif self.answer_now(msg):
+                pass
             else:
                 self.error(f"'{t}' is not allowed while proposals are pending", "busy")
         for p in waiting.values():
@@ -732,13 +739,46 @@ class JsonUI:
                 continue
             if t == "work_end" and self.halt("end"):
                 continue
+            if self.busy and self.looks(msg):
+                self.looking.put(msg)       # answered on a thread of its own: one that waits never delays a stop
+                continue
             self.lines.put(line)
         self.halt("end")
         self.lines.put("")
 
+    def looks(self, msg):
+        """A message that only reads (INSPECT, or a FrontCommand form it .looks calls so): answered even while busy."""
+        t = msg.get("type") if isinstance(msg, dict) else None
+        c = FRONT_COMMANDS.get(t)
+        return self.engine is not None and (t in INSPECT or c is not None and c.check(msg) and c.looks(msg))
+
+    def look(self):
+        """Answer, in order, what listen() read during a reply that only looks."""
+        while True:
+            self.answer_now(self.looking.get())
+
+    def answer_now(self, msg):
+        """A message that only reads, answered at once: during a reply (on look's thread) or in a wait for decisions.
+        True if it was one. What it reads may be changing as it reads; if that goes wrong, it asks again for after
+        the reply instead of ending hoplon."""
+        if not self.looks(msg):
+            return False
+        t = msg["type"]
+        c = FRONT_COMMANDS.get(t)
+        try:
+            if c is None:
+                inspect(self.engine, self, msg)
+            else:
+                json_command(c, self.engine, self, msg, self.remote)
+        except Exception as err:        # noqa: BLE001 -- a snapshot taken mid-change; never fatal
+            self.error(f"{t} could not be read while hoplon is busy ({type(err).__name__}); "
+                       "ask again when the reply ends", "busy")
+        return True
+
     def start_listening(self):
         if self.lines is None:
-            self.lines = queue.Queue()
+            self.lines, self.looking = queue.Queue(), queue.Queue()
+            threading.Thread(target=self.look, daemon=True).start()
             threading.Thread(target=self.listen, daemon=True).start()
 
     def read(self):
@@ -890,10 +930,12 @@ class FrontCommand:
     forms; bad: the JSON error when check fails. reply: the reply's type, when it isn't the name. ask: REPL only,
     (engine, fields) -> fields, or None to stop: it asks what hoplon-tui asks before sending. partial: the REPL
     shows the reply even when the action reported a problem, and both front ends show the problem after the reply,
-    not before."""
-    def __init__(self, name, words, check, act, show, usage, bad="", reply="", ask=None, partial=False):
+    not before. looks: fields -> True if that form only reads, so hoplon answers it even while it is busy with a
+    reply (see JsonUI.answer_now)."""
+    def __init__(self, name, words, check, act, show, usage, bad="", reply="", ask=None, partial=False, looks=None):
         self.name, self.words, self.check, self.act, self.show = name, words, check, act, show
         self.usage, self.bad, self.reply, self.ask, self.partial = usage, bad, reply or name, ask, partial
+        self.looks = looks or (lambda m: False)
 
 
 def on_off(text, empty=None):
@@ -1436,25 +1478,30 @@ FRONT_COMMANDS = {c.name: c for c in [
                  lambda m: (m.get("mode") is None or m["mode"] in EDITS_MODES)
                  and (m.get("reset") is None or isinstance(m["reset"], bool)),
                  edits_act, edits_show, ":edits, :edits ask, :edits approved-files or :edits reset",
-                 "edits takes 'mode': \"ask\" or \"approved-files\", and/or 'reset': true"),
+                 "edits takes 'mode': \"ask\" or \"approved-files\", and/or 'reset': true",
+                 looks=lambda m: not m.get("reset") and m.get("mode") is None),
     FrontCommand("network", lambda t: on_off(t, {}), lambda m: m.get("on") is None or isinstance(m["on"], bool),
                  network_act, lambda e, m, r: [box_line(e) if e.box else "no sandbox: the profile has no 'sandbox'"],
-                 ":network, :network on or :network off", "network needs 'on': true or false, or nothing to ask"),
+                 ":network, :network on or :network off", "network needs 'on': true or false, or nothing to ask",
+                 looks=lambda m: m.get("on") is None),
     FrontCommand("fixtures", fixtures_words, fixtures_check, fixtures_act, lambda e, m, r: fixtures_lines(r),
                  ":fixtures, :fixtures add FILE…, :fixtures use, :fixtures drop or :fixtures clear",
                  "fixtures takes 'action' (add with 'paths' and 'cwd', use with the listing's 'digest', drop or "
-                 "clear), or nothing to list", ask=fixtures_ask),
+                 "clear), or nothing to list", ask=fixtures_ask,
+                 looks=lambda m: not m.get("action")),
     FrontCommand("leftovers", lambda t: {"": {}, "clean": {"action": "clean"}}.get(t),
                  lambda m: m.get("action") in (None, "clean") and isinstance(m.get("ids") or [], list)
                  and all(isinstance(x, str) and x for x in m.get("ids") or [])
                  and (m.get("action") == "clean") == bool(m.get("ids")),
                  leftovers_act, leftovers_show, ":leftovers or :leftovers clean",
-                 "leftovers takes nothing to list, or 'action': 'clean' with the listing's 'ids'", ask=leftovers_ask),
+                 "leftovers takes nothing to list, or 'action': 'clean' with the listing's 'ids'", ask=leftovers_ask,
+                 looks=lambda m: not m.get("action")),
     FrontCommand("not_secret", not_secret_words, not_secret_check, not_secret_act, not_secret_show,
                  ":not_secret PATH…", "not_secret needs 'marks': a list of {'path', 'sha256'} from file events",
                  ask=not_secret_ask, partial=True),
     FrontCommand("skills", nothing, lambda m: True, lambda e, m, front: {"skills": e.skill_rows()},
-                 lambda e, m, r: skill_lines(r["skills"], mark=True) or ["no skills found"], ":skills", ""),
+                 lambda e, m, r: skill_lines(r["skills"], mark=True) or ["no skills found"], ":skills", "",
+                 looks=lambda m: True),
     FrontCommand("skill", named_on_off, lambda m: isinstance(m.get("name"), str) and isinstance(m.get("on"), bool),
                  switch("skill", "skills", "the profile's, default_skills and -k", turn_skill,
                         lambda e: e.skill_rows()),
@@ -1463,7 +1510,7 @@ FRONT_COMMANDS = {c.name: c for c in [
                  ":skill NAME on|off", "skill needs 'name' and 'on': true or false", reply="skills"),
     FrontCommand("tool_sets", nothing, lambda m: True,
                  lambda e, m, front: {"tool_sets": e.tool_set_rows()},
-                 lambda e, m, r: tool_set_lines(r["tool_sets"]), ":tool_sets", ""),
+                 lambda e, m, r: tool_set_lines(r["tool_sets"]), ":tool_sets", "", looks=lambda m: True),
     FrontCommand("tool_set", named_on_off,
                  lambda m: isinstance(m.get("name"), str) and isinstance(m.get("on"), bool),
                  switch("tool set", "tool_sets", "the profile's and default_tools",
@@ -1483,8 +1530,9 @@ FRONT_COMMANDS = {c.name: c for c in [
                  [f"merged {one_line(r['branch'])[0]} into {one_line(r['merged'])[0]} ({r['commit']}), and deleted it"],
                  ":merge, or :merge diff to look first", "merge takes 'diff': true or nothing"),
     FrontCommand("panels", nothing, lambda m: True, lambda e, m, front: {"panels": panel_rows(e.cfg), "home": os.path.join(e.cfg.home, "panels")},
-                 lambda e, m, r: panel_lines(r["panels"]), ":panels", ""),
-    FrontCommand("models", nothing, lambda m: True, models_act, models_show, ":models", partial=True),
+                 lambda e, m, r: panel_lines(r["panels"]), ":panels", "", looks=lambda m: True),
+    FrontCommand("models", nothing, lambda m: True, models_act, models_show, ":models", partial=True,
+                 looks=lambda m: True),
     FrontCommand("model", lambda t: {"model": t} if t else None, lambda m: isinstance(m.get("model"), str),
                  model_act, lambda e, m, r: [f"model: {one_line(e.endpoint.shown_model())[0]} from your next message"],
                  ":model NAME (:model alone shows it)", "model needs 'model': a name from the models message"),
@@ -1495,14 +1543,16 @@ FRONT_COMMANDS = {c.name: c for c in [
                  ":clear", "", reply="cleared"),
     FrontCommand("compact", compact_words, compact_check, compact_act,
                  compact_show, ":compact, :compact -e, :compact auto [N|off]",
-                 "compact takes optional 'edit': true or 'auto': 'show'|false|20-95", reply="compacted"),
+                 "compact takes optional 'edit': true or 'auto': 'show'|false|20-95", reply="compacted",
+                 looks=lambda m: m.get("auto") == "show"),
     FrontCommand("log", log_words, lambda m: m.get("unlocked") is None or isinstance(m.get("unlocked"), bool),
                  log_act, log_show, ":log, :log unlock or :log lock",
-                 "log takes optional 'unlocked': true or false"),
+                 "log takes optional 'unlocked': true or false",
+                 looks=lambda m: m.get("unlocked") is None),
     FrontCommand("memory", memory_words, memory_check, memory_act, memory_show,
                  ":memory, :memory show SCOPE/NAME, :memory edit SCOPE/NAME or :memory forget SCOPE/NAME",
                  "memory takes nothing to list, or 'action' (show, save with 'text', forget) with 'scope' and 'name'",
-                 ask=memory_ask),
+                 ask=memory_ask, looks=lambda m: m.get("action") in (None, "show")),
 ]}
 
 
@@ -2168,7 +2218,7 @@ def log_shell_event(engine, ui, msg):
 
 
 def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()):
-    ui.engine = engine
+    ui.engine, ui.remote = engine, remote
 
     # SIGINT stops a sandboxed run, as Ctrl-C does in the REPL, and is ignored otherwise: the default would end
     # hoplon, and with it the conversation, wherever it happened to arrive.
@@ -2185,7 +2235,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
                           "unregister_tools", "profile", "merge",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
                           "models", "tool_sets", "interrupt", "edits", "stop", "digest", "work", "halt", "progress",
-                          "shell_run", "auto_compact", "log", "run_output", "audit_log", "memory", "work_setup"],
+                          "shell_run", "auto_compact", "log", "run_output", "audit_log", "memory", "work_setup", "busy_reads"],
              "endpoint": engine.endpoint.info(), "context": engine.context_info(),
              "profile": dict({"name": engine.profile.name, "description": engine.profile.description},
                              **({"layout": engine.profile.layout} if engine.profile.layout else {}))

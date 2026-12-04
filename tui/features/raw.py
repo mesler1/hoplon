@@ -32,7 +32,7 @@ class Raw(Feature):
     actions = ("show",)
 
     def command(self, m, cmd, arg):
-        if m.busy and not m.pending:
+        if m.busy and not m.pending and not m.can_look():
             m.note(f"{cmd} has to wait until hoplon finishes this reply", self.core.W)
         elif cmd == "/system":
             m.send({"type": "system"})
@@ -48,7 +48,7 @@ class Raw(Feature):
             m.note("usage: /raw, /raw N (a turn) or /raw all", self.core.R)
             return
         turn = int(arg) if arg else max(m.exchanges, default=None)
-        if m.busy and m.pending and not arg:
+        if m.busy and not arg:
             m.send({"type": "trace"})               # this turn hasn't ended: its latest exchange
         elif turn is None or turn not in m.exchanges:
             m.note("nothing has been sent to the endpoint yet" if turn is None else

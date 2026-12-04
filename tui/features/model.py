@@ -27,6 +27,9 @@ class ModelPicker(Feature):
         self.labels = []           # how each is shown
         self.picking = False       # /model asked for that list, to show it as a drop-down
 
+    def looks(self, cmd, arg):
+        return not arg
+
     def command(self, m, cmd, arg):
         if arg:
             m.send({"type": "model", "model": arg})

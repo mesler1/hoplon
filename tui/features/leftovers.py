@@ -36,6 +36,9 @@ class Leftovers(Feature):
     def __init__(self):
         self.then = None            # "show", or "ask" (the user typed /leftovers clean)
 
+    def looks(self, cmd, arg):
+        return not arg
+
     def command(self, m, cmd, arg):
         if arg not in ("", "clean"):
             m.note("usage: /leftovers or /leftovers clean", self.core.R)
