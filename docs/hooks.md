@@ -36,7 +36,9 @@ no consent.
 
 **Models.** `"model": "auto"` in an endpoint uses the first model the server lists (`GET /models`;
 vLLM and most local servers list the one they serve) and takes its context length from the list
-when the server gives one (vLLM's `max_model_len`). To switch while you work: `:models` lists them
+when the server gives one (vLLM's `max_model_len`, or `context_length`). Both OpenAI's list shape and
+Together's bare array are read; models whose `type` says they can't chat (embedding, image, rerank and the
+like) are left out. To switch while you work: `:models` lists them
 and `:model NAME` switches in the REPL; in hoplon-tui, `/model` (or a click on the model in the
 info panel) opens a drop-down, and `/model NAME` switches directly. Only a model the server lists
 can be chosen, the conversation carries on with it, and the audit log records the switch. It
