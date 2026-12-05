@@ -289,7 +289,7 @@ touch the system, and each part uses only the parts before it.
 | Claim | Kept by | Shown by |
 | --- | --- | --- |
 | Container output cannot spoof cgroup fallback to disable memory/PID limits | `sandbox.py: Sandbox.run` | `test_sandbox_runner.TestRun.test_container_output_cannot_spoof_cgroup_fallback` |
-| A card with a truncated header sets `cut` and requires viewing in full | `tui/conversation.py: Card.lines` | `test_tui.TestModel.test_a_card_whose_header_is_truncated_sets_cut` |
+| A card that leaves anything out sets `cut` and requires viewing in full; a long title wraps whole instead | `tui/conversation.py: Card.lines` | `test_tui.TestModel.test_a_long_path_wraps_whole_and_a_header_that_cant_fit_still_sets_cut` |
 | Opening a closed panel re-hashes through hoplon; mid-turn function mutations are deferred | `tui/features/panels.py: Panels.command`<br>`tui/features/panels.py: Panels.request` | `test_panels.TestFeature.test_open_needs_a_blessed_panel`<br>`test_panels.TestFeature.test_mid_turn_functions_mutation_cannot_bypass_asks_and_syncs_after_turn` |
 | `key_file` refuses symlinks and non-regular files via `O_NOFOLLOW` + `fstat` | `client.py: Endpoint.key` | `test_hoplon.TestEndpoints.test_key_file_mode` |
 | Notify hook strips a work-session planner's `key_env` too | `config.py: Notifier.fire` | `test_hooks.TestNotifierRuns.test_planner_key_variable_is_also_removed` |
