@@ -126,6 +126,8 @@ MODELS_KEEP = 200              # models taken from the server's list
 MODELS_CAP = 1024 * 1024       # bytes of that list
 # A model name from the server, as hoplon will use and show it. The server is trusted only as blessed, so a name
 # with anything else in it (spaces, quotes, '#', control characters) is left out, not cleaned.
+# a model list's "type"s (Together's) that mean the model can't chat: left out of the list
+NOT_CHAT_TYPES = frozenset({"embedding", "image", "rerank", "moderation", "audio", "transcribe", "tts", "video"})
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+=-]{0,199}")
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_PROFILE, EXIT_API, EXIT_CONTEXT = 0, 1, 2, 3, 4, 5

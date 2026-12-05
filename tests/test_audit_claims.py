@@ -68,6 +68,26 @@ class TestAuditClaims(Tmp):
         with self.assertRaisesRegex(G.HoplonError, "too large"):
             cl.models()
 
+    def test_a_bare_list_of_models_is_read_and_models_that_cant_chat_are_left_out(self):
+        class FakeResp(io.BytesIO):
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+
+        ep = G.Endpoint({"name": "e", "base_url": "http://127.0.0.1:9999/v1", "model": "m"}, "e.json")
+        cl = G.Client(ep)
+        rows = [{"id": "BAAI/bge-large-en-v1.5", "object": "model", "type": "embedding", "context_length": 512},
+                {"id": "black-forest-labs/FLUX.1-schnell", "type": "image"},
+                {"id": "meta-llama/Llama-3.3-70B-Instruct-Turbo", "object": "model", "type": "chat",
+                 "context_length": 131072},
+                {"id": "Qwen/Qwen2.5-Coder-32B-Instruct", "type": "code", "context_length": 32768},
+                {"id": "some/model-with-no-type"}]
+        payload = json.dumps(rows).encode()            # Together's /v1/models: a bare array, not {"data": [...]}
+        cl._request = lambda path, body=None, trace=False, timeout=None: FakeResp(payload)
+        self.assertEqual(cl.model_list(), [("meta-llama/Llama-3.3-70B-Instruct-Turbo", 131072),
+                                           ("Qwen/Qwen2.5-Coder-32B-Instruct", 32768),
+                                           ("some/model-with-no-type", None)])
+
     def test_new_files_get_no_execute_bit(self):
         wd = self.path("wd")
         os.makedirs(wd)

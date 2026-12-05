@@ -478,14 +478,18 @@ class Client:
 
     def model_list(self, timeout=None):
         """The models the server lists (GET /models), as [(name, context length or None)]. Names outside MODEL_ID
-        are left out; vLLM's max_model_len (or a context_length) is taken as the context limit."""
+        are left out; vLLM's max_model_len (or a context_length) is taken as the context limit. The list may be
+        OpenAI's {"data": [...]} or a bare [...] (Together's); a model whose "type" says it can't chat (Together lists
+        embedding, image, rerank and other models alongside) is left out, so it doesn't use up the cap."""
         data = self.models(timeout)
-        rows = data.get("data") if isinstance(data, dict) else None
+        rows = data.get("data") if isinstance(data, dict) else data
         if not isinstance(rows, list):
             return []
         out, seen = [], set()
         for m in rows:
             mid = m.get("id") if isinstance(m, dict) else None
+            if isinstance(m, dict) and m.get("type") in NOT_CHAT_TYPES:
+                continue
             if isinstance(mid, str) and MODEL_ID.fullmatch(mid) and mid not in seen:
                 seen.add(mid)
                 n = m.get("max_model_len")
