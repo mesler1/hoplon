@@ -24,7 +24,9 @@ and merge what you want, with git.
    write asks.
 3. **It works through the items without asking.** Reads, searches, edits and writes in the copy
    apply at once (you see each one), except to hidden or secret-looking files and `pyvenv.cfg`,
-   which still ask. While the planner reviews a stuck item, its edits apply without asking too. The sandbox's
+   which still ask. A large file (up to the 1 MB an edit can change) is checked like any other. If
+   you decline one of these, the model is told why it asked, unless the reason is a secret. While
+   the planner reviews a stuck item, its edits apply without asking too. The sandbox's
    network stays off for the whole session.
    Offline sandbox runs work on a throwaway overlay of the copy, as usual: they see the model's
    edits, and their own changes are discarded.

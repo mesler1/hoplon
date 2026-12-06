@@ -273,6 +273,8 @@ class WorkTest(FakePodman):
             g.close()
         tool = api.requests[2]["body"]["messages"][-1]["content"]
         self.assertIn("nothing under .git can be written", tool)
+        self.assertIn("declined by the user. (This change asked them rather than applying on its own: it is a "
+                      "hidden file", api.requests[3]["body"]["messages"][-1]["content"])
 
     def test_a_hook_in_the_repository_never_runs(self):
         turns = [call("propose_work_plan", goal="g", items=["one"]),
@@ -595,6 +597,7 @@ class WorkTest(FakePodman):
             g.send({"type": "decision", "id": p["id"], "digest": p["digest"], "decision": "decline"})
             g.until("done")
             g.close()
+        self.assertIn("edits ask until the plan is approved", api.requests[1]["body"]["messages"][-1]["content"])
 
     def test_a_pyvenv_cfg_asks_in_a_work_session(self):
         turns = [call("propose_work_plan", goal="g", items=["one"]),
@@ -609,6 +612,41 @@ class WorkTest(FakePodman):
             g.send({"type": "decision", "id": p["id"], "digest": p["digest"], "decision": "decline"})
             g.until("done")
             g.close()
+        self.assertIn("a pyvenv.cfg changes what the sandbox's secret scan looks at",
+                      api.requests[2]["body"]["messages"][-1]["content"])
+
+    def test_a_file_over_the_read_limit_is_edited_without_asking(self):
+        big = "".join(f"line {i}: some documentation text\n" for i in range(9000))       # about 300 KB
+        self.assertGreater(len(big), G.READ_CAP)
+        turns = [call("propose_work_plan", goal="g", items=["one"]),
+                 call("edit_file", path="big.md", old_text="line 8999: some", new_text="line 8999: more", reason="r"),
+                 call("finish_item", n=1, summary="big"), reply("done")]
+        root = self.repo({"a.txt": "hi\n", "big.md": big})
+        with FakeAPI(turns) as api:
+            g = self.start(api)
+            g.send({"type": "work", "task": "t"})
+            self.approve(g)
+            p = g.until("proposal")
+            self.assertEqual((p["kind"], p.get("auto")), ("edit", True))
+            self.assertEqual(g.until("done")["reason"], "reply")
+            g.close()
+        self.assertIn("line 8999: more documentation", git(root, "show", "hoplon/work-1:big.md"))
+
+    def test_a_declined_secret_edit_says_only_that_it_was_declined(self):
+        turns = [call("propose_work_plan", goal="g", items=["one"]),
+                 call("write_file", path="conf.txt", content='password = "correct-horse-battery"\n', reason="r"),
+                 reply("ok")]
+        self.repo()
+        with FakeAPI(turns) as api:
+            g = self.start(api)
+            g.send({"type": "work", "task": "t"})
+            self.approve(g)
+            p = g.until("proposal")
+            self.assertIsNone(p.get("auto"))                    # it looks secret, so it asks
+            g.send({"type": "decision", "id": p["id"], "digest": p["digest"], "decision": "decline"})
+            g.until("done")
+            g.close()
+        self.assertEqual(api.requests[2]["body"]["messages"][-1]["content"], "declined by the user")
 
     def test_the_network_stays_off_during_a_session(self):
         turns = [call("propose_work_plan", goal="g", items=["one"]), reply("pausing")]
