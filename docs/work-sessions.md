@@ -54,8 +54,11 @@ the plan waits meanwhile. Within an item, old file contents and command output a
 context is 40% full (the model reads them again if it needs to), and an item that still fills it
 goes on in a fresh context, with notes the model writes first.
 
-**Limits.** Each plan item gets a budget of model steps (default 20). Finishing an item starts the
-next with a fresh budget, but not fresh time. An item that uses up its budget goes back to the
+**Limits.** Each plan item gets a budget of model steps (default 20), and so do making the plan and
+reviewing an item that ran out. The model is told how many are left, in the tool results, at halfway
+(for a budget of 10 or more) and over the last few (5, or a quarter of a small budget), with what to
+do before they run out: propose the plan, finish the item, or decide the review. Finishing an item
+starts the next with a fresh budget, but not fresh time. An item that uses up its budget goes back to the
 planning context with evidence-first review: git diff/stat and test/check outcomes are shown ahead
 of and apart from the worker's notes and last words, which are framed as the worker's claims; the
 planner finishes it, starts a fresh attempt with a hint, or proposes a new plan. If the planner uses
