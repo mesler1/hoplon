@@ -397,7 +397,10 @@ in between.
     secret-looking files always ask, and so does a `pyvenv.cfg` or anything under a directory of
     that name, as the sandbox's secret scan treats a virtual environment differently (it skips
     only its package directories, never the whole directory, and only for a real
-    `pyvenv.cfg` file).
+    `pyvenv.cfg` file). The secret check reads the whole existing file, up to the 1 MB an edit
+    can change, so a large file is checked like any other rather than always asking. When one of
+    these edits is declined, the model is told why it had to ask, unless the reason is that the
+    file or the change looks secret: then it hears only that it was declined.
   - The sandbox still hides secrets and runs offline: a session can't start with the network on,
     the network can't be turned on during one, and a finish test checks again before it runs.
     Per-item checks approved with the plan run offline in the sandbox on `finish_item` just like

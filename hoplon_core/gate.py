@@ -430,20 +430,34 @@ class Gate:
         approved plan is being worked on or the planner reviews it (both are held to the steps and the time limit),
         unless the file is hidden, or it or the new content looks secret. Before the plan is approved, every edit asks. So does a pyvenv.cfg, or anything
         under a directory of that name, which would change what the sandbox's secret scan looks at. In a work
-        session these rules are the only ones: edits "approved-files" doesn't apply in the copy."""
+        session these rules are the only ones: edits "approved-files" doesn't apply in the copy.
+        When it asks for a reason the model may know (anything but a secret), p.fields["_asks"] says why, so a
+        decline can tell the model what it is up against."""
         w = self.work
-        if not w or not self.ui.performs or not w.items or not w.current or w.role not in ("item", "review"):
+        if not w or not self.ui.performs:
+            return False
+        if not w.items or not w.current or w.role not in ("item", "review"):
+            p.fields["_asks"] = "edits ask until the plan is approved"
             return False
         key = self.file_key(p.fields.get("path"))
-        if (key is None or is_hidden(key.split("/")) or p.fields.get("undiffable")
-                or "pyvenv.cfg" in key.split("/")):
+        if key is None:
+            return False
+        if is_hidden(key.split("/")):
+            p.fields["_asks"] = "it is a hidden file, and edits to hidden files always ask"
+            return False
+        if "pyvenv.cfg" in key.split("/"):
+            p.fields["_asks"] = "a pyvenv.cfg changes what the sandbox's secret scan looks at, so edits to it always ask"
+            return False
+        if p.fields.get("undiffable"):
+            p.fields["_asks"] = f"the existing file can't be shown as a diff ({p.fields['undiffable']}), so replacing it asks"
             return False
         new = p.fields.get("_content") if p.kind == "edit" else p.fields.get("content")
         texts = [new or ""]
         if p.kind == "edit" or p.fields.get("exists"):
             try:
-                texts.append(self.wd.read(p.fields["path"]))
-            except (ValueError, OSError):
+                texts.append(self.wd.read(p.fields["path"], cap=WRITE_CAP))    # what build_edit and build_write read
+            except (ValueError, OSError) as e:
+                p.fields["_asks"] = f"the existing file couldn't be checked ({e})"
                 return False
         excused = self.cfg.not_secret()
         return not any(self.secret_text(t, excused) for t in texts)
@@ -1429,6 +1443,8 @@ class Gate:
             return p.reply or f"error: {p.error}"
         kind = PROPOSAL_KINDS[p.kind]
         if not (kind.shown or kind.answered) and p.decision != "accept":
+            if p.fields.get("_asks"):
+                return f"declined by the user. (This change asked them rather than applying on its own: {p.fields['_asks']}.)"
             return "declined by the user"
         return getattr(Gate, kind.perform)(self, p)
 
