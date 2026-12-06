@@ -889,11 +889,19 @@ class Card(Block):
                 out.append((clean(str(ev.get("goal", ""))), A))
             items = ev.get("items") if isinstance(ev.get("items"), list) else []
             checks = ev.get("checks") if isinstance(ev.get("checks"), dict) else {}
+            notes = ev.get("notes") if isinstance(ev.get("notes"), dict) else {}
             for n, it in enumerate(items, 1):
                 out.append((f"{n:>2}. {one_row(it)}", ""))
                 chk = checks.get(str(n))
                 if isinstance(chk, str) and chk.strip():
                     out.append((f"    check: {one_row(chk)}", Q))
+                note = notes.get(str(n))
+                if isinstance(note, str) and note.strip():
+                    rows = clean(note.strip()).split("\n")
+                    if full:
+                        out += [("    notes:", Q)] + [("      " + ln, Q) for ln in rows]
+                    else:       # folded: a plan with notes for every item would not fit; v shows them
+                        out.append((f"    notes: {len(rows)} line{'s' * (len(rows) != 1)} (v shows them)", Q))
         elif k == "finish":
             if isinstance(ev.get("check"), str) and ev["check"].strip():
                 out.append((f"check: {one_row(ev['check'])}", Q))

@@ -20,6 +20,7 @@ WORK_CLEAR_AGAIN = 0.1         # ... and again only after it has grown by this m
 WORK_KEEP_OUTPUTS = 4          # tool results kept in full when it does
 WORK_NOTES_MAX = 2000          # characters of handoff notes kept per finished item
 WORK_CHECK_MAX = 500           # characters of an approved per-item check command
+WORK_PLAN_NOTES_MAX = 2000     # characters of the planner's notes for one plan item
 COMMIT_TITLE = 64              # characters of a work commit's title, after "N. "
 SANDBOX_TIMEOUT = 300          # seconds a sandboxed command may run before it is killed
 LIVE_TIMEOUT = 300             # seconds a live command (outside the sandbox) may run: live_timeout, 0 for no limit
@@ -2083,7 +2084,7 @@ class Work:
         self.scratch = None         # the temporary tree, when the folder isn't a git repository (Scratch)
         self.setup = None           # what was chosen then: Folder.offer, for the front end to show
         self.goal = None
-        self.items = None           # the approved plan: [{"n", "title", "check", "status", "commit"}]
+        self.items = None           # the approved plan: [{"n", "title", "check", "notes", "status", "commit"}]
         self.current = 0            # the item being worked on (0: no plan yet)
         self.used = 0
         self.since = time.monotonic()
@@ -2173,6 +2174,9 @@ def item_brief(work, hint=None):
     if it.get("check"):
         parts.append("Approved check for this item (runs offline in the sandbox on finish_item; only a new approved "
                      f"plan can change it):\n  {it['check']}")
+    if it.get("notes"):
+        parts.append("The planner's notes for this item, from what it read while planning (the user saw them with "
+                     "the plan; the files are the truth if they disagree):\n" + it["notes"])
     parts.append("This is a fresh context: the conversations about earlier items are gone, but their changes are in "
                  "the working directory, committed. Read the files you need before you change them.")
     if work.reports:

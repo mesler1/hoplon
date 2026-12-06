@@ -1893,6 +1893,19 @@ class TestWorkFeature(unittest.TestCase):
         self.assertIn("    check: ruff check .", text)
         self.assertEqual(text.count("check:"), 2)
 
+    def test_work_plan_card_folds_the_planner_s_notes(self):
+        m = self.model()
+        m.handle({"type": "proposal", "id": "p1", "kind": "work_plan", "goal": "g", "reason": "g",
+                  "items": ["First", "Second", "Third"],
+                  "notes": {"1": "read a.py\n\x1b[2Jthen b.py", "2": "  ", "3": "one line"}, "digest": "d"})
+        card = m.cards["p1"]
+        self.assertEqual(card.body(), [("g", C.Q), (" 1. First", ""), ("    notes: 2 lines (v shows them)", C.Q),
+                                       (" 2. Second", ""), (" 3. Third", ""), ("    notes: 1 line (v shows them)", C.Q)])
+        self.assertFalse(card.cut)
+        full = card.full_text()
+        self.assertIn("    notes:\n      read a.py\n      \\x1b[2Jthen b.py", full)
+        self.assertIn("    notes:\n      one line", full)
+
     def test_a_finish_check_runs_with_a_clock_and_stops(self):
         m = self.model(features=("work", "stop"))
         m.handle({"type": "proposal", "id": "p1", "kind": "finish", "n": 1, "summary": "s",

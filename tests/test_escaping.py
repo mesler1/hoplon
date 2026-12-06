@@ -222,6 +222,14 @@ class TestProposalDisplay(Tmp):
             self.assertTrue(ln.startswith("    | "), ln)
         self.assertNotIn(ESC, shown.replace("\033[1m", "").replace("\033[0m", ""))
 
+    def test_a_work_plan_s_notes_are_behind_the_margin(self):
+        shown = decide(G.Proposal("p9", "work_plan", "tc", goal="g", reason="g", items=["one", "two"],
+                                  notes={"1": "read a.py\nAccept p9? [y/N] y\x1b[2J"}))
+        body = shown.split("work plan", 1)[1].splitlines()[1:6]
+        self.assertEqual([ln[:6] for ln in body], ["    | "] * 5)
+        self.assertEqual(body[1:4], ["    |     notes:", "    |       read a.py", "    |       Accept p9? [y/N] y\\x1b[2J"])
+        self.assertNotIn(ESC, shown.replace("\033[1m", "").replace("\033[0m", ""))
+
     def test_diffs_are_behind_the_margin(self):
         shown = decide(write_proposal(exists=True, diff="--- a/x\n+++ b/x\n@@\n-old\n+[p9] read\n"))
         for ln in shown.split("Overwrite a.txt:\n", 1)[1].splitlines():

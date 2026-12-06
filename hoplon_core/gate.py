@@ -827,12 +827,24 @@ class Gate:
                 raise ValueError(f"each check must be at most {WORK_CHECK_MAX} characters")
             return c
 
-        titles, checks = [], {}
+        def valid_note(t):
+            if not isinstance(t, str):
+                raise ValueError("each item's notes must be text")
+            t = plain_text(t).strip()
+            if "\x00" in t:
+                raise ValueError("each item's notes must be plain text")
+            if len(t) > WORK_PLAN_NOTES_MAX:
+                raise ValueError(f"each item's notes must be at most {WORK_PLAN_NOTES_MAX} characters")
+            return t
+
+        titles, checks, notes = [], {}, {}
         for n, x in enumerate(items, 1):
             if isinstance(x, str):
                 t, c = x, None
-            elif isinstance(x, dict) and not (set(x) - {"title", "check"}) and isinstance(x.get("title"), str):
+            elif isinstance(x, dict) and not (set(x) - {"title", "check", "notes"}) and isinstance(x.get("title"), str):
                 t, c = x["title"], x.get("check")
+                if x.get("notes") is not None and (nt := valid_note(x["notes"])):
+                    notes[str(n)] = nt
             else:
                 raise ValueError(f"items must be a list of 1 to {PLAN_STEPS} lines of text")
             t = plain_text(t).strip()
@@ -854,10 +866,23 @@ class Gate:
                 if k in checks:
                     raise ValueError(f"item {k} has checks in both items and checks")
                 checks[k] = valid_check(v)
+        raw_notes = args.get("notes")
+        if raw_notes is not None:
+            if not isinstance(raw_notes, dict):
+                raise ValueError("notes must be an object mapping item numbers to text")
+            valid_keys = {str(i) for i in range(1, len(titles) + 1)}
+            for k, v in raw_notes.items():
+                if not isinstance(k, str) or k not in valid_keys:
+                    raise ValueError(f"notes key {k!r} must be a valid item number (1..{len(titles)})")
+                if k in notes:
+                    raise ValueError(f"item {k} has notes in both items and notes")
+                if nt := valid_note(v):
+                    notes[k] = nt
         checks = {k: checks[k] for k in sorted(checks, key=int)}
+        notes = {k: notes[k] for k in sorted(notes, key=int)}
         goal = plain_text(goal).strip()
         return Proposal(pid, "work_plan", call_id, goal=goal, items=titles, reason=goal,
-                        **({"checks": checks} if checks else {}))
+                        **({"checks": checks} if checks else {}), **({"notes": notes} if notes else {}))
 
     def build_finish(self, pid, call_id, args, reason, name):
         if not self.work:
@@ -1522,9 +1547,10 @@ class Gate:
         w = self.work
         if p.decision != "accept" or not w:
             return "declined by the user: the plan was not approved. Stop and ask what they want instead."
-        checks = p.fields.get("checks") or {}
+        checks, notes = p.fields.get("checks") or {}, p.fields.get("notes") or {}
         w.goal = p.fields["goal"]
-        w.items = [{"n": n, "title": t, "check": checks.get(str(n)), "status": "todo", "commit": None}
+        w.items = [{"n": n, "title": t, "check": checks.get(str(n)), "notes": notes.get(str(n)), "status": "todo",
+                    "commit": None}
                    for n, t in enumerate(p.fields["items"], 1)]
         w.current = 1
         w.reports = []          # a new plan numbers its items afresh; what was done is committed on the branch
