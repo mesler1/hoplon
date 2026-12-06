@@ -763,7 +763,7 @@ class Sandbox:
             if key not in self.cache:
                 with open(path, "rb") as f:
                     text = f.read(READ_CAP).decode("utf-8", "replace")
-                self.cache[key] = (looks_secret(text), text_digest(text), any(v and v in text for v in values))
+                self.cache[key] = (looks_secret(text, path), text_digest(text), any(v and v in text for v in values))
             looks, digest, holds = self.cache[key]
             if holds or not looks:
                 return holds
@@ -2019,7 +2019,7 @@ class Scratch:
                 out.append((status, rel, "you changed it in your folder since the snapshot: not copied"))
                 continue
             new = self.blob(head, rel) if status != "D" else None
-            if new is not None and looks_secret(new[:READ_CAP].decode("utf-8", "replace")):
+            if new is not None and looks_secret(new[:READ_CAP].decode("utf-8", "replace"), rel):
                 out.append((status, rel, "the new version looks secret: not copied"))
                 continue
             out.append((status, rel, "delete" if status == "D" else "copy"))

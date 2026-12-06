@@ -440,18 +440,57 @@ _KEY_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 _CODE_EXPR = re.compile(r"^[+\-!*&]*[A-Za-z_][\w.]*(?:\([^)]*\)|\[[^\]]*\])+[;,]?$")
 _CODE_OPEN = re.compile(r"^[+\-!*&]*[A-Za-z_][\w.]*(?:\([^)]*|\[[^\]]*)$")
 _CODE_IDENT = re.compile(r"^[+\-!*&]*[A-Za-z_][\w.]*$")
+# What turns up beside a secret's name in code, docs and program output but can't be a credential. Source files
+# don't need these (an unquoted value there never counts: is_code); they are for shell, YAML, docs and output, where
+# an unquoted value can be the secret itself, so each one is a form no credential takes.
+#
+# A type or a literal that isn't a string (token: string, secret = None, token: number[], id-token: write).
+_CODE_WORDS = frozenset("string number boolean bigint symbol object any unknown never void null undefined true false "
+                        "none str int bool float bytes readonly read write".split())
+_CODE_GENERIC = re.compile(r"^[A-Z][A-Za-z]*<")         # Record<string, number>, Required<TokenCounts>, Vec<u8>
+# A reference read at run time: ${h.token}, ${OPENAI_API_KEY:-}, $KEY_ENV (upper case: $ecret123 still counts).
+_CODE_REF = re.compile(r"^(?:\$\{[^}]*\}|\$[A-Z_][A-Z0-9_]*)[`'\")\],;]*$")
+# A member path that can only be code: with ?., from this or self, or the environment (parsed.usage?.prompt_tokens,
+# process.env.NOTION_TOKEN). A plain word.word still counts.
+_CODE_PATH = re.compile(r"^[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)+[),;]?$")
+_CODE_PART = re.compile(r"\?\.|^(?:this|self)\.|^(?:process\.env|os\.environ|import\.meta\.env)\.")
+_CODE_CALL = re.compile(r"^[A-Za-z_][\w.:]*!?\((?:[A-Za-z_][\w.:]*!?\()*$")   # Number(flags.get(, format!(
+# A plural name counts tokens (maxTokens, completionTokens, TOKENS, tokensPerPass), and a tokenizer or a token's
+# index, count or time is not a token: a number or a plain name beside one isn't a secret.
+_CODE_COUNTED = re.compile(r"tokens|token(?:izer|ize|ized|index|idx|count|at)(?![a-z])")
+_CODE_PLAIN = re.compile(r"^[(`]?(?:[\d_]+(?:\.\d+)?|[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)*)`?[),;]*$")   # `open`, as in docs
+
+
+def _code_stand_in(name, value, next_ch):
+    """An unquoted value that is a type, a non-string literal, a run-time reference, a placeholder (sk-...), a
+    JavaScript template, a call with a string argument, or a number or name beside a name that counts tokens
+    (maxTokens: 4096, tokens: left)."""
+    word = value.rstrip(",;:)|&>?[]").lower()
+    if word in _CODE_WORDS or _CODE_GENERIC.match(value):
+        return True
+    if _CODE_REF.fullmatch(value) or "..." in value or "\u2026" in value:
+        return True
+    if value.startswith("`") and "${" in value:         # a JavaScript template: built at run time, not a literal
+        return True
+    if _CODE_PATH.fullmatch(value) and _CODE_PART.search(value):
+        return True
+    if next_ch in ("'", '"', "`") and _CODE_CALL.fullmatch(value):
+        return True                                     # a call with a string argument: Number(flags.get('max'))
+    return bool(_CODE_COUNTED.match(name) and _CODE_PLAIN.fullmatch(value))
 
 
 def _code_not_secret(m):
     """An unquoted value that is plainly code, not a secret: a call or an index (token.strip(), get_token(),
-    Optional[str], get_secret(a, b)), or a variable of the same name (token = token, self.api_key = api_key, and in C
-    or JavaScript token = ++state.token;). A quoted value is never excused."""
+    Optional[str], get_secret(a, b)), a variable of the same name (token = token, self.api_key = api_key, and in C
+    or JavaScript token = ++state.token;), or a stand-in (_code_stand_in). A quoted value is never excused."""
     prefix, value = m.group(1), m.group(3)
     if prefix.endswith(("'", '"')):
         return False
     if _CODE_EXPR.fullmatch(value):
         return True
     next_ch = m.string[m.end():m.end() + 1]
+    if _code_stand_in(re.match(r"[\w.-]*", prefix).group(0).lower(), value, next_ch):
+        return True
     if next_ch in ("(", "[") and _CODE_IDENT.fullmatch(value):
         return True
     if next_ch and next_ch.isspace() and _CODE_OPEN.fullmatch(value):
@@ -464,9 +503,22 @@ def _code_not_secret(m):
     return value.lower().rsplit(".", 1)[-1] == name.rsplit(".", 1)[-1]
 
 
-def redact(text, secrets=()):
+# Source files in a language where a string has to be quoted: there an unquoted value beside a secret's name
+# (token = tokens[i], password = args.password, token: tokenIndex) is a name or an expression, never the secret. Shell,
+# .env, YAML, INI, TOML, JSON and Markdown are not here: an unquoted value in them can be the secret itself.
+CODE_SUFFIXES = frozenset(".ts .tsx .mts .cts .js .jsx .mjs .cjs .py .pyi .rs .go .java .kt .kts .scala .c .h .cc .cpp "
+                          ".cxx .hpp .hh .cs .swift .dart".split())
+
+
+def is_code(path):
+    """Is this a source file of a language in CODE_SUFFIXES, by its name?"""
+    return bool(path) and os.path.splitext(str(path))[1].lower() in CODE_SUFFIXES
+
+
+def redact(text, secrets=(), code=False):
     """Mask exact secret values, then common secret patterns. Returns (text, {kind: count}).
-    Values under 8 characters are not masked by value."""
+    Values under 8 characters are not masked by value. code: the text is a source file (is_code), where only a
+    quoted value beside a secret's name counts; every other pattern applies as everywhere."""
     counts = {}
     for value in sorted({v for v in secrets if isinstance(v, str) and len(v) >= 8}, key=len, reverse=True):
         if value in text:
@@ -474,7 +526,7 @@ def redact(text, secrets=()):
             text = text.replace(value, "[REDACTED endpoint key]")
     for kind, rx in _REDACTIONS:
         def sub(m, kind=kind):
-            if kind == "secret assignment" and _code_not_secret(m):
+            if kind == "secret assignment" and (_code_not_secret(m) or code and _unquoted(m)):
                 return m.group(0)
             counts[kind] = counts.get(kind, 0) + 1
             if kind in ("bearer token", "secret assignment"):
@@ -490,8 +542,15 @@ def redact(text, secrets=()):
     return text, counts
 
 
-def looks_secret(text):
-    return bool(redact(text)[1])
+def _unquoted(m):
+    """A secret assignment whose value has no quote before it: in source code, a name or an expression."""
+    return not m.group(1).endswith(("'", '"')) and not m.group(3).startswith("`")
+
+
+def looks_secret(text, path=None):
+    """Does this text look like it holds a secret? path: the file it came from, so a source file's unquoted
+    values (is_code) don't count."""
+    return bool(redact(text, code=is_code(path))[1])
 
 
 def text_digest(text):

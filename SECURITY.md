@@ -446,7 +446,13 @@ can read under `/usr` and `/etc`, and under anything a sandbox hook mounted.
 For sandboxed runs: a container shares the host's kernel, so it holds against a model that is
 wrong or has been steered by what it read, not against a kernel exploit. Detecting secrets by name
 and content is a heuristic; a secret in an unusual form in a non-hidden file can be read and sent
-to the endpoint, as it could by `read_file` in coding mode. The sandbox looks at only a file's first
+to the endpoint, as it could by `read_file` in coding mode. In a source file (`.ts`, `.js`, `.py`, `.rs`,
+`.go`, `.java`, `.c` and the like: `CODE_SUFFIXES` in `base.py`) a secret's name with an unquoted value beside
+it (`token = tokens[i]`) is taken for code, because those languages need a string quoted; so a secret written
+unquoted in a comment there is missed. Quoted values and the known formats (keys, tokens, URL passwords, private
+key blocks) count in every file. In other files, a value that no credential can be (a type such as `string`, a
+reference such as `${API_KEY}`, a placeholder such as `sk-...`, or a number beside `maxTokens`) is not taken for
+a secret either. The sandbox looks at only a file's first
 256 KiB, so a secret after that in a larger file is not hidden (`read_file` refuses such a file). A run on the host's OS can read whatever your
 user can read under `/usr` and `/etc`. Virtual environments and
 `node_modules` are not scanned. Overlay writes go to podman's storage and are not size-limited
