@@ -151,8 +151,9 @@ FINISH_TOOL = _tool("finish_item", "Finish the current plan item: hoplon runs th
                     "any approved check for the item, then commits everything you changed since the last item. If a "
                     "check fails or nothing changed, the item is not finished and you are told why.",
                     {"n": {"type": "integer", "description": "The current item's number."},
-                     "summary": {"type": "string", "description": "One short line, under 60 characters: what you "
-                                 "changed. It becomes the commit title."},
+                     "summary": {"type": "string", "description": "One short line, under 60 characters: what the "
+                                 "item changed. It becomes the commit title, and the commit holds everything changed "
+                                 "since the last finished item, earlier attempts' changes too."},
                      "notes": {"type": "string", "description": "For the later items, which start in a fresh context "
                                "and won't see this conversation: what you built and where, names and conventions to "
                                "follow, how to run things, anything you had to find out. A few lines."}},
@@ -904,7 +905,13 @@ class Engine(Gate):
         if w.role in ("plan", "review"):
             w.planner = self.session.messages
             prune_bulk(w.planner, len(w.planner))
-        msg = {"role": "user", "content": item_brief(w, text) if role == "item" else text}
+        pending = None
+        if role == "item":
+            try:
+                pending = redact(w.tree.pending(), self.secrets())[0]
+            except HoplonError as e:
+                pending = f"(could not tell: {e})"
+        msg = {"role": "user", "content": item_brief(w, text, pending) if role == "item" else text}
         self.session.messages = ([] if role == "item" else list(w.planner or [])) + [msg]
         self.session.history.append(dict(msg))
         self.session.usage = None

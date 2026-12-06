@@ -1439,9 +1439,13 @@ class Copy:
         except HoplonError:
             return ""
 
+    def pending(self):
+        """`git status --short` of the copy's uncommitted changes, untracked files listed one by one."""
+        return self.git(["status", "--short", "--untracked-files=all"])[1].strip()
+
     def working_evidence(self):
         """(status, stat, diff) for uncommitted changes in the copy."""
-        status = self.git(["status", "--short", "--untracked-files=all"])[1].strip()
+        status = self.pending()
         stat = self.git(["diff", "--no-ext-diff", "--no-textconv", "--stat"])[1].strip()
         diff = self.git(["diff", "--no-ext-diff", "--no-textconv"])[1].strip()
         return status, stat, diff
@@ -2165,8 +2169,9 @@ def format_reports(reports):
     return "\n".join(lines)
 
 
-def item_brief(work, hint=None):
-    """The first message of an item's fresh context: the task, the item, and what earlier items left for it."""
+def item_brief(work, hint=None, pending=None):
+    """The first message of an item's fresh context: the task, the item, and what earlier items left for it.
+    pending: `git status --short` of changes not yet committed, which earlier attempts at this item left."""
     it = work.items[work.current - 1]
     parts = [f"Work session. The task:\n\n{work.task}",
              f"You are working on item {it['n']} of {len(work.items)}: {it['title']}"]
@@ -2180,6 +2185,10 @@ def item_brief(work, hint=None):
                      "own claims — read the files to verify):\n" + format_reports(work.reports))
     if hint:
         parts.append("For this attempt:\n" + hint)
+    if pending:
+        parts.append("Earlier attempts at this item left these changes, not yet committed (git status):\n"
+                     + pending + "\nThey go into this item's commit with yours, so your finish_item summary, which "
+                     "becomes its title, must describe the whole item, not only what this attempt changed.")
     parts.append(f"When the item is done and tested, call finish_item with n={it['n']}, and leave notes for the "
                  "items after it.")
     return "\n\n".join(parts)

@@ -58,7 +58,9 @@ goes on in a fresh context, with notes the model writes first.
 next with a fresh budget, but not fresh time. An item that uses up its budget goes back to the
 planning context with evidence-first review: git diff/stat and test/check outcomes are shown ahead
 of and apart from the worker's notes and last words, which are framed as the worker's claims; the
-planner finishes it, starts a fresh attempt with a hint, or proposes a new plan. If the planner uses
+planner finishes it, starts a fresh attempt with a hint, or proposes a new plan. A fresh attempt is
+shown the changes earlier attempts left uncommitted, since they go into the same commit, and told
+that its summary (the commit's title) must cover them. If the planner uses
 up its steps too, or the item gets stuck again, the session pauses. There is also a time
 limit, 2 hours without you by default. A message from you, such as "go on", gives a fresh budget
 and time. `:work end` (or exiting hoplon) ends the session; `:work` shows how far it has got. In
