@@ -476,6 +476,7 @@ class Engine(Gate):
             for k in ("modules", "same_path"):
                 if sandbox_overrides.get(k):
                     box_conf[k] = True
+        set_looks_file(os.path.join(cfg.home, "secret-scan.json"))    # what earlier scans found (Sandbox.secret_file)
         self.box = Sandbox(box_conf, os.getcwd(), ui.notice) if box_conf else None
         if self.box:
             self.box.excused, self.box.where = cfg.not_secret, self.runs_in

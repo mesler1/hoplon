@@ -69,6 +69,55 @@ class TestReport(Project):
             self.assertGreater(first, 0)
 
 
+class TestKept(Project):
+    """secret-scan.json: what scans found, kept between runs of hoplon, for this version only."""
+
+    def setUp(self):
+        super().setUp()
+        self.file = self.path("secret-scan.json")
+        self.addCleanup(G.set_looks_file, None)
+        self.addCleanup(G.LOOKS_SECRET.clear)
+
+    def scan(self):
+        """A scan as a fresh hoplon would do it: nothing in memory, the file read again. Returns looks_secret's calls."""
+        G.LOOKS_SECRET.clear()
+        G.set_looks_file(self.file)
+        with mock.patch.object(G, "looks_secret", wraps=G.looks_secret) as looks:
+            G.Sandbox({"engine": "auto", "image": "", "network": False}, self.root, None).masks([KEY])
+        return looks.call_count
+
+    def test_a_new_hoplon_checks_only_the_texts_no_earlier_one_did(self):
+        first = self.scan()
+        self.assertGreater(first, 0)
+        self.assertEqual(os.stat(self.file).st_mode & 0o777, 0o600)
+        self.assertEqual(self.scan(), 0)
+        with open(os.path.join(self.root, "fixtures/db.yml"), "a") as f:
+            f.write("more\n")
+        self.assertEqual(self.scan(), 1)                       # only the changed text
+        with open(self.file) as f:
+            kept = json.load(f)
+        self.assertEqual(kept["version"], G.VERSION)
+        self.assertNotIn("hunter22", json.dumps(kept))          # hashes and answers, no text
+
+    def test_another_version_s_or_a_damaged_file_is_as_good_as_none(self):
+        first = self.scan()
+        with open(self.file) as f:
+            kept = json.load(f)
+        for damaged in (dict(kept, version="0.0.1"), "not json {", {"version": G.VERSION, "looks": []},
+                        {"version": G.VERSION, "looks": {k: "yes" for k in kept["looks"]}},
+                        {"version": G.VERSION, "looks": {"../x:1": False, "abc:2": False}}):
+            with self.subTest(damaged=str(damaged)[:40]):
+                with open(self.file, "w") as f:
+                    f.write(damaged if isinstance(damaged, str) else json.dumps(damaged))
+                os.chmod(self.file, 0o600)
+                self.assertEqual(self.scan(), first)
+
+    def test_a_file_others_could_write_is_not_believed(self):
+        self.scan()
+        os.chmod(self.file, 0o666)
+        self.assertGreater(self.scan(), 0)
+
+
 class TestOffer(Project):
     def engine(self, notices):
         cfg = types.SimpleNamespace(home=self.path("home"), not_secret=lambda: self.excused)

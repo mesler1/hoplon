@@ -609,8 +609,47 @@ def container_notice(sb=None):
 
 # Whether a text looks like it holds secrets, by (its sha256, is_code of its path): every scan in this process shares
 # it, so a :secrets report, the sandboxed run after it and a work session's copy of the same files check each text once.
+# With a file set (set_looks_file: secret-scan.json in hoplon's state directory), it is kept between runs of hoplon too,
+# for this version of hoplon only: another version may judge a text differently, so its file is read as empty.
 LOOKS_SECRET = {}
 LOOKS_SECRET_MAX = 200000
+LOOKS_SECRET_KEPT = 50000      # the most recent of them written to the file
+LOOKS = {"file": None, "loaded": False, "dirty": False}
+
+
+def set_looks_file(path):
+    """Keep what scans found in path between runs of hoplon (None: in this process only)."""
+    LOOKS.update(file=path, loaded=False, dirty=False)
+
+
+def looks_load():
+    """Read the kept results once, if they are this version's. A file that can't be read is as good as none."""
+    if LOOKS["loaded"] or not LOOKS["file"]:
+        return
+    LOOKS["loaded"] = True
+    try:
+        kept = read_state_json(LOOKS["file"], {}) or {}
+    except HoplonError:
+        return
+    if not isinstance(kept, dict) or kept.get("version") != VERSION or not isinstance(kept.get("looks"), dict):
+        return
+    for k, v in kept["looks"].items():
+        digest, _, code = k.partition(":") if isinstance(k, str) else ("", "", "")
+        if isinstance(v, bool) and code in ("0", "1") and re.fullmatch(r"[0-9a-f]{64}", digest):
+            LOOKS_SECRET.setdefault((digest, code == "1"), v)
+
+
+def looks_save():
+    """Write the results if a scan added any: the most recent LOOKS_SECRET_KEPT, private to you."""
+    if not (LOOKS["dirty"] and LOOKS["file"]):
+        return
+    LOOKS["dirty"] = False
+    recent = list(LOOKS_SECRET.items())[-LOOKS_SECRET_KEPT:]
+    try:
+        write_private(LOOKS["file"], json.dumps({"version": VERSION, "looks": {f"{d}:{int(c)}": v
+                                                                              for (d, c), v in recent}}))
+    except OSError:
+        pass
 
 
 class Sandbox:
@@ -746,6 +785,7 @@ class Sandbox:
                         self.ro_paths.append(r)
                 except OSError:
                     continue
+        looks_save()
         return files, dirs
 
     def mask_problem(self, files, dirs):
@@ -773,11 +813,13 @@ class Sandbox:
                 with open(path, "rb") as f:
                     text = f.read(READ_CAP).decode("utf-8", "replace")
                 digest = text_digest(text)
+                looks_load()
                 looks = LOOKS_SECRET.get((digest, is_code(path)))
                 if looks is None:
                     if len(LOOKS_SECRET) >= LOOKS_SECRET_MAX:
                         LOOKS_SECRET.clear()
                     looks = LOOKS_SECRET[(digest, is_code(path))] = looks_secret(text, path)
+                    LOOKS["dirty"] = True
                 self.cache[key] = (looks, digest, any(v and v in text for v in values))
             looks, digest, holds = self.cache[key]
             if holds or not looks:
