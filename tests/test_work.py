@@ -396,6 +396,10 @@ class WorkTest(FakePodman):
         retry = api.requests[4]["body"]["messages"]
         self.assertEqual([m["role"] for m in retry], ["system", "user"])
         self.assertIn("just finish it", retry[1]["content"])
+        self.assertIn("Earlier attempts at this item left these changes, not yet committed (git status):\n?? b.txt",
+                      retry[1]["content"])                            # they go in its commit: the title covers them
+        self.assertIn("must describe the whole item", retry[1]["content"])
+        self.assertNotIn("Earlier attempts", api.requests[1]["body"]["messages"][-1]["content"])   # the first attempt
         self.assertNotIn("retry_item", [t["function"]["name"] for t in api.requests[4]["body"]["tools"]])
         events = [e["event"] for e in self.audit()]
         self.assertIn("work_retry", events)
