@@ -30,7 +30,7 @@ During an autonomous `/work` session, `propose_memory` never interrupts the run 
 
 ## Security boundaries
 
-- **Off-limits to file tools and sandboxes.** `read_file`, `write_file`, `edit_file`, and `search_files` refuse `.hoplon/memory/*` (and `~/.config/hoplon/` is outside the working directory). `Sandbox.masks()` hides `.hoplon/memory` as an empty directory inside sandboxed runs.
+- **Off-limits to file tools and sandboxes.** `read_file`, `write_file`, `edit_file`, `delete_file`, and `search_files` refuse `.hoplon/memory/*` (and `~/.config/hoplon/` is outside the working directory). `Sandbox.masks()` hides `.hoplon/memory` as an empty directory inside sandboxed runs.
 - **No secrets in memory.** Secret patterns (`looks_secret`) and endpoint API keys are refused on `propose_memory`, `:memory edit` / `/memory edit`, `hoplon --bless`, and again on load (`blessed_memories` / `read_memory`). Memories are never excused by `not-secret.json`.
 - **Context only.** Memories cannot approve proposals, trust commands, enable skills or tools, or change sandbox settings.
 - **Private storage & symlink refusal.** User memories are written `0600` (`write_private`) and opened through `open_state_file` (refusing group/world-writable or wrong-owner files). Symlinks in memory directories or files are refused in both scopes.

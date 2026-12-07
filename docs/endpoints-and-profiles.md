@@ -36,7 +36,8 @@ model, default skills, sampling settings and coding mode:
   `--coding-anywhere` on the command line. The REPL banner and the JSON `hello` event say where coding
   mode came from.
 - `"edits": "approved-files"` (default `"ask"`): once you approve an edit or write to a file, further
-  edits and writes to that same file apply without asking, for the rest of the session. They are
+  edits and writes to that same file apply without asking, for the rest of the session (a delete still
+  asks). They are
   still shown with their diff, logged, and bound to the file as it was. New files, hidden files (a
   name starting with `.`, or one the sandbox hides as a secret, such as `id_rsa` or `*.key`),
   anything that looks like a secret, and a whole replacement of a file that can't be diffed always

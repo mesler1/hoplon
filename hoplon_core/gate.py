@@ -119,7 +119,7 @@ AUTO_RULES = {
     "plan_read": "a read or listing the approved plan names",
     "plain_tool": "a tool that says read, uses no network and runs as you",
     "blessed_auto": "a tool you let run without asking when you blessed its set",
-    "work_copy": "an edit or write to a work session's copy, on its own branch",
+    "work_copy": "an edit, write or delete in a work session's copy, on its own branch",
     "approved_file": "an edit or write to a file you already approved one for (edits: approved-files)",
     "work_step": "finishing or retrying a work item, which only moves the work session along",
     "log_read": "log access unlocked for this session (:log unlock / /log unlock)",
@@ -162,6 +162,7 @@ PROPOSAL_KINDS = {k.name: k for k in (       # every kind of proposal there is; 
     Kind("list", "list_dir", "build_read", "perform_file", "model", ("coding_read", "plan_read"), bulk=True),
     Kind("write", "write_file", "build_write", "perform_file", "edit", ("work_copy", "approved_file")),
     Kind("edit", "edit_file", "build_edit", "perform_file", "edit", ("work_copy", "approved_file")),
+    Kind("delete", "delete_file", "build_delete", "perform_file", "edit", ("work_copy",)),
     Kind("plan", "propose_plan", "build_plan", "perform_plan", answered=True),
     Kind("work_plan", "propose_work_plan", "build_work_plan", "perform_work_plan"),
     Kind("finish", "finish_item", "build_finish", "perform_finish", rules=("work_step",)),
@@ -457,11 +458,12 @@ class Gate:
             p.fields["_asks"] = "a pyvenv.cfg changes what the sandbox's secret scan looks at, so edits to it always ask"
             return False
         if p.fields.get("undiffable"):
-            p.fields["_asks"] = f"the existing file can't be shown as a diff ({p.fields['undiffable']}), so replacing it asks"
+            p.fields["_asks"] = (f"the existing file can't be shown as a diff ({p.fields['undiffable']}), so "
+                                 + ("deleting" if p.kind == "delete" else "replacing") + " it asks")
             return False
         new = p.fields.get("_content") if p.kind == "edit" else p.fields.get("content")
         texts = [new or ""]
-        if p.kind == "edit" or p.fields.get("exists"):
+        if p.kind in ("edit", "delete") or p.fields.get("exists"):
             try:
                 texts.append(self.wd.read(p.fields["path"], cap=WRITE_CAP))    # what build_edit and build_write read
             except (ValueError, OSError) as e:
@@ -521,7 +523,8 @@ class Gate:
         if name == "run_in_sandbox":
             return 1 if self.box and self.box.network else 0
         return {"propose_command": 2, "read_file": 0, "list_dir": 0, "search_files": 0, "hoplon_log": 0,
-                "read_memory": 0, "hoplon_state": 0, "propose_memory": 1, "write_file": 1, "edit_file": 1}.get(name)
+                "read_memory": 0, "hoplon_state": 0, "propose_memory": 1, "write_file": 1, "edit_file": 1,
+                "delete_file": 1}.get(name)
 
     def shows_cost(self):
         """Is the model told each tool's cost, and which route to prefer? Where someone decides what runs, outside a
@@ -648,7 +651,8 @@ class Gate:
         """In a work session, the copy's .git is hoplon's alone: no file tool may write it."""
         parts = split_rel(path)
         if is_memory_path(parts):
-            raise ValueError("memory files under .hoplon/memory cannot be edited with write_file/edit_file; "
+            raise ValueError("memory files under .hoplon/memory cannot be changed with write_file, edit_file or "
+                             "delete_file; "
                              "use propose_memory instead")
         if getattr(self, "work", None) and ".git" in parts:
             raise ValueError("in a work session, nothing under .git can be written: hoplon keeps the copy's git")
@@ -781,6 +785,23 @@ class Gate:
                               mode=f"{stat.S_IMODE(state[0][2]):04o}")
         Gate.git_note(self, path, state, previous, fields)
         return Proposal(pid, "write", call_id, **fields)
+
+    def build_delete(self, pid, call_id, args, reason, name):
+        path = args.get("path")
+        if not split_rel(path):
+            raise ValueError("a file name is required")
+        Gate.no_git(self, path)
+        Gate.refuse_read_only(self, path)
+        state, previous = self.wd.snapshot(path)
+        if state is None:
+            raise ValueError(f"{path} doesn't exist")
+        fields = {"path": path, "reason": reason, "size": len(previous), "_state": state}
+        try:
+            fields["diff"] = unified_diff(self.wd.decode(previous, WRITE_CAP), "", path)
+        except ValueError as e:
+            fields.update(diff=f"(cannot show the file: {e})", undiffable=str(e))
+        Gate.git_note(self, path, state, previous, fields)
+        return Proposal(pid, "delete", call_id, **fields)
 
     def build_edit(self, pid, call_id, args, reason, name):
         path, old, new = args.get("path"), args.get("old_text"), args.get("new_text")
@@ -1249,10 +1270,10 @@ class Gate:
             rule = ("coding_read" if self.read_allowed(parts) else
                     "plan_read" if f.get("plan_step") and not is_hidden(parts) else None)
             return rule if rule and (k == "list" or self.read_now(p)) else None
-        if k in ("edit", "write"):
+        if k in ("edit", "write", "delete"):
             if self.work:
                 return "work_copy" if self.work_edit(p) else None
-            return "approved_file" if self.auto_edit(p) else None
+            return "approved_file" if k != "delete" and self.auto_edit(p) else None
         return None
 
     def grant(self, p, rule):
@@ -1389,7 +1410,7 @@ class Gate:
         for p in props:
             if not p.error:
                 self.match_plan(p)
-                if p.kind in ("edit", "write", "sandbox") and self.work:
+                if p.kind in ("edit", "write", "delete", "sandbox") and self.work:
                     p.fields["in_copy"] = True      # it lands in (or runs on) the copy, asked or not: the card says so
                 rule = self.standing(p)
                 if rule:
@@ -1943,7 +1964,7 @@ class Gate:
         return path
 
     def perform_file(self, p):
-        """read, list, search, write and edit, through the working directory's checks."""
+        """read, list, search, write, edit and delete, through the working directory's checks."""
         try:
             if p.kind == "read":
                 if p.auto and "_read_error" in p.fields:
@@ -1970,16 +1991,21 @@ class Gate:
                 n = self.wd.write(p.fields["path"], p.fields["content"], expected=p.fields["_state"])
                 Gate.own_write(self, p.fields["path"], p.fields["content"])
                 result = note = f"wrote {p.fields['path']} ({n} bytes)"
+            elif p.kind == "delete":
+                saved = Gate.save_old(self, p)
+                self.wd.remove(p.fields["path"], expected=p.fields["_state"])
+                result = note = f"deleted {p.fields['path']}"
             else:
                 saved = Gate.save_old(self, p)
                 self.wd.write(p.fields["path"], p.fields["_content"], expected=p.fields["_state"])
                 Gate.own_write(self, p.fields["path"], p.fields["_content"])
                 result = note = f"edited {p.fields['path']}"
-            if p.kind in ("write", "edit") and saved:
+            if p.kind in ("write", "edit", "delete") and saved:
                 self.ui.notice(saved)
         except StaleApproval:
             self.audit.log("file_op", id=p.id, kind=p.kind, path=p.fields["path"], status="stale")
-            self.ui.result(p, "error", f"{p.fields['path']} changed after you reviewed it, so nothing was written")
+            what = "it was not deleted" if p.kind == "delete" else "nothing was written"
+            self.ui.result(p, "error", f"{p.fields['path']} changed after you reviewed it, so {what}")
             return (f"not applied: {p.fields['path']} changed since the user reviewed your proposal; "
                     "propose the change again")
         except (ValueError, OSError) as e:
@@ -1988,10 +2014,11 @@ class Gate:
             return f"error: {e}"
         self.audit.log("file_op", id=p.id, kind=p.kind, path=p.fields.get("path"), status="ok", auto=p.auto,
                        **({"approved_file": True} if p.fields.get("approved_file") else {}))
-        key = self.file_key(p.fields["path"]) if self.work and p.kind in ("write", "edit") else None
+        key = self.file_key(p.fields["path"]) if self.work and p.kind in ("write", "edit", "delete") else None
         if key:
             sub = self.work.tree.sub
-            self.work.written.add(key if sub == "." else f"{sub}/{key}")
+            (self.work.written.discard if p.kind == "delete" else self.work.written.add)(
+                key if sub == "." else f"{sub}/{key}")
         self.ui.result(p, "ok", note)
         step = p.fields.get("plan_step")
         if step and self.plan:

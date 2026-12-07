@@ -159,7 +159,7 @@ description with a cost, worked out from what hoplon already knows of it, not fr
 | Cost | Tools |
 | --- | --- |
 | 0 | `read_file`, `list_dir`, `search_files`; an offline `run_in_sandbox`; a tool set's `read` tool that runs without asking (as you, no network, or one you let run when blessing); a panel's `context`, and a function that doesn't change anything |
-| 1 | `write_file`, `edit_file`; `run_in_sandbox` with the network on; any other tool set's tool (a write, or one that uses the network or runs as another user and asks); a panel's function that changes something; any other tool a wrapper registers |
+| 1 | `write_file`, `edit_file`, `delete_file`; `run_in_sandbox` with the network on; any other tool set's tool (a write, or one that uses the network or runs as another user and asks); a panel's function that changes something; any other tool a wrapper registers |
 | 2 | `propose_command`: an open command, which you run live, outside any sandbox |
 
 A description then ends, for example, `... read-only; connects to the Slurm controller, slurmctld; the user

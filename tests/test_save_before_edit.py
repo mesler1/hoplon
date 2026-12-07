@@ -133,7 +133,94 @@ class TestSaveBeforeEdit(Saves):
         self.assertEqual(self.get("a.txt"), "two\n")
 
 
+def delete(path):
+    return call("delete_file", path=path, reason="r")
+
+
+class TestDelete(Saves):
+    def test_a_delete_asks_and_a_committed_file_needs_no_save(self):
+        (props,), _ = self.go([delete("a.txt"), reply("ok")], [["accept"]], files={"a.txt": "one\n", "b.txt": "x\n"})
+        self.assertEqual((props[0]["kind"], props[0].get("auto"), props[0]["size"]), ("delete", None, 4))
+        self.assertIn("-one", props[0]["diff"])
+        self.assertNotIn("git", props[0])
+        self.assertFalse(os.path.exists(os.path.join(self.wd, "a.txt")))
+        self.assertEqual(self.saves(), [])
+
+    def test_an_uncommitted_file_is_saved_before_it_goes_and_a_decline_keeps_it(self):
+        (props,), notices = self.go([delete("notes.txt"), reply("ok")], [["accept"]],
+                                    setup=lambda: self.put("notes.txt", "mine\n"), files={"a.txt": "one\n"})
+        self.assertEqual(props[0]["git"], "save")
+        (commit,) = self.saves()
+        self.assertEqual(self.git("show", f"{commit}:notes.txt"), "mine\n")
+        self.assertTrue(any("restore --source=" in n for n in notices), notices)
+        self.assertFalse(os.path.exists(os.path.join(self.wd, "notes.txt")))
+
+    def test_a_declined_delete_keeps_the_file(self):
+        (props,), _ = self.go([delete("a.txt"), reply("ok")], [["decline"]], files={"a.txt": "one\n"})
+        self.assertEqual(self.get("a.txt"), "one\n")
+
+    def test_approved_files_never_covers_a_delete(self):
+        turns = [edit("a.txt", "one", "two"), reply("ok"), delete("a.txt"), reply("ok")]
+        with FakeAPI(turns) as api:
+            g = self.start(api, on=True)
+            self.wd = self.path("wd")
+            self.repo({"a.txt": "one\n"})
+            (p1,) = self.turn(g, ["accept"])
+            (p2,) = self.turn(g, ["decline"])
+            g.close()
+        self.assertIsNone(p2.get("auto"))                       # an approved edit to it doesn't let a delete through
+        self.assertEqual(self.get("a.txt"), "two\n")
+
+    def test_what_cannot_be_deleted(self):
+        paths = ("missing.txt", "d", "link", ".hoplon/read-only")
+        turns = [x for path in paths for x in (delete(path), reply("ok"))]
+
+        def setup():
+            os.makedirs(os.path.join(self.wd, "d"))
+            os.symlink("a.txt", os.path.join(self.wd, "link"))
+        props, _ = self.go(turns, [[]] * len(paths), setup=setup, files={"a.txt": "one\n"})
+        self.assertEqual(props, [[]] * len(paths))              # each is refused before it becomes a proposal
+        self.assertTrue(os.path.isdir(os.path.join(self.wd, "d")))
+        self.assertTrue(os.path.islink(os.path.join(self.wd, "link")))
+
+
+class TestRemove(T.Tmp):
+    def test_only_the_file_as_it_was_reviewed_is_deleted(self):
+        wd = G.Workdir(self.tmp)
+        path = os.path.join(self.tmp, "a.txt")
+        with open(path, "w") as f:
+            f.write("one\n")
+        state, _ = wd.snapshot("a.txt")
+        with open(path, "w") as f:
+            f.write("two!\n")
+        with self.assertRaises(G.StaleApproval):
+            wd.remove("a.txt", expected=state)
+        with open(path) as f:
+            self.assertEqual(f.read(), "two!\n")                 # changed since: kept
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["a.txt"])  # and no staging directory is left
+        state, _ = wd.snapshot("a.txt")
+        wd.remove("a.txt", expected=state)
+        self.assertEqual(os.listdir(self.tmp), [])
+        with self.assertRaises(G.StaleApproval):
+            wd.remove("a.txt", expected=state)                   # already gone
+
+
 class TestReplCard(unittest.TestCase):
+    def test_a_delete_shows_what_goes(self):
+        import io
+        from unittest import mock
+        for fields, words in (({"diff": "--- a/a.txt\n+++ b/a.txt\n@@ -1 +0,0 @@\n-one\n"}, "    | -one"),
+                              ({"diff": "(cannot show the file: binary files are refused)",
+                                "undiffable": "binary files are refused"}, "it can't be shown: binary files")):
+            p = G.Proposal("p1", "delete", "tc", path="a.txt", reason="why", size=4, git="none", **fields)
+            out = io.StringIO()
+            with mock.patch.object(G, "ask_yes", return_value=False):
+                G.TtyUI(out).decide([p])
+            shown = out.getvalue()
+            self.assertIn("Delete a.txt", shown)
+            self.assertIn(words, shown)
+            self.assertLess(shown.index("NO WAY BACK"), shown.index("Delete a.txt") + 200)
+
     def test_the_line_comes_above_the_diff(self):
         import io
         from unittest import mock

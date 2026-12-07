@@ -783,7 +783,7 @@ class Card(Block):
             + (["-i"] if ev.get("ignore_case") and not ev.get("regex") else []) \
             + ([f"-C {ev['context']}"] if ev.get("context") else []) \
             + (["-l"] if ev.get("files_only") else [])
-        what = {"read": path, "list": path or ".", "edit": path,
+        what = {"read": path, "list": path or ".", "edit": path, "delete": path,
                 "search": f"{s_pat} in {path or '.'}" + (f" ({', '.join(s_opts)})" if s_opts else ""),
                 "write": f"{'overwrite' if ev.get('exists') else 'create'} {path}",
                 "skills": "switch on " + ", ".join(row(n) for n in (ev.get("names") or [])[:5]
@@ -855,9 +855,9 @@ class Card(Block):
             self.shown_secs = self.elapsed()
             out.append((f"running {self.shown_secs}s · " + ("Ctrl-C (or /stop) stops it" if self.stoppable else
                         "it can't be stopped from here in remote mode yet"), A))
-        if k in ("edit", "write") and ev.get("git") == "save":
+        if k in ("edit", "write", "delete") and ev.get("git") == "save":
             out.append(("not in git as it is: approving saves it first (refs/hoplon/saved)", A))
-        elif k in ("edit", "write") and ev.get("git") == "none":
+        elif k in ("edit", "write", "delete") and ev.get("git") == "none":
             out.append(("▲ NOT IN GIT: no copy is kept. If this is wrong: NO WAY BACK", R))
         if k in ("sandbox", "tool", "finish") and self.output is not None:
             lines = clean(self.output).rstrip("\n").split("\n") if self.output.strip() else ["(no output)"]
@@ -872,7 +872,11 @@ class Card(Block):
                 executable = " (executable)" if int(mode, 8) & 0o111 else ""
                 out.append((f"The replacement keeps mode {mode}{executable}.", W))
             out.extend(("+" + ln, D) for ln in clean(ev.get("content", "")).split("\n"))
-        elif k in ("edit", "write") and ev.get("diff"):
+        elif k == "delete" and (ev.get("undiffable") or not ev.get("diff")):
+            out.append((f"deletes {one_row(str(ev.get('size', '?')))} bytes"
+                        + (f": it can't be shown ({clean(ev['undiffable'])})" if ev.get("undiffable") else
+                           " (an empty file)"), W))
+        elif k in ("edit", "write", "delete") and ev.get("diff"):
             diff = clean(ev["diff"]).rstrip("\n").split("\n")
             if len(diff) >= 2 and diff[0].startswith("--- a/") and diff[1].startswith("+++ b/"):
                 diff = diff[2:]
@@ -961,7 +965,7 @@ class Card(Block):
         """Where approving this acts: ▲ live, ⊡ isolated, an arrow where it crosses from the model to your side. A run
         is a path below hoplon (📦 a sandboxed step, 🌐 one with network): cmd, 📦run; base puts hoplon's path first."""
         k = self.ev.get("kind")
-        if k in ("edit", "write"):
+        if k in ("edit", "write", "delete"):
             return "⊡ the copy" if self.ev.get("work") or self.ev.get("in_copy") else "⊡→▲ your files"
         if k in ("command", "sandbox"):
             run = "cmd" if k == "command" else run_step(self.ev.get("network"), self.ev.get("in_copy"))

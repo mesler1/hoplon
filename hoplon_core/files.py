@@ -309,6 +309,50 @@ class Workdir:
             os.close(dfd)
         return len(data)
 
+    def remove(self, path, expected):
+        """Delete a regular file, if it is still as it was when snapshot() read it (expected). It is moved into a
+        private staging directory first and checked there, so a file swapped in meanwhile is never the one deleted;
+        if it changed, it goes back (unless its name was taken meanwhile: then it stays in the staging directory,
+        which the error names) and StaleApproval is raised."""
+        parts = split_rel(path)
+        if not parts:
+            raise ValueError("a file name is required")
+        dfd = self._open_dir(parts[:-1])
+        name, stage = parts[-1], f".hoplon-tmp-{secrets.token_hex(6)}"
+        try:
+            try:
+                st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            except FileNotFoundError as e:
+                raise StaleApproval("the file is gone") from e
+            if not stat.S_ISREG(st.st_mode) or self.identity(st) != expected[0]:
+                raise StaleApproval("the target changed")
+            os.mkdir(stage, 0o700, dir_fd=dfd)
+            sfd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
+            try:
+                os.rename(name, "file", src_dir_fd=dfd, dst_dir_fd=sfd)
+                try:
+                    actual, _ = self._snapshot(sfd, "file")
+                except (OSError, DiskError):
+                    actual = None
+                # The move itself changes the ctime: the same inode with the same size, mtime and bytes is the file.
+                if actual is None or actual[0][:7] != expected[0][:7] or actual[1] != expected[1]:
+                    try:
+                        os.link("file", name, src_dir_fd=sfd, dst_dir_fd=dfd)
+                    except OSError as e:
+                        os.close(sfd)
+                        sfd = None
+                        raise StaleApproval(f"the target changed, and its name was taken meanwhile: it is kept in "
+                                            f"{'/'.join(parts[:-1] + [stage, 'file'])}") from e
+                    os.unlink("file", dir_fd=sfd)
+                    raise StaleApproval("the target changed")
+                os.unlink("file", dir_fd=sfd)
+            finally:
+                if sfd is not None:
+                    os.close(sfd)
+                    os.rmdir(stage, dir_fd=dfd)
+        finally:
+            os.close(dfd)
+
     @staticmethod
     def _create_new(dfd, name, data):
         """Where the filesystem has no hard links (CIFS, some FUSE mounts): create the name only if it is still

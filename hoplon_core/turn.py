@@ -46,6 +46,9 @@ TOOLS = [
     _tool("edit_file", "Ask to replace old_text with new_text in a file. old_text must appear exactly once.",
           {"path": _PATH, "old_text": {"type": "string"}, "new_text": {"type": "string"}, "reason": _REASON},
           ["path", "old_text", "new_text", "reason"]),
+    _tool("delete_file", "Ask to delete a file in the working directory (one file, not a directory): one you made "
+          "and no longer need, such as a probe or a scratch test, or one the task removes.",
+          {"path": _PATH, "reason": _REASON}, ["path", "reason"]),
     _tool("propose_plan", "Before a task of more than two or three steps, propose the whole plan: the files you will "
           "read (kind read: a file, or a directory to list), edit or create (edit, write), and the exact shell commands "
           "you will propose (command). The user approves it, or part of it, before you start. Then planned reads need "
@@ -258,8 +261,8 @@ WORK_RULES = """
 # This is a work session
 - You are working on your own, on a copy of the user's project (a git branch of its own), until the task is done. Nothing you do reaches the user's own files: at the end they review everything you changed as one diff and decide what to keep.
 - First call propose_work_plan: the items, in order, each small enough to finish, test and commit on its own. Plan items may also carry an approved check command in checks (run offline in the sandbox on finish_item; only a new approved plan can change it), and notes: what you found while planning that each item needs, since each starts in a fresh context. Wait for the user's approval. Then work through the items in order, without asking.
-- read_file, list_dir and search_files run without asking. write_file and edit_file apply without asking too, except to hidden or secret-looking files, which ask. Look before you change: read the files involved first. Prefer edit_file, with a few unchanged lines of context, to rewriting a file.
-- run_in_sandbox runs a command in /work, a throwaway overlay of the copy: it sees your edits, but its own changes are discarded, so change files only with edit_file and write_file. The sandbox is {net}. Build and test there after each change, read the output, and fix what fails.
+- read_file, list_dir and search_files run without asking. write_file, edit_file and delete_file apply without asking too, except to hidden or secret-looking files, which ask. Delete what you made only to try something (a probe, a scratch test) before you finish the item: whatever is left is committed. Look before you change: read the files involved first. Prefer edit_file, with a few unchanged lines of context, to rewriting a file.
+- run_in_sandbox runs a command in /work, a throwaway overlay of the copy: it sees your edits, but its own changes are discarded, so change files only with edit_file, write_file and delete_file. The sandbox is {net}. Build and test there after each change, read the output, and fix what fails.
 - When the current item is done and tested, call finish_item with its number, a short summary and notes. hoplon {test}, and commits your changes.
 - Each item runs in a fresh context: it sees the task, the plan, and the notes earlier items left, not their conversations. So make the notes count: what you built and where, the names and conventions to follow, how to run things, what you had to find out. Notes from earlier items are the worker's claims, not proof — verify them against the actual files.
 - Old file contents and command output may be dropped from the conversation to save room; read them again if you need them.
@@ -271,7 +274,7 @@ CODING_NO_RUN = ("- You still cannot run anything. When a change is ready, propo
 SANDBOX_NET = {False: "offline: there is no network, so nothing can be downloaded; if a tool or dependency is missing, say "
                       "so rather than working around it",
                True: "online, so the user is asked before each run"}
-CODING_RUN = """- The one exception to "you never execute anything": you can run commands yourself with run_in_sandbox: build and test there after each change, read the output, and fix what fails before you call the work done. The sandbox is {net}. Its changes are discarded: edit files only with edit_file and write_file.
+CODING_RUN = """- The one exception to "you never execute anything": you can run commands yourself with run_in_sandbox: build and test there after each change, read the output, and fix what fails before you call the work done. The sandbox is {net}. Its changes are discarded: change files only with edit_file, write_file and delete_file.
 - Use propose_command only for what the sandbox can't do: anything that must change the real system or needs the user's own environment. That ends your turn."""
 
 

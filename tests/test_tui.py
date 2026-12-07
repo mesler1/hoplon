@@ -1893,6 +1893,23 @@ class TestWorkFeature(unittest.TestCase):
         self.assertIn("    check: ruff check .", text)
         self.assertEqual(text.count("check:"), 2)
 
+    def test_a_delete_card_shows_what_goes_and_where(self):
+        m = self.model()
+        m.handle({"type": "proposal", "id": "p1", "kind": "delete", "tool": "delete_file", "origin": "builtin",
+                  "path": "a\nb.txt", "reason": "r", "size": 4, "git": "none", "digest": "d",
+                  "diff": "--- a/a.txt\n+++ b/a.txt\n@@ -1 +0,0 @@\n-one\n"})
+        card = m.cards["p1"]
+        self.assertEqual(card.title(), "delete_file (built-in) · a⏎b.txt")
+        self.assertEqual(card.place(), "⊡→▲ your files")
+        self.assertIn(("-one", C.R), card.body())
+        self.assertIn(("▲ NOT IN GIT: no copy is kept. If this is wrong: NO WAY BACK", C.R), card.body())
+        m.handle({"type": "proposal", "id": "p2", "kind": "delete", "tool": "delete_file", "path": "b.bin",
+                  "reason": "r", "size": 9, "in_copy": True, "undiffable": "binary files are refused\x1b[2J",
+                  "diff": "(cannot show the file: binary files are refused)", "digest": "d"})
+        card = m.cards["p2"]
+        self.assertEqual(card.place(), "⊡ the copy")
+        self.assertIn(("deletes 9 bytes: it can't be shown (binary files are refused\\x1b[2J)", C.W), card.body())
+
     def test_work_plan_card_folds_the_planner_s_notes(self):
         m = self.model()
         m.handle({"type": "proposal", "id": "p1", "kind": "work_plan", "goal": "g", "reason": "g",
