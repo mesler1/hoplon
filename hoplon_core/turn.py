@@ -145,7 +145,14 @@ WORK_PLAN_TOOL = _tool("propose_work_plan", "Propose the plan for this work sess
                                    "description": "Optional: extra sandbox check commands that must pass before finishing an item, "
                                                   "keyed by item number ('1', '2', ...), such as a specific test or a grep that "
                                                   "must still match. Each runs offline in the sandbox on finish_item alongside "
-                                                  "the profile's test command, and needs a new plan approval to change."}},
+                                                  "the profile's test command, and needs a new plan approval to change."},
+                        "notes": {"type": "object", "additionalProperties": {"type": "string"},
+                                  "description": "Optional, keyed by item number like checks: what you found while "
+                                                 "planning that the item needs, so it needn't read it all again. Each "
+                                                 "item starts in a fresh context with only the task, its own notes "
+                                                 "and the earlier items' handoffs. Name the files, functions and "
+                                                 "conventions involved and what they do, in a few lines. The user "
+                                                 "sees them with the plan."}},
                        ["goal", "items"])
 FINISH_TOOL = _tool("finish_item", "Finish the current plan item: hoplon runs the test command, if there is one, and "
                     "any approved check for the item, then commits everything you changed since the last item. If a "
@@ -249,7 +256,7 @@ WORK_RULES = """
 
 # This is a work session
 - You are working on your own, on a copy of the user's project (a git branch of its own), until the task is done. Nothing you do reaches the user's own files: at the end they review everything you changed as one diff and decide what to keep.
-- First call propose_work_plan: the items, in order, each small enough to finish, test and commit on its own. Plan items may also carry an approved check command in checks (run offline in the sandbox on finish_item; only a new approved plan can change it). Wait for the user's approval. Then work through the items in order, without asking.
+- First call propose_work_plan: the items, in order, each small enough to finish, test and commit on its own. Plan items may also carry an approved check command in checks (run offline in the sandbox on finish_item; only a new approved plan can change it), and notes: what you found while planning that each item needs, since each starts in a fresh context. Wait for the user's approval. Then work through the items in order, without asking.
 - read_file, list_dir and search_files run without asking. write_file and edit_file apply without asking too, except to hidden or secret-looking files, which ask. Look before you change: read the files involved first. Prefer edit_file, with a few unchanged lines of context, to rewriting a file.
 - run_in_sandbox runs a command in /work, a throwaway overlay of the copy: it sees your edits, but its own changes are discarded, so change files only with edit_file and write_file. The sandbox is {net}. Build and test there after each change, read the output, and fix what fails.
 - When the current item is done and tested, call finish_item with its number, a short summary and notes. hoplon {test}, and commits your changes.

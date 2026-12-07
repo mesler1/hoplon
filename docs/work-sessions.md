@@ -20,8 +20,11 @@ and merge what you want, with git.
 2. **The model proposes a plan:** items in order, one line each, each small enough to finish and
    commit on its own, with an optional per-item shell `check` command (`checks` in
    `propose_work_plan`). You approve the plan and its checks once. A new plan later asks again:
-   item checks are immutable without a new plan approval. Until a plan is approved, every edit and
-   write asks.
+   item checks are immutable without a new plan approval. Each item may also carry the planner's
+   notes (`notes`), up to 2,000 characters: what it found while planning that the item needs, so
+   the item, which starts in a fresh context, needn't read it all again. You see them with the
+   plan: in full in plain hoplon, and folded under each item in hoplon-tui, where `v` shows them.
+   Until a plan is approved, every edit and write asks.
 3. **It works through the items without asking.** Reads, searches, edits and writes in the copy
    apply at once (you see each one), except to hidden or secret-looking files and `pyvenv.cfg`,
    which still ask. A large file (up to the 1 MB an edit can change) is checked like any other. If

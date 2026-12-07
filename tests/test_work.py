@@ -1359,6 +1359,32 @@ class WorkTest(FakePodman):
         self.assertEqual([(e["item"], e["exit"]) for e in check_evs], [(1, 1), (1, 0)])
         self.assertIn("command_sha256", check_evs[0]["command"])
 
+    def test_the_planner_s_notes_go_with_the_plan_to_each_item(self):
+        notes = "a.txt holds one line, hi.\nKeep it lowercase."
+        turns = [call("propose_work_plan", goal="g", items=["make b", {"title": "make c", "notes": "c.txt is new"}],
+                      notes={"1": notes}),
+                 call("write_file", path="b.txt", content="b\n", reason="r"),
+                 call("finish_item", n=1, summary="b"),
+                 call("write_file", path="c.txt", content="c\n", reason="r"),
+                 call("finish_item", n=2, summary="c"),
+                 reply("done")]
+        self.repo()
+        with FakeAPI(turns) as api:
+            g = self.start(api, {})
+            g.send({"type": "work", "task": "t"})
+            p = self.approve(g)
+            self.assertEqual(p["notes"], {"1": notes, "2": "c.txt is new"})     # the user sees them with the plan
+            self.assertEqual(self.ended(g)["why"], "done")
+            g.close()
+        firsts = [r["body"]["messages"][1]["content"] for r in api.requests]
+        one = next(m for m in firsts if "item 1 of 2" in m)
+        two = next(m for m in firsts if "item 2 of 2" in m)
+        self.assertIn("The planner's notes for this item", one)
+        self.assertIn(notes, one)
+        self.assertNotIn("c.txt is new", one)
+        self.assertIn("c.txt is new", two)
+        self.assertNotIn("Keep it lowercase", two)
+
     def test_item_check_without_work_test_needs_new_plan_to_change(self):
         # Without work.test: approved check still runs offline, and changing it needs a new work_plan approval.
         turns2 = [call("propose_work_plan", goal="g2", items=[{"title": "make b", "check": "grep -q v2 b.txt"}]),
@@ -1677,6 +1703,11 @@ class TestWorkParts(unittest.TestCase):
         }, "r", "propose_work_plan")
         self.assertEqual(p.fields["items"], ["one", "two"])
         self.assertEqual(p.fields["checks"], {"1": "pytest -q", "2": "grep -q ok a.txt"})
+        self.assertNotIn("notes", p.fields)
+        p = G.Engine.build_work_plan(e, "p1", "c1", {
+            "goal": "g", "items": [{"title": "one", "notes": "  read a.py\nthen b.py  "}, "two", "three"],
+            "notes": {"3": "c", "2": "   "}}, "r", "propose_work_plan")
+        self.assertEqual(p.fields["notes"], {"1": "read a.py\nthen b.py", "3": "c"})
 
         for bad in (
             {"goal": "g", "items": ["one"], "checks": {"0": "true"}},
@@ -1689,6 +1720,11 @@ class TestWorkParts(unittest.TestCase):
             {"goal": "g", "items": ["one"], "checks": {"1": "x" * (G.WORK_CHECK_MAX + 1)}},
             {"goal": "g", "items": [{"title": "one", "check": "true"}], "checks": {"1": "false"}},
             {"goal": "g", "items": [{"title": "one", "extra": 1}]},
+            {"goal": "g", "items": ["one"], "notes": {"2": "x"}},
+            {"goal": "g", "items": ["one"], "notes": "x"},
+            {"goal": "g", "items": ["one"], "notes": {"1": 3}},
+            {"goal": "g", "items": ["one"], "notes": {"1": "x" * (G.WORK_PLAN_NOTES_MAX + 1)}},
+            {"goal": "g", "items": [{"title": "one", "notes": "a"}], "notes": {"1": "b"}},
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 G.Engine.build_work_plan(e, "p1", "c1", bad, "r", "propose_work_plan")
@@ -1703,6 +1739,19 @@ class TestWorkParts(unittest.TestCase):
         ui.lines.put(None)
         p = G.Proposal("p1", "work_plan", "c1", goal="g", items=["one"],
                        checks={"1": "echo \u200bhi"}, reason="g")
+        ui.decide([p])
+        ev = json.loads(out.getvalue().splitlines()[0])
+        self.assertIn("items", ev.get("flagged", []))
+
+    def test_json_ui_flags_invisible_chars_in_work_plan_notes(self):
+        import io
+        import queue
+        out = io.StringIO()
+        ui = G.JsonUI(inp=None, out=out)
+        ui.engine = mock.Mock(halt=None)
+        ui.lines = queue.Queue()
+        ui.lines.put(None)
+        p = G.Proposal("p1", "work_plan", "c1", goal="g", items=["one"], notes={"1": "read \u200ba.py"}, reason="g")
         ui.decide([p])
         ev = json.loads(out.getvalue().splitlines()[0])
         self.assertIn("items", ev.get("flagged", []))
