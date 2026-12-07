@@ -2092,6 +2092,8 @@ class Work:
         self.role = "plan"          # whose context is being sent: "plan", "item" or "review" (the planner, again)
         self.planner = None         # the planner's messages while an item's context runs
         self.reports = []           # finished items: [{"n", "summary", "notes", "commit", "stat", "checks"}]
+        self.commits = 0            # items committed this session: the next commit's number is one more, so a new
+                                    # plan, which numbers its items afresh, doesn't number the branch's commits afresh
         self.last_check = None      # latest failed finish_item test/check: {"item", "kind", "command", "exit", "ran", "output"}
         self.reviewed = set()       # items the planner has already reviewed in this stretch
         self.swap = None            # (role, hint): a context swap due after the current step's tool results

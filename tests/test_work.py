@@ -341,7 +341,7 @@ class WorkTest(FakePodman):
         log = git(root, "log", "--format=%s%n%b", "-1", "hoplon/work-1~1")
         title = log.splitlines()[0]
         self.assertTrue(title.startswith("1. Add b.txt") and title.endswith("\u2026") and len(title) <= 67, title)
-        self.assertIn("Plan item: make b", log)
+        self.assertIn("Plan item 1: make b", log)
         self.assertIn("c.txt should match", log)
         self.assertIn("work_context", [e["event"] for e in self.audit()])
 
@@ -1384,6 +1384,29 @@ class WorkTest(FakePodman):
         self.assertNotIn("c.txt is new", one)
         self.assertIn("c.txt is new", two)
         self.assertNotIn("Keep it lowercase", two)
+
+    def test_commits_are_numbered_across_a_new_plan(self):
+        turns = [call("propose_work_plan", goal="g", items=["make b", "make c"]),
+                 call("write_file", path="b.txt", content="b\n", reason="r"),
+                 call("finish_item", n=1, summary="add b"),
+                 call("propose_work_plan", goal="g2", items=["make d"]),
+                 call("write_file", path="d.txt", content="d\n", reason="r"),
+                 call("finish_item", n=1, summary="add d"),
+                 reply("done")]
+        root = self.repo()
+        with FakeAPI(turns) as api:
+            g = self.start(api)
+            g.send({"type": "work", "task": "t"})
+            self.approve(g)
+            p = g.until("proposal")
+            while p["kind"] != "work_plan":
+                p = g.until("proposal")
+            g.send({"type": "decision", "id": p["id"], "digest": p["digest"], "decision": "accept"})
+            ended = self.ended(g)
+            g.close()
+        self.assertEqual(ended["why"], "done")
+        self.assertEqual([c.split(" ", 1)[1] for c in ended["commits"]], ["1. add b", "2. add d"])
+        self.assertIn("Plan item 1: make d", git(root, "log", "-1", "--format=%b", "hoplon/work-1"))
 
     def test_item_check_without_work_test_needs_new_plan_to_change(self):
         # Without work.test: approved check still runs offline, and changing it needs a new work_plan approval.

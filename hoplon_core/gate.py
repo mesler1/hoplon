@@ -1636,16 +1636,17 @@ class Gate:
             summary, notes = p.fields["summary"], p.fields["notes"]
             title = short_title(summary)
             body = [summary] if title != summary else []
-            body.append(f"Plan item: {w.items[n - 1]['title']}")
+            body.append(f"Plan item {n}: {w.items[n - 1]['title']}")
             if notes:
                 body.append("Notes for later items:\n" + notes)
-            sha = w.tree.commit(f"{n}. {title}\n\n" + "\n\n".join(body))
+            sha = w.tree.commit(f"{w.commits + 1}. {title}\n\n" + "\n\n".join(body))
         except HoplonError as e:
             self.ui.result(p, "error", f"item {n} not committed: {e}")
             return f"error: not committed: {e}"
         if sha is None:
             self.ui.result(p, "error", f"item {n} not finished: nothing changed since the last item")
             return "not finished: no files changed since the last item. Make the changes first."
+        w.commits += 1
         stat = w.tree.item_stat(sha)
         w.last_check = None
         w.items[n - 1].update(status="done", commit=sha)

@@ -37,8 +37,10 @@ and merge what you want, with git.
    sandbox, if there is one, and any approved per-item `check` offline in the sandbox alongside it
    (logged as `work_test` and `work_check`), commits the changes in the copy, and fetches the commit
    into the branch in your repository. An item whose test or check fails, or that changed nothing,
-   isn't finished, and the model is told why. The commit's title is the model's short summary; its
-   body names the plan item and holds the model's notes for later items.
+   isn't finished, and the model is told why. The commit's title is its number on the branch and the
+   model's short summary; its body names the plan item and holds the model's notes for later items.
+   Commits are numbered in order across the session, so after a new plan, whose items are numbered
+   from 1 again, the branch still reads 1, 2, 3.
 5. **At the end** hoplon commits anything left, removes the copy and shows the branch: its commits,
    the diff stat, and the commands to review it, merge it or delete it. hoplon never touches your
    own branch unless you say so: hoplon-tui asks `m` merge it, `d` look at the diff first, or `k` keep the
