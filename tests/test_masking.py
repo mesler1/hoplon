@@ -113,6 +113,25 @@ class TestRealisticPatterns(unittest.TestCase):
                      "token: `l:${j}`,"):
             self.assertEqual(G.redact(text), (text, {}), text)
 
+    def test_docs_placeholders_and_where_a_secret_is_kept_are_not_a_secret(self):
+        """What a project's Markdown docs put beside a secret's name (a project had four docs emptied in the sandbox
+        for these, and its doc tests failed there): a placeholder, the variable, file or store a secret is kept in,
+        and a tokenizer. Quoted or not."""
+        for text in ("npm run mcp -- --bridge-token=my-token", "password: your_password", "api_key=<key>",
+                     "secret: xxxxxxxx", "token: ********", "--api-key-env=NAME", "--api-key-env=TOGETHER_API_KEY",
+                     "TOKEN_FILE=\"${XDG_CONFIG_HOME:-$HOME/.config}/app/mcp-token\"", "password_path: /run/pw",
+                     "SECRET_VAR=MY_SECRET", "--password-store=gnome-libsecret", "a stand-in for the tokenizer: **the",
+                     'token: "my-token"', "'apiKey': 'your-api-key'"):
+            self.assertEqual(G.redact(text), (text, {}), text)
+            self.assertFalse(G.looks_secret(text, "doc/README.md"), text)
+
+    def test_what_a_placeholder_or_pointer_could_hide_still_counts(self):
+        """A value that only starts like a placeholder, and a known credential beside a pointer's name."""
+        for text in ("token=my-dog-rex2024", "password: yourpassword1", "token: <abc>def12", "secret: xxxxyz12"):
+            self.assertIn("secret assignment", G.redact(text)[1], text)
+        self.assertIn("github token", G.redact("TOKEN_FILE=ghp_" + "a" * 36)[1])
+        self.assertIn("api key", G.redact("KEY_PATH=sk-" + "a" * 30)[1])
+
     def test_what_a_stand_in_could_hide_still_counts(self):
         """The forms a credential can take beside the stand-ins: a plain or upper-case word, a dotted word, a
         lower-case $, a template without ${, a number beside a name that doesn't count tokens."""

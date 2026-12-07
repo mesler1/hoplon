@@ -228,6 +228,11 @@ class TestMasks(FakePodman):
         self.assertEqual(box.mask_note(1), "1 secret-looking path hidden, 1 let through by your not-secret list")
         box.let_through = []
         self.assertEqual((box.mask_note(2), box.mask_note(0)), ("2 secret-looking paths hidden", ""))
+        self.assertEqual(box.mask_note([".env", "doc/a\nb.md"]),
+                         "2 secret-looking paths hidden (empty in the sandbox: .env, doc/a\\nb.md)")
+        many = [f"f{i}" for i in range(G.MASK_NOTE_NAMES + 2)]
+        self.assertTrue(box.mask_note(many).endswith(f"f{G.MASK_NOTE_NAMES - 1} and 2 more)"))
+        self.assertEqual(box.mask_note([]), "")
 
     def test_a_mark_stops_counting_once_the_file_grows_past_what_is_read(self):
         """The scan reads the first 256 KiB, and a mark is of a whole file no larger: text added after that must not
@@ -1011,7 +1016,7 @@ class TestApptainer(FakeApptainer):
         self.assertTrue(ran, note)
         self.assertEqual(rc, 0, out)
         self.assertEqual(out, "original\nENV_EMPTY\nAWS_EMPTY\nLINK_KEPT\nHOME=/tmp\n")
-        self.assertIn("2 secret-looking paths hidden", note)
+        self.assertIn("2 secret-looking paths hidden (empty in the sandbox: .env, .aws)", note)
         # Real project was untouched (writes discarded, secrets intact on host)
         self.assertEqual(sorted(os.listdir(root)), [".aws", ".env", "a.txt", "link"])
         with open(os.path.join(root, "a.txt")) as f:

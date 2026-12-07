@@ -33,6 +33,8 @@ for Apptainer. Use that when the project needs tools or a system the host doesn'
 - **On a throwaway copy of the project.** On podman the working directory is mounted at `/work` as an
   overlay; on Apptainer hoplon makes a private throwaway copy (up to 512 MB, never following symlinks
   and leaving secret-looking paths empty before bind-mounting over them) and mounts that at `/work`.
+  Secret-looking paths are empty in the sandbox on podman too; a run's result names them, for you and
+  the model, so a test that fails on one is understood rather than chased.
   The command can write anything, and every change is discarded when it ends. The only
   way the real project changes is an edit or write you approve. So a test run can't plant a git
   hook, a `Makefile` or a `conftest.py` that later runs on your machine.

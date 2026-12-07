@@ -459,6 +459,14 @@ _CODE_CALL = re.compile(r"^[A-Za-z_][\w.:]*!?\((?:[A-Za-z_][\w.:]*!?\()*$")   # 
 # index, count or time is not a token: a number or a plain name beside one isn't a secret.
 _CODE_COUNTED = re.compile(r"tokens|token(?:izer|ize|ized|index|idx|count|at)(?![a-z])")
 _CODE_PLAIN = re.compile(r"^[(`]?(?:[\d_]+(?:\.\d+)?|[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)*)`?[),;]*$")   # `open`, as in docs
+# A name that only points at a secret: the variable, file, path or store it is kept in (--api-key-env=NAME,
+# password_file=/run/pw, TOKEN_PATH: ~/.tok, --password-store=gnome-libsecret). Its value names where the secret is,
+# never the secret.
+_CODE_POINTER = re.compile(r"[-_.](?:env|var|file|path|store)$")
+# A placeholder written in docs and examples where the real value goes: --token=my-token, password: your_password,
+# api_key=<key>, secret: xxxxxxxx.
+_CODE_PLACEHOLDER = re.compile(r"(?i)^(?:(?:my|your)[-_](?:[a-z]+[-_]){0,3}(?:token|key|secret|password|pass)"
+                               r"|<[^<>\s]+>|[x*]{4,})[`'\"),;]*$")
 
 
 def _code_stand_in(name, value, next_ch):
@@ -482,8 +490,12 @@ def _code_stand_in(name, value, next_ch):
 def _code_not_secret(m):
     """An unquoted value that is plainly code, not a secret: a call or an index (token.strip(), get_token(),
     Optional[str], get_secret(a, b)), a variable of the same name (token = token, self.api_key = api_key, and in C
-    or JavaScript token = ++state.token;), or a stand-in (_code_stand_in). A quoted value is never excused."""
+    or JavaScript token = ++state.token;), or a stand-in (_code_stand_in). A quoted value is excused only beside a
+    tokenizer or a name that says where a secret is kept (TOKEN_FILE="~/.tok"), or when it is a placeholder."""
     prefix, value = m.group(1), m.group(3)
+    name = re.match(r"[\w.-]*", prefix).group(0).lower()
+    if "tokeniz" in name or _CODE_POINTER.search(name) or _CODE_PLACEHOLDER.match(value):
+        return True             # quoted or not: a tokenizer, where a secret is kept, or a placeholder (my-token, <key>)
     if prefix.endswith(("'", '"')):
         return False
     if _CODE_EXPR.fullmatch(value):

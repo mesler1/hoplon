@@ -28,6 +28,7 @@ SANDBOX_TMP = "1g"             # size of the sandbox's /tmp, which is also its H
 SANDBOX_MEMORY = "4g"
 SANDBOX_PIDS = 1024
 SANDBOX_MASKS = 500            # files and directories one run may hide; more refuses the run
+MASK_NOTE_NAMES = 10           # hidden paths a run's note names, before "and N more"
 SANDBOX_SCAN = 50000           # entries checked for secrets; a larger project refuses the run
 APPTAINER_COPY_CAP = 512 * 1024 * 1024   # max bytes copied into Apptainer's throwaway /work directory
 RUN_OUTPUT_INTERVAL = 0.1      # seconds between live run_output chunks (at most ~10 events/s)
@@ -874,7 +875,6 @@ class Sandbox:
             return False, None, problem
         self.counter += 1
         is_apptainer = self.engine == "apptainer"
-        hidden = len(files) + len(dirs)
         if banner:
             parts = [self.engine, box_name(self.conf), "network ON" if self.network else "offline",
                      f"throwaway copy at {self.work_dir}"]
@@ -882,7 +882,7 @@ class Sandbox:
                 parts.append("samples at /fixtures (ro)")
             if self.modules["mounts"]:
                 parts.append(f"{len(self.modules['mounts'])} module tree(s) ro")
-            note = self.mask_note(hidden)
+            note = self.mask_note(files + dirs)
             if note:
                 parts.append(note)
             eprint(f"hoplon: sandbox shell ({', '.join(parts)}) — changes are discarded; exit to return")
@@ -915,7 +915,7 @@ class Sandbox:
                     _rmtree_force(os.path.join(scratch, "apttmp-shell"))
         if rc == _GUARD_EXIT:
             return False, rc, "refused: a secret-looking path was not hidden in the sandbox, so the shell did not start"
-        return True, rc, self.mask_note(hidden)
+        return True, rc, self.mask_note(files + dirs)
 
     def _cgroup_refused(self, rc, out):
         if self.engine == "apptainer":
@@ -989,7 +989,6 @@ class Sandbox:
                     _rmtree_force(workcopy)
                 for a in (1, 2):
                     _rmtree_force(os.path.join(scratch, f"apttmp-{a}"))
-        hidden = len(files) + len(dirs)
         if not started and rc == _GUARD_EXIT and failed:
             return False, None, "", (f"refused: {failed} should have been hidden in the sandbox but "
                               "wasn't, so the command did not run")
@@ -1004,13 +1003,21 @@ class Sandbox:
             hint = (f" (podman pull {self.conf['image']} first)" if self.conf["image"] and "image not known" in out
                     else "")
             return False, None, "", f"the sandbox could not start: {one_line(out.strip())[0]}{hint}"
-        return True, rc, out, self.mask_note(hidden)
+        return True, rc, out, self.mask_note(files + dirs)
 
     def mask_note(self, hidden):
-        """What the run hid, and what your not-secret list let through: for the card and the model."""
+        """What the run hid, and what your not-secret list let through: for the card and the model. hidden: the
+        paths hidden, or how many. Named, so a test that fails on a file it finds empty says why to whoever reads
+        it: the names are in any listing of the project already; what is in them is not shown."""
         let = len(self.let_through)
-        parts = ([f"{hidden} secret-looking path{'s' if hidden != 1 else ''} hidden"] if hidden else []) \
-            + ([f"{let} let through by your not-secret list"] if let else [])
+        paths = hidden if isinstance(hidden, list) else None
+        n = len(paths) if paths is not None else hidden
+        what = f"{n} secret-looking path{'s' if n != 1 else ''} hidden"
+        if paths:
+            names = ", ".join(one_line(x)[0] for x in paths[:MASK_NOTE_NAMES])
+            more = f" and {len(paths) - MASK_NOTE_NAMES} more" if len(paths) > MASK_NOTE_NAMES else ""
+            what += f" (empty in the sandbox: {names}{more})"
+        parts = ([what] if n else []) + ([f"{let} let through by your not-secret list"] if let else [])
         return ", ".join(parts)
 
     def _podman(self, argv, name, cap, deadline=None, env=None, on_output=None, guard=None):
