@@ -127,7 +127,8 @@ class TestRealisticPatterns(unittest.TestCase):
 
     def test_what_a_placeholder_or_pointer_could_hide_still_counts(self):
         """A value that only starts like a placeholder, and a known credential beside a pointer's name."""
-        for text in ("token=my-dog-rex2024", "password: yourpassword1", "token: <abc>def12", "secret: xxxxyz12"):
+        for text in ("token=my-dog-rex2024", "password: yourpassword1", "token: <abc>def12", "secret: xxxxyz12",
+                     "password: <Tr0ub4dor&3>", 'TOKENIZER_API_KEY: "abcd1234efgh"'):
             self.assertIn("secret assignment", G.redact(text)[1], text)
         self.assertIn("github token", G.redact("TOKEN_FILE=ghp_" + "a" * 36)[1])
         self.assertIn("api key", G.redact("KEY_PATH=sk-" + "a" * 30)[1])
@@ -140,6 +141,37 @@ class TestRealisticPatterns(unittest.TestCase):
                      "password: 12345678", "token = 52787123", "tokens: 'abc12345'", "token=${A}&password=hunter2"):
             self.assertIn("secret assignment", G.redact(text)[1], text)
 
+
+    def test_a_value_in_a_fallback_or_an_argument_still_counts(self):
+        """A secret's name with code beside it is excused, but a string literal later in the statement that the code
+        uses as a value (a fallback, a later argument, a constructor's argument) is checked, in every file."""
+        for text, path in (("const secret = process.env.JWT_SECRET || 'supersecret';", "a.ts"),
+                           ('const apiKey = process.env.KEY ?? "abcd1234efgh";', "a.ts"),
+                           ('SECRET_KEY = os.getenv("SECRET_KEY", "django-insecure-abc123xyz")', "a.py"),
+                           ('password = os.environ.get("PASSWORD", "hunter22")', "a.py"),
+                           ('password = os.environ.get("PASSWORD", "hunter22")', ".env"),
+                           ("password = os.getenv('PW') or 'hunter22'", "a.py"),
+                           ('let password = String::from("hunter22");', "a.rs"),
+                           ('let token = Some("abcd1234efgh");', "a.rs"),
+                           ("token = jwt.sign(payload, 'secret-key-123')", "a.ts")):
+            self.assertTrue(G.looks_secret(text, path), (path, text))
+
+    def test_a_lookup_key_a_name_or_a_number_in_the_statement_is_not_a_value(self):
+        for text, path in (("token = req.headers.get('authorization')", "a.ts"), ("const password = hash(pw, 'sha256')", "a.ts"),
+                           ("apiKey: process.env.KEY ?? ''", "a.ts"), ("token: z.string().min(1, 'Token is required')", "a.ts"),
+                           ("password = request.form.get('password')", "a.py"), ("apiKey = t('settings.apiKey')", "a.ts"),
+                           ("const maxTokens = positiveFlag(flags, 'max-tokens') ?? DEFAULT_MAX", "a.ts"),
+                           ("const promptTokens = Number(arg('prompt-tokens', '6000'))", "a.mjs"),
+                           ("tokens: Number(flags.has('window') ? 1 : 2) ?? 'unknown'", "a.ts"),
+                           ("token = crypto.randomBytes(32).toString('hex')", "a.ts"),
+                           ("/** `x-api-key: abc…`, `api_key=abc…`: the value goes */", "a.ts")):
+            self.assertFalse(G.looks_secret(text, path), (path, text))
+
+    def test_a_tokens_name_excuses_only_a_number_or_a_short_plain_word(self):
+        for text in ("export SLACK_TOKENS=abcd1234efgh5678", "api_tokens: abcd1234efgh5678", "access_tokens = ya29_abcdefgh",
+                     "TOKENIZER_KEY=abcd1234efgh5678", "tokens: abcdefghijklmnopq", "PASSWORD=Hunter<2secret",
+                     "PASSWORD=Hunter<secret2", "PASSWORD=abc...def"):
+            self.assertIn("secret assignment", G.redact(text)[1], text)
 
     def test_unterminated_private_key_header_is_left_alone(self):
         text = "-----BEGIN PRIVATE KEY-----\nabc"
