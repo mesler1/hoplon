@@ -13,6 +13,7 @@ SANDBOX_KEYS = {"engine", "image", "network", "timeout", "memory", "pids", "modu
 WORK_KEYS = {"test", "steps_per_item", "time_limit", "planner"}
 WORK_STEPS = 20                # model steps one plan item may take in a work session, by default
 WORK_STEPS_MAX = 500
+WORK_STEPS_WARN = 5            # the model is told how many steps are left once this few (or a quarter) remain
 WORK_TIME = 7200               # seconds a work session may run unattended, by default
 WORK_TIME_MAX = 86400
 WORK_CLEAR_FRACTION = 0.4      # a work session drops old file contents and output once its context is this full
@@ -2124,6 +2125,33 @@ class Work:
         if time.monotonic() - self.since >= self.seconds:
             return f"the session has run {self.seconds // 60} min without you"
         return None
+
+    def steps_note(self):
+        """After a step: how many steps the current stretch has left, for the model, or None. It is told at
+        halfway and over the last few, so a planner proposes its plan and an item finishes before they run out."""
+        left = self.steps - self.used
+        if left <= 0 or not (left <= max(1, min(WORK_STEPS_WARN, self.steps // 4))
+                             or self.steps >= 10 and left == self.steps // 2):
+            return None
+        last = left == 1
+        if self.role == "plan":
+            what = "making the plan"
+            do = ("call propose_work_plan now, with what you know" if last else
+                  "propose the plan with propose_work_plan before they run out")
+            after = "each item reads the files it needs, so read only enough to plan"
+        elif self.role == "review":
+            what = f"reviewing item {self.current}"
+            do = ("decide now" if last else "decide before they run out") + \
+                 ": finish_item, retry_item with a hint, or propose_work_plan"
+            after = "otherwise the session pauses for the user"
+        else:
+            what = f"item {self.current}"
+            do = ("if it does what it says and its tests pass, call finish_item now" if last else
+                  "if it does what it says and its tests pass, call finish_item")
+            after = "an item that runs out goes back to the planner, with your changes so far"
+        head = (f"This is the last step for {what}" if last else
+                f"{left} of the {self.steps} steps for {what} are left")
+        return f"[hoplon: {head}: {do}; {after}.]"
 
     def done(self):
         return bool(self.items) and all(it["status"] == "done" for it in self.items)

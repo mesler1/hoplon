@@ -262,7 +262,7 @@ WORK_RULES = """
 - When the current item is done and tested, call finish_item with its number, a short summary and notes. hoplon {test}, and commits your changes.
 - Each item runs in a fresh context: it sees the task, the plan, and the notes earlier items left, not their conversations. So make the notes count: what you built and where, the names and conventions to follow, how to run things, what you had to find out. Notes from earlier items are the worker's claims, not proof — verify them against the actual files.
 - Old file contents and command output may be dropped from the conversation to save room; read them again if you need them.
-- Each item has a budget of {steps} model steps. Don't polish: when the item does what it says and its tests pass, finish it. An item that uses up its budget goes back to whoever planned the session, who decides what happens next. Don't stop to ask unless you are truly stuck: then say what you need in a plain reply, and the session waits for the user.
+- Each item has a budget of {steps} model steps, and so do making the plan and reviewing an item that ran out. The tool results say how many are left as they run low. While planning, read enough to plan, not everything: each item reads the files it changes. Don't polish: when the item does what it says and its tests pass, finish it. An item that uses up its budget goes back to whoever planned the session, who decides what happens next. Don't stop to ask unless you are truly stuck: then say what you need in a plain reply, and the session waits for the user.
 - If the plan turns out wrong, propose a new one with propose_work_plan; it needs the user's approval again."""
 
 CODING_NO_RUN = ("- You still cannot run anything. When a change is ready, propose ONE command that builds or tests it. "
@@ -1516,6 +1516,14 @@ class Engine(Gate):
                                       "there. Wait for the user; call it again once you have what you need."})
                 self.ui.notice(f"{len(after)} more request(s) in the same reply came after {props[-1].id} and "
                                "were not done: the model waits for you first")
+            if self.work and not self.work.swap and props:
+                note = self.work.steps_note()
+                last = self.session.messages[-1] if self.session.messages else None
+                if note and last and last.get("role") == "tool" and isinstance(last.get("content"), str):
+                    last["content"] = f"{last['content']}\n\n{note}"
+                    kept = self.session.history[-1] if self.session.history else None
+                    if kept and kept.get("tool_call_id") == last.get("tool_call_id"):
+                        kept["content"] = last["content"]       # the record shows what was sent
             if self.work and self.work.swap:
                 role, hint, why = self.work.swap
                 self.work.swap = None

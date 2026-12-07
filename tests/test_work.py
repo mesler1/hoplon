@@ -207,6 +207,35 @@ class WorkTest(FakePodman):
             g.close()
         self.assertIn("work_pause", [e["event"] for e in self.audit()])
 
+    def test_the_model_is_told_when_its_steps_run_low(self):
+        read = call("read_file", path="a.txt", reason="look")
+        turns = ([read] * 7 + [call("propose_work_plan", goal="g", items=["one"])]
+                 + [read] * 6 + [call("write_file", path="b.txt", content="x\n", reason="r"),
+                                 call("finish_item", n=1, summary="b"), reply("done")])
+        self.repo()
+        with FakeAPI(turns) as api:
+            g = self.start(api, {"steps_per_item": 8}, session="named")
+            g.send({"type": "work", "task": "t"})
+            p = g.until("proposal")
+            while p["kind"] != "work_plan":         # the planner's reads
+                p = g.until("proposal")
+            g.send({"type": "decision", "id": p["id"], "digest": p["digest"], "decision": "accept"})
+            self.assertEqual(g.until("done")["reason"], "reply")
+            g.close()
+        with open(os.path.join(self.home, "sessions", "named.json")) as f:
+            history = json.dumps(json.load(f)["history"])
+        self.assertIn("This is the last step for item 1", history)         # the record shows what was sent
+
+        def last_result(i):         # what request i carried back: the result of step i
+            return api.requests[i]["body"]["messages"][-1]["content"]
+        self.assertNotIn("[hoplon:", last_result(5))                     # 3 of 8 left: nothing said
+        self.assertIn("[hoplon: 2 of the 8 steps for making the plan are left: propose the plan", last_result(6))
+        self.assertIn("This is the last step for making the plan: call propose_work_plan now", last_result(7))
+        self.assertNotIn("[hoplon:", last_result(13))                    # item 1, on a fresh budget
+        self.assertIn("2 of the 8 steps for item 1 are left", last_result(14))
+        self.assertIn("This is the last step for item 1", last_result(15))
+        self.assertIn("call finish_item now", last_result(15))
+
     def test_steps_can_be_overridden_for_one_session(self):
         turns = [call("propose_work_plan", goal="g", items=["one"])] + [call("read_file", path="a.txt", reason="r")] * 2
         self.repo()
@@ -1534,6 +1563,28 @@ class TestCopy(unittest.TestCase):
 
 
 class TestWorkParts(unittest.TestCase):
+    def test_the_steps_note_comes_at_halfway_and_over_the_last_few(self):
+        w = G.Work(None, "t", 30, 60, None, None)
+        said = {}
+        for role, current in (("plan", 0), ("item", 2), ("review", 2)):
+            w.role, w.current = role, current
+            said[role] = []
+            for used in range(31):
+                w.used = used
+                if w.steps_note():
+                    said[role].append(30 - used)
+        self.assertEqual(said["plan"], [15, 5, 4, 3, 2, 1])
+        self.assertEqual(said["item"], said["plan"])
+        w.role, w.current, w.used = "review", 2, 29
+        self.assertIn("last step for reviewing item 2: decide now: finish_item, retry_item", w.steps_note())
+        w.role, w.used = "item", 25
+        self.assertIn("5 of the 30 steps for item 2 are left", w.steps_note())
+        small = G.Work(None, "t", 2, 60, None, None)
+        small.role, small.used = "plan", 1
+        self.assertIn("last step for making the plan", small.steps_note())
+        small.used = 0
+        self.assertIsNone(small.steps_note())                           # 2 of 2: too early to say
+
     def test_a_pyvenv_cfg_directory_doesnt_count_as_a_virtual_environment(self):
         with tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, "conf", "pyvenv.cfg"))
