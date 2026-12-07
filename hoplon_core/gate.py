@@ -51,6 +51,14 @@ def plan_text(plan):
     return "\n".join(lines)
 
 
+def hidden_note(note):
+    """A sandboxed run's note for the model, when the run hid files: which, and that they are empty there, so a test
+    that fails on one isn't chased as a bug."""
+    if not note or "hidden" not in note:
+        return ""
+    return f"; {note}. A file hidden as a secret is empty in the sandbox, so a test that reads it fails there only"
+
+
 def work_text(work):
     """The approved work plan for the model: each item and how far it has got."""
     lines = [f"Goal: {work.goal}"]
@@ -423,7 +431,7 @@ class Gate:
         except (ValueError, OSError):
             return False
         excused = self.cfg.not_secret()
-        return not any(self.secret_text(t, excused) for t in (old, new or ""))
+        return not any(self.secret_text(t, excused, f["path"]) for t in (old, new or ""))
 
     def work_edit(self, p):
         """Does this edit or write apply without asking, in a work session? Yes, in the copy, while an item of the
@@ -460,7 +468,7 @@ class Gate:
                 p.fields["_asks"] = f"the existing file couldn't be checked ({e})"
                 return False
         excused = self.cfg.not_secret()
-        return not any(self.secret_text(t, excused) for t in texts)
+        return not any(self.secret_text(t, excused, p.fields["path"]) for t in texts)
 
     def set_network(self, on, source=":network"):
         if not self.box:
@@ -787,7 +795,7 @@ class Gate:
             if state is None:
                 raise FileNotFoundError(f"{path} does not exist")
             current = self.wd.decode(previous, WRITE_CAP)
-            secret = self.secret_text(current)
+            secret = self.secret_text(current, path=path)
             n = current.count(old)
             if n != 1:
                 raise ValueError(f"old_text appears {n} times in {path}; it must appear exactly once")
@@ -1120,7 +1128,7 @@ class Gate:
                     break
             if not found:
                 continue
-            if self.secret_text(text, excused):
+            if self.secret_text(text, excused, rel):
                 skipped["looking like secrets"] = skipped.get("looking like secrets", 0) + 1
                 continue
             if files_only:
@@ -1183,7 +1191,7 @@ class Gate:
             row = {"name": name, "kind": kind, "size": size, "hidden": is_hidden(sub)}
             if kind == "file":
                 try:
-                    row["secret"] = self.secret_text(self.wd.read("/".join(sub)), excused)
+                    row["secret"] = self.secret_text(self.wd.read("/".join(sub)), excused, "/".join(sub))
                 except (ValueError, OSError):
                     row["secret"] = None
                 row["asks"] = not self.read_allowed(sub) or row["secret"] is not False
@@ -1195,7 +1203,7 @@ class Gate:
         masked, or with whole (to judge whether it holds real secrets, before marking it) only the endpoint key. It
         goes to the wrapper only, never into the session. Returns (text, size, secret, redacted, sha256)."""
         text = self.wd.read(path)
-        secret = self.secret_text(text)
+        secret = self.secret_text(text, path=path)
         if whole:
             shown, counts = text, {}
             for k in sorted({k for k in self.secrets() if k and len(k) >= 8}, key=len, reverse=True):
@@ -1203,7 +1211,7 @@ class Gate:
                     counts["endpoint key"] = counts.get("endpoint key", 0) + shown.count(k)
                     shown = shown.replace(k, "[REDACTED endpoint key]")
         else:
-            shown, counts = redact(text, self.secrets())
+            shown, counts = redact(text, self.secrets(), code=is_code(path))
         self.audit.log("user_read", path=path, chars=len(text), secret=secret)
         return shown, len(text.encode()), secret, counts, text_digest(text)
 
@@ -1265,7 +1273,7 @@ class Gate:
         except (ValueError, OSError) as e:
             proposal.fields["_read_error"] = e
             return True
-        if self.secret_text(text):
+        if self.secret_text(text, path=path):
             proposal.fields["secret"] = True
             proposal.fields["_asked"] = text_digest(text)   # what you are asked about: a "no secrets" binds to it
             proposal.fields["to"] = to = self.active()[0].base_url     # where it goes: a planner may be elsewhere
@@ -1314,7 +1322,7 @@ class Gate:
             no(str(err))
         if any(k and k in text for k in self.secrets()):
             no("it holds the endpoint's key")
-        if not looks_secret(text):
+        if not looks_secret(text, "/".join(parts)):
             no("nothing in it looks like a secret, so there is nothing to mark")
         digest = text_digest(text)
         if digest != sha256:
@@ -1630,7 +1638,8 @@ class Gate:
                 why = (f"{label} could not run: {note}" if not ran
                        else (f"{label} failed (exit {rc})" if rc is not None else f"{label} was {note}"))
                 self.ui.result(p, "error", f"item {n} not finished: {why}", output=out, exit=rc)
-                return f"not finished: {why}. Output:\n" + (out if out.strip() else "(none)")
+                return (f"not finished: {why}{hidden_note(note) if ran else ''}. Output:\n"
+                        + (out if out.strip() else "(none)"))
             passed_checks.append({"kind": kind, "exit": 0})
         try:
             summary, notes = p.fields["summary"], p.fields["notes"]
@@ -1896,7 +1905,7 @@ class Gate:
                 note = f"read {len(text)} characters"
                 if p.fields.get("_not_secret") and not p.auto:
                     self.remember_not_secret(p.fields["path"], text, p.fields.get("_asked"))
-                if self.secret_text(text):
+                if self.secret_text(text, path=p.fields["path"]):
                     self.ui.notice(f"warning: {p.fields['path']} looks like it contains secrets; it was sent as is")
             elif p.kind == "search":
                 result, note = self.search(p)
@@ -1995,7 +2004,8 @@ class Gate:
             extra.append(f"redacted {redaction_note(counts)}")
         self.ui.result(p, "ok" if rc == 0 else "error", "; ".join([f"{head} in {secs:.1f} s"] + extra),
                        output=out, exit=rc)
-        return f"{head} (sandbox, {where}, {secs:.1f} s). Output:\n" + (out if out.strip() else "(none)")
+        return (f"{head} (sandbox, {where}, {secs:.1f} s){hidden_note(note)}. Output:\n"
+                + (out if out.strip() else "(none)"))
 
     def admitted(self):
         """For the audit record of a run stopped part way: the files your not-secret list let into it, if any."""
@@ -2136,12 +2146,13 @@ class Gate:
         self.audit.log("shared", source=source, ref=ref, chars=len(text),
                        sha256=hashlib.sha256(text.encode("utf-8", "replace")).hexdigest())
 
-    def secret_text(self, text, excused=None):
+    def secret_text(self, text, excused=None, path=None):
         """Does this text look like it holds secrets? The endpoint key always counts; the patterns don't for text you
-        said holds none (not-secret.json, matched by its sha256, so any change asks again)."""
+        said holds none (not-secret.json, matched by its sha256, so any change asks again). path: the file it is, so
+        a source file's unquoted values don't count (looks_secret)."""
         if any(k and k in text for k in self.secrets()):
             return True
-        if not looks_secret(text):
+        if not looks_secret(text, path):
             return False
         return text_digest(text) not in (self.cfg.not_secret() if excused is None else excused)
 

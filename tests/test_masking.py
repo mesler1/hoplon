@@ -100,6 +100,47 @@ class TestRealisticPatterns(unittest.TestCase):
                      "password=my(secret)1", "token=[abc12345]", "api_key=val{prod}99"):
             self.assertIn("secret assignment", G.redact(text)[1], text)
 
+    def test_stand_ins_are_not_taken_for_a_secret(self):
+        """Types, references, placeholders and token counts: what a real project's code and docs put beside a
+        secret's name (a TypeScript project had 140 files hidden in the sandbox for these)."""
+        for text in ("token: string,", "TOKENS: Record<string, number>", "tokens: Required<TokenCounts>",
+                     "apiKey: boolean", "secret = None", "token: number[]", "permissions:\n  id-token: write",
+                     "API_KEY=${OPENAI_API_KEY:-}", "token=${h.token}`,", "export KEY=$API_KEY_ENV", "API_KEY=sk-...",
+                     "maxTokens: 4096,", "TOKENS = 8192", "completionTokens: 1000", "tokenizer: ratios",
+                     "tokenIndex: number,", "TokenAt: null", "tokens: left", "over tokens: `open` is empty",
+                     "tokens = parsed.usage?.prompt_tokens", "token = process.env.NOTION_TOKEN",
+                     "token = this.session.token", "maxTokens: Number(flags.get('max'))", 'token: format!("{}", x),',
+                     "token: `l:${j}`,"):
+            self.assertEqual(G.redact(text), (text, {}), text)
+
+    def test_docs_placeholders_and_where_a_secret_is_kept_are_not_a_secret(self):
+        """What a project's Markdown docs put beside a secret's name (a project had four docs emptied in the sandbox
+        for these, and its doc tests failed there): a placeholder, the variable, file or store a secret is kept in,
+        and a tokenizer. Quoted or not."""
+        for text in ("npm run mcp -- --bridge-token=my-token", "password: your_password", "api_key=<key>",
+                     "secret: xxxxxxxx", "token: ********", "--api-key-env=NAME", "--api-key-env=TOGETHER_API_KEY",
+                     "TOKEN_FILE=\"${XDG_CONFIG_HOME:-$HOME/.config}/app/mcp-token\"", "password_path: /run/pw",
+                     "SECRET_VAR=MY_SECRET", "--password-store=gnome-libsecret", "a stand-in for the tokenizer: **the",
+                     'token: "my-token"', "'apiKey': 'your-api-key'"):
+            self.assertEqual(G.redact(text), (text, {}), text)
+            self.assertFalse(G.looks_secret(text, "doc/README.md"), text)
+
+    def test_what_a_placeholder_or_pointer_could_hide_still_counts(self):
+        """A value that only starts like a placeholder, and a known credential beside a pointer's name."""
+        for text in ("token=my-dog-rex2024", "password: yourpassword1", "token: <abc>def12", "secret: xxxxyz12"):
+            self.assertIn("secret assignment", G.redact(text)[1], text)
+        self.assertIn("github token", G.redact("TOKEN_FILE=ghp_" + "a" * 36)[1])
+        self.assertIn("api key", G.redact("KEY_PATH=sk-" + "a" * 30)[1])
+
+    def test_what_a_stand_in_could_hide_still_counts(self):
+        """The forms a credential can take beside the stand-ins: a plain or upper-case word, a dotted word, a
+        lower-case $, a template without ${, a number beside a name that doesn't count tokens."""
+        for text in ("password: hunter22", "api_key: Swordfish", "password: abc.def", "password: my.secret_pass",
+                     "token: ABCD1234EFGH", "PASSWORD=SUPER_SECRET_1", "secret=$ecret123", "token: `abc123secret`",
+                     "password: 12345678", "token = 52787123", "tokens: 'abc12345'", "token=${A}&password=hunter2"):
+            self.assertIn("secret assignment", G.redact(text)[1], text)
+
+
     def test_unterminated_private_key_header_is_left_alone(self):
         text = "-----BEGIN PRIVATE KEY-----\nabc"
         self.assertEqual(G.redact(text), (text, {}))
@@ -109,6 +150,38 @@ class TestRealisticPatterns(unittest.TestCase):
         out, counts = G.redact(f"{k}\nmid\n{k}\ntail -----BEGIN PRIVATE KEY-----")
         self.assertEqual(out, "[REDACTED private key]\nmid\n[REDACTED private key]\ntail -----BEGIN PRIVATE KEY-----")
         self.assertEqual(counts, {"private key": 2})
+
+
+class TestSourceFiles(unittest.TestCase):
+    """In a source file a string has to be quoted, so an unquoted value beside a secret's name is code."""
+
+    def test_unquoted_values_in_source_files_are_code(self):
+        for path in ("src/a.ts", "x.tsx", "y.mjs", "lib/z.py", "core/m.rs", "M.java", "k.GO"):
+            for text in ("token = stroking;", "token: tokenIndex", "const password = s3cret;", "token = tokens[i]!"):
+                self.assertFalse(G.looks_secret(text, path), (path, text))
+                self.assertEqual(G.redact(text, code=G.is_code(path)), (text, {}), (path, text))
+
+    def test_quoted_values_and_known_formats_still_count_in_source_files(self):
+        for text in ("const token = 'abc12345';", 'password = "hunter22"', "token: `abc123secret`",
+                     "x = sk-" + "a" * 30, "auth = Bearer abcdefghijklmnop12345", "u = https://bob:hunter22@x.org/",
+                     "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"):
+            self.assertTrue(G.looks_secret(text, "src/a.ts"), text)
+
+    def test_other_files_and_no_path_keep_unquoted_values(self):
+        for path in (None, "", ".env", "run.sh", "config.yml", "settings.toml", "app.ini", "c.json", "README.md",
+                     "notes.txt", "a.ts.env", "Makefile"):
+            self.assertTrue(G.looks_secret("TOKEN=hunter22", path), path)
+
+    def test_the_sandbox_hides_a_config_but_not_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("a.ts", "const token = stroking\n"), ("b.ts", "const token = 'hunter2hunter2'\n"),
+                               (".envrc", "TOKEN=hunter2hunter2\n"), ("c.yml", "token: hunter2hunter2\n")):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(text)
+            box = G.Sandbox.__new__(G.Sandbox)
+            box.root, box.read_only, box.cache, box.excused = d, [], {}, lambda: set()
+            files, _ = box.masks()
+            self.assertEqual(sorted(files), [".envrc", "b.ts", "c.yml"])
 
 
 class TestEndpointKey(unittest.TestCase):

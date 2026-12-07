@@ -1673,6 +1673,19 @@ class TestWorkParts(unittest.TestCase):
         G.Engine.run_sandboxed(e, p)
         self.assertLessEqual(e.box.run.call_args.kwargs["timeout"], 51)
 
+    def test_the_model_is_told_which_files_a_run_hid(self):
+        e = mock.Mock(work=G.Work(None, "t", 5, 60, None, None))
+        e.secrets.return_value = []
+        p = G.Proposal("p1", "sandbox", "c1", command="npm test", network=False, reason="r")
+        e.box.run.return_value = (True, 1, "docs.test.ts failed\n",
+                                  "1 secret-looking path hidden (empty in the sandbox: doc/mcp.md)")
+        told = G.Engine.run_sandboxed(e, p)
+        self.assertIn("1 secret-looking path hidden (empty in the sandbox: doc/mcp.md). A file hidden as a secret is "
+                      "empty in the sandbox, so a test that reads it fails there only. Output:", told)
+        e.box.run.return_value = (True, 0, "ok\n", "")
+        self.assertNotIn("hidden", G.Engine.run_sandboxed(e, p))
+        self.assertEqual(G.hidden_note("1 let through by your not-secret list"), "")
+
     def test_finishing_an_item_doesnt_renew_the_time_without_the_user(self):
         w = G.Work(None, "t", 5, 60, None, None)
         w.since -= 100

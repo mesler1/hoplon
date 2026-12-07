@@ -1195,7 +1195,7 @@ def not_secret_ask(e, m):
             print(f"{show_exact(rel)}: hoplon doesn't take it for a secret, skipped")
             continue
         lines = text.splitlines()
-        found = [(i, ln) for i, ln in enumerate(lines, 1) if looks_secret(ln)] \
+        found = [(i, ln) for i, ln in enumerate(lines, 1) if looks_secret(ln, rel)] \
             or list(enumerate(lines, 1))                        # a secret over several lines, such as a key
         print(f"\n{show_exact(rel)} · {size} bytes · " + ", ".join(f"{n} {k}" for k, n in counts.items()))
         for i, ln in found[:NOT_SECRET_LINES]:
@@ -2194,7 +2194,7 @@ def read_attachment(path):
     if b"\0" in data[:8192]:
         raise HoplonError(f"{path} looks binary; refused (images hoplon takes: PNG and JPEG)", EXIT_USAGE)
     text = data.decode("utf-8", "replace")
-    if looks_secret(text):
+    if looks_secret(text, path):
         eprint(f"hoplon: warning: {one_line(path)[0]} looks like it contains secrets; it is sent as is "
                "(files are not redacted)")
     return text
