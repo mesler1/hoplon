@@ -51,6 +51,14 @@ def plan_text(plan):
     return "\n".join(lines)
 
 
+def hidden_note(note):
+    """A sandboxed run's note for the model, when the run hid files: which, and that they are empty there, so a test
+    that fails on one isn't chased as a bug."""
+    if not note or "hidden" not in note:
+        return ""
+    return f"; {note}. A file hidden as a secret is empty in the sandbox, so a test that reads it fails there only"
+
+
 def work_text(work):
     """The approved work plan for the model: each item and how far it has got."""
     lines = [f"Goal: {work.goal}"]
@@ -1588,7 +1596,8 @@ class Gate:
                 why = (f"{label} could not run: {note}" if not ran
                        else (f"{label} failed (exit {rc})" if rc is not None else f"{label} was {note}"))
                 self.ui.result(p, "error", f"item {n} not finished: {why}", output=out, exit=rc)
-                return f"not finished: {why}. Output:\n" + (out if out.strip() else "(none)")
+                return (f"not finished: {why}{hidden_note(note) if ran else ''}. Output:\n"
+                        + (out if out.strip() else "(none)"))
             passed_checks.append({"kind": kind, "exit": 0})
         try:
             summary, notes = p.fields["summary"], p.fields["notes"]
@@ -1952,7 +1961,8 @@ class Gate:
             extra.append(f"redacted {redaction_note(counts)}")
         self.ui.result(p, "ok" if rc == 0 else "error", "; ".join([f"{head} in {secs:.1f} s"] + extra),
                        output=out, exit=rc)
-        return f"{head} (sandbox, {where}, {secs:.1f} s). Output:\n" + (out if out.strip() else "(none)")
+        return (f"{head} (sandbox, {where}, {secs:.1f} s){hidden_note(note)}. Output:\n"
+                + (out if out.strip() else "(none)"))
 
     def admitted(self):
         """For the audit record of a run stopped part way: the files your not-secret list let into it, if any."""

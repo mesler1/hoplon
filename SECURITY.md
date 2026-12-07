@@ -452,7 +452,12 @@ it (`token = tokens[i]`) is taken for code, because those languages need a strin
 unquoted in a comment there is missed. Quoted values and the known formats (keys, tokens, URL passwords, private
 key blocks) count in every file. In other files, a value that no credential can be (a type such as `string`, a
 reference such as `${API_KEY}`, a placeholder such as `sk-...`, or a number beside `maxTokens`) is not taken for
-a secret either. The sandbox looks at only a file's first
+a secret either. In every file, quoted or not, a placeholder that names the secret (`my-token`, `your_password`,
+`<key>`, `xxxxxxxx`), a value beside a name that says where a secret is kept (`--api-key-env=NAME`,
+`TOKEN_FILE=...`, `--password-store=...`) and a value beside `tokenizer` are not taken for a secret; so a real
+password that happens to read `your-password`, or a real token kept in a variable named `TOKEN_FILE`, is missed
+unless it has a known format. A run's result names the paths it hid, for you and the model (what is in them is
+not shown), so a test that fails on a file it finds empty is not chased as a bug. The sandbox looks at only a file's first
 256 KiB, so a secret after that in a larger file is not hidden (`read_file` refuses such a file). A run on the host's OS can read whatever your
 user can read under `/usr` and `/etc`. Virtual environments and
 `node_modules` are not scanned. Overlay writes go to podman's storage and are not size-limited
