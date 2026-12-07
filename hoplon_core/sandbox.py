@@ -607,6 +607,12 @@ def container_notice(sb=None):
             "Run hoplon on the host; the model's runs are sandboxed from there")
 
 
+# Whether a text looks like it holds secrets, by (its sha256, is_code of its path): every scan in this process shares
+# it, so a :secrets report, the sandboxed run after it and a work session's copy of the same files check each text once.
+LOOKS_SECRET = {}
+LOOKS_SECRET_MAX = 200000
+
+
 class Sandbox:
     """Runs one command in a podman or apptainer container: the project is a throwaway overlay or copy whose changes
     are discarded, files that look like secrets are hidden, there is no network unless switched on, nothing from
@@ -766,7 +772,13 @@ class Sandbox:
             if key not in self.cache:
                 with open(path, "rb") as f:
                     text = f.read(READ_CAP).decode("utf-8", "replace")
-                self.cache[key] = (looks_secret(text, path), text_digest(text), any(v and v in text for v in values))
+                digest = text_digest(text)
+                looks = LOOKS_SECRET.get((digest, is_code(path)))
+                if looks is None:
+                    if len(LOOKS_SECRET) >= LOOKS_SECRET_MAX:
+                        LOOKS_SECRET.clear()
+                    looks = LOOKS_SECRET[(digest, is_code(path))] = looks_secret(text, path)
+                self.cache[key] = (looks, digest, any(v and v in text for v in values))
             looks, digest, holds = self.cache[key]
             if holds or not looks:
                 return holds
@@ -1546,6 +1558,53 @@ SETUP_SKIP = SCAN_SKIP | {"build", "dist"}     # folders suggested to be left ou
 SETUP_SHOW = 60                         # tree rows shown before the rest is summed up
 SETUP_DEPTH = 4                         # folders deeper than this that hold several marks are summed up, not opened
 SETUP_MARKS = {"w": "writable", "r": "read-only", "-": "left out", "!": "always left out"}
+
+
+SECRETS_LINES = 50              # line numbers a secrets report gives for one file, at most
+
+
+def secret_report(root, values, excused, scanner=None):
+    """What a sandboxed run in root would hide, and why, for :secrets and hoplon --secrets: the sandbox's own scan
+    (Sandbox.masks), so the list is exactly what a run hides. Each entry has path and why: "content" (it looks like
+    it holds secrets; you can mark it), "name" (a secret by its name, a directory such as .ssh, or hoplon's memory:
+    always hidden), "git_config" (a .git/config holding a credential), "endpoint_key" (it holds the endpoint's key:
+    always hidden), or "excused" (you marked it as holding none). A "content" or "excused" file also has size,
+    sha256, counts (what looks secret, by kind) and lines (the numbers of the lines that look secret). No text
+    from a file is in it. Raises HoplonError if the project is too big to check."""
+    box = scanner or Sandbox({"engine": "auto", "image": "", "network": False}, root, lambda *a, **k: None)
+    box.excused = excused
+    files, dirs = box.masks(values)
+    out = [{"path": d, "why": "name", "dir": True} for d in dirs]
+    for rel in files + [p for p in box.let_through if p not in files]:
+        name = rel.rsplit("/", 1)[-1]
+        if rel in box.let_through:
+            why = "excused"
+        elif secret_name(name):
+            why = "name"
+        elif rel == ".git/config" or rel.endswith("/.git/config"):
+            why = "git_config"
+        else:
+            why = "content"
+        row = {"path": rel, "why": why}
+        if why in ("content", "excused"):
+            try:
+                fd = os.open(os.path.join(box.root, rel), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+                with os.fdopen(fd, "rb") as f:
+                    size = os.fstat(f.fileno()).st_size
+                    text = f.read(READ_CAP).decode("utf-8", "replace")
+            except OSError:
+                out.append(row)
+                continue
+            if any(v and v in text for v in values):
+                row["why"] = "endpoint_key"
+                out.append(row)
+                continue
+            found = [i for i, ln in enumerate(text.splitlines(), 1) if looks_secret(ln, rel)]
+            row.update(size=size, sha256=text_digest(text), counts=redact(text, code=is_code(rel))[1],
+                       lines=found[:SECRETS_LINES], more_lines=max(len(found) - SECRETS_LINES, 0))
+        out.append(row)
+    order = {"content": 0, "endpoint_key": 1, "git_config": 2, "name": 3, "excused": 4}
+    return sorted(out, key=lambda r: (order[r["why"]], r["path"]))
 
 
 LEFTOVER_WALK = 50000           # entries counted for a size, at most

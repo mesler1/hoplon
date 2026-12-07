@@ -109,6 +109,21 @@ nor anything in `.git`. Each mark carries the sha256 of the text you were shown,
 the file has changed since. A sandboxed run says how many files your list let through, and its
 audit record (`sandbox_exit`, or `work_test`) names them.
 
+To decide before a run rather than after a test fails on an empty fixture, `:secrets` (`/secrets` in
+hoplon-tui, `hoplon --secrets` from the shell) lists what a sandboxed run would show empty, and why,
+from the sandbox's own scan: files that look like secrets (which you can mark), files holding the
+endpoint key, a `.git/config` with a credential, secret names and directories (never markable), and
+what you marked. Before the first sandboxed run of a session, and when a work session starts, hoplon
+says how many files you could mark and names a few; it says so once for each set of them
+(`secrets-offered.json` keeps a hash of the set per project), and nothing waits on it. The report a
+front end gets has paths, counts and line numbers, never a file's text; the REPL and `hoplon --secrets`
+print the lines that look secret in your own terminal, and hoplon-tui shows a file's text in your pager,
+as `s` always has. None of it goes to the model. In hoplon-tui, `s` on a folder /secrets found such
+files in shows all of them whole in the pager, then asks once; the folder's path is all the files pane
+sends, and the files are those of hoplon's report, each marked by the hash of the text you saw, as one
+by one. A scan remembers, by each text's sha256, whether it looked secret, so a second scan in the
+same hoplon (the run after a report, a work session's copy) checks only texts it hasn't seen.
+
 ### 3. Excessive agency and tool misuse
 
 *LLM06, ASI02, AML.T0053, AML.T0101.* The causes OWASP names are too much functionality, too

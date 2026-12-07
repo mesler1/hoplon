@@ -1177,9 +1177,18 @@ class Model:
             self.ask = {"kind": kind, "question": "Delete the samples folder and everything in it?"}
         elif kind == "not_secret" and isinstance(ev, dict) and isinstance(ev.get("path"), str) \
                 and isinstance(ev.get("sha256"), str):
-            self.ask = {"kind": kind, "path": ev["path"], "sha256": ev["sha256"],
+            self.ask = {"kind": kind, "marks": [{"path": ev["path"], "sha256": ev["sha256"]}], "what": ev["path"],
                         "question": f"Does {clean(ev['path'])} hold no real secrets? Then the sandbox stops hiding it "
                                     "and reads of it stop asking, until it changes."}
+        elif kind == "not_secret" and isinstance(ev, dict) and isinstance(ev.get("marks"), list) and ev["marks"] \
+                and all(isinstance(x, dict) and isinstance(x.get("path"), str) and isinstance(x.get("sha256"), str)
+                        for x in ev["marks"]):
+            n, folder = len(ev["marks"]), clean(str(ev.get("folder") or "."))
+            self.ask = {"kind": kind, "marks": [{"path": x["path"], "sha256": x["sha256"]} for x in ev["marks"]],
+                        "what": f"the {n} file{'s' if n != 1 else ''} in {folder}/",
+                        "question": f"Do all {n} file{'s' if n != 1 else ''} you saw in {folder}/ hold no real secrets? "
+                                    "Then the sandbox stops hiding them and reads of them stop asking, until each "
+                                    "changes. (n marks none of them; s on one file marks just that one.)"}
         elif kind == "leftovers_clean" and isinstance(ev, dict) and isinstance(ev.get("ids"), list) and ev["ids"]:
             n = len(ev["ids"])
             self.ask = {"kind": kind, "ids": [i for i in ev["ids"] if isinstance(i, str)],
@@ -2737,7 +2746,8 @@ class App:
                         "s save, then quit · d discard and quit · c or Esc stay")
             if ask["kind"] in ("fixtures_use", "fixtures_clear", "leftovers_clean", "not_secret", "memory_forget"):
                 yes = {"fixtures_use": "use them", "fixtures_clear": "delete it",
-                       "not_secret": "it holds none", "memory_forget": "forget it"}.get(ask["kind"], "remove them")
+                       "not_secret": "they hold none" if len(ask.get("marks") or ()) > 1 else "it holds none",
+                       "memory_forget": "forget it"}.get(ask["kind"], "remove them")
                 return ([[(ask["question"], A)], [("  y", A), (f" {yes}   ", ""), ("n", A), (" no", "")]], None,
                         f"y {yes} · n or Esc no")
             if ask["kind"] == "memory_defer":
@@ -3415,9 +3425,9 @@ class App:
         elif ask["kind"] == "not_secret":
             m.ask = None
             if k == "y":
-                m.send({"type": "not_secret", "marks": [{"path": ask["path"], "sha256": ask["sha256"]}]})
+                m.send({"type": "not_secret", "marks": ask["marks"]})
             else:
-                m.note(f"{clean(ask['path'])}: not marked")
+                m.note(f"{clean(ask['what'])}: not marked")
         elif ask["kind"] == "memory_forget":
             m.ask = None
             if k == "y":

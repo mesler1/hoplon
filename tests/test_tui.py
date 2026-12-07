@@ -2637,17 +2637,17 @@ class TestFeatures(unittest.TestCase):
 
     def test_all_built_in_features_load(self):
         on = F.load(core=C.CORE)
-        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
+        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "secrets", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m = C.Model()
         self.assertEqual([f.name for f in m.features], [f.name for f in on])
-        self.assertEqual(list(m.commands())[-22:], ["/model", "/copy", "/plain", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/readonly", "/tools", "/work", "/merge", "/fixtures", "/leftovers", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile", "/memory"])
+        self.assertEqual(list(m.commands())[-23:], ["/model", "/copy", "/plain", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/readonly", "/tools", "/work", "/merge", "/fixtures", "/leftovers", "/secrets", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile", "/memory"])
         self.assertEqual(C.feature_requests(on), {"menu": {"model", "models", "copy", "raw", "system"},
                           "files": {"list", "view", "attach", "insert", "not_secret"}, "pipe": {"piped"}})
 
     def test_environment_disables_a_feature(self):
         m, warning = self.model(self.environ(HOPLON_TUI_DISABLE="copy, model"))
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
+        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "secrets", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m.submit("/copy")
         self.assertIn("unknown command /copy (/help lists them)", text_of(m.blocks[-1]))
         m.submit("/help")
@@ -2663,7 +2663,7 @@ class TestFeatures(unittest.TestCase):
         self.write_config('{"disable": ["decline", "raw"]}')
         m, warning = self.model(self.environ())
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
+        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "secrets", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m.submit("/decline")
         self.assertIn("unknown command /decline", text_of(m.blocks[-1]))
 
@@ -2675,7 +2675,7 @@ class TestFeatures(unittest.TestCase):
         for text in ("{not json", '{"disable": "copy"}', '["copy"]', '{"disable": [1]}'):
             self.write_config(text)
             m, warning = self.model(self.environ())
-            self.assertEqual(len(m.features), 20, text)
+            self.assertEqual(len(m.features), 21, text)
             self.assertIn("was ignored, so every feature is on", warning)
 
     def test_the_hub_refuses_the_requests_of_a_disabled_feature(self):
@@ -2915,7 +2915,7 @@ class TestFilesFeature(unittest.TestCase):
         m.outbox.clear()
         m.feature("files").action(app, m.actions[0])
         self.assertIn("password = x", app.view_text.call_args[0][0])            # you see it first
-        self.assertEqual((m.ask["kind"], m.ask["path"], m.ask["sha256"]), ("not_secret", "conf/a.ini", "h1"))
+        self.assertEqual((m.ask["kind"], m.ask["marks"]), ("not_secret", [{"path": "conf/a.ini", "sha256": "h1"}]))
         self.assertEqual(m.outbox, [])
         import types
         C.App.answer(types.SimpleNamespace(m=m), "y")
@@ -2924,11 +2924,71 @@ class TestFilesFeature(unittest.TestCase):
         m.outbox.clear()
         m.handle({"type": "not_secret", "marked": [{"path": "conf/a.ini", "sha256": "h1"}]})
         self.assertIn("conf/a.ini: marked as holding no secrets", text_of(m.blocks[-1]))
-        self.assertEqual(m.outbox, [{"type": "files", "path": "conf"}])           # the tree drops its ⚠
+        self.assertEqual(self.panes(m), [("files", {"type": "unflag", "paths": ["conf/a.ini"]})])   # it drops its ⚠
         app.view_text.return_value = False                                      # the pager couldn't show it
         m.feature("files").action(app, ("file", "not_secret", ev))
         self.assertIsNone(m.ask)
         self.assertIn("not marked, as it couldn't be shown", text_of(m.blocks[-1]))
+
+    REPORT = {"type": "secrets", "files": [
+        {"path": "fixtures/a.yml", "why": "content", "counts": {"secret assignment": 1}, "lines": [2], "sha256": "ha"},
+        {"path": "fixtures/deep/b.txt", "why": "content", "counts": {"api key": 1}, "lines": [1, 3], "sha256": "hb"},
+        {"path": "app/c.ts", "why": "content", "counts": {}, "lines": [], "sha256": "hc"},
+        {"path": ".env", "why": "name"}, {"path": ".ssh", "why": "name", "dir": True},
+        {"path": "old.txt", "why": "excused"}, {"path": 7, "why": "content"}, {"path": "x", "why": "made up"}]}
+
+    def test_secrets_lists_the_groups_and_opens_the_tree_on_what_can_be_marked(self):
+        m = self.model(features=["files", "read", "not_secret", "secrets"])
+        m.submit("/secrets")
+        self.assertEqual(m.outbox, [{"type": "secrets"}])
+        m.handle(self.REPORT)
+        shown = "\n".join(text_of(b) for b in m.blocks)
+        self.assertIn("a sandboxed run here shows 5 files empty", shown)
+        self.assertIn("3 look as if they hold secrets", shown)
+        self.assertIn("fixtures/deep/b.txt  (1 api key) · lines 1, 3", shown)
+        self.assertIn(".ssh/", shown)
+        self.assertIn("1 you marked as holding none", shown)
+        self.assertNotIn("made up", shown)
+        self.assertEqual(self.panes(m), [("files", {"type": "flagged", "paths": ["fixtures/a.yml",
+                                                                                "fixtures/deep/b.txt", "app/c.ts"]})])
+        self.assertIn(("secrets_review",), m.actions)
+        n = len(m.blocks)
+        m.handle(self.REPORT)                          # a report nobody asked for here changes what s marks, and says nothing
+        self.assertEqual(len(m.blocks), n)
+
+    def test_s_on_a_folder_shows_every_flagged_file_in_it_then_asks_once(self):
+        m = self.model(features=["files", "read", "not_secret", "secrets"])
+        m.feature("secrets").event(m, self.REPORT)
+        m.request({"type": "not_secret", "path": "fixtures"}, "files")
+        self.assertEqual(m.outbox, [{"type": "read", "path": "fixtures/a.yml", "whole": True},
+                                    {"type": "read", "path": "fixtures/deep/b.txt", "whole": True}])
+        m.outbox.clear()
+        a = {"type": "file", "path": "fixtures/a.yml", "text": "x: 1\npassword: hunter22\n", "size": 23,
+             "secret": True, "sha256": "ha"}
+        m.handle(a)
+        self.assertEqual(m.actions, [])                # not until both are in
+        m.handle({"type": "error", "code": "bad_path", "message": "cannot read it: gone", "path": "fixtures/deep/b.txt"})
+        self.assertEqual(m.actions[-1][:2], ("file", "not_secret_batch"))
+        app = mock.Mock()
+        app.m = m
+        m.feature("files").action(app, m.actions[-1])
+        seen = app.view_text.call_args[0][0]
+        self.assertIn("fixtures/a.yml\n      2 | password: hunter22", seen)    # the line that looks secret, first
+        self.assertEqual(m.ask["marks"], [{"path": "fixtures/a.yml", "sha256": "ha"}])
+        self.assertIn("Do all 1 file you saw in fixtures/", m.ask["question"])
+        import types
+        C.App.answer(types.SimpleNamespace(m=m), "y")
+        self.assertEqual(m.outbox, [{"type": "not_secret", "marks": [{"path": "fixtures/a.yml", "sha256": "ha"}]}])
+        m.outbox.clear()
+        self.panes(m)
+        m.handle({"type": "not_secret", "marked": [{"path": "fixtures/a.yml", "sha256": "ha"}]})
+        self.assertEqual(self.panes(m), [("files", {"type": "unflag", "paths": ["fixtures/a.yml"]})])
+        self.assertEqual([r["path"] for r in m.feature("secrets").flagged("fixtures")], ["fixtures/deep/b.txt"])
+
+    def test_s_on_a_folder_without_a_report_or_flagged_files_reads_it_like_a_file(self):
+        m = self.model(features=["files", "read", "not_secret", "secrets"])
+        m.request({"type": "not_secret", "path": "src"}, "files")
+        self.assertEqual(m.outbox, [{"type": "read", "path": "src", "whole": True}])   # hoplon refuses a folder
 
     def test_a_file_that_no_longer_looks_secret_is_not_asked_about_and_n_marks_nothing(self):
         m = self.model(features=["files", "read", "not_secret"])
@@ -4421,6 +4481,47 @@ class TestHoplonTui(TmuxCase):
             self.assertIn("some words", slurp(seen))
             send("a")
             self.wait_for("attached file README.md")
+
+    def test_secrets_lists_them_and_marks_a_folder_of_fixtures_at_once(self):
+        bindir = tempfile.mkdtemp(prefix="hoplon-tui-bin-")
+        self.addCleanup(shutil.rmtree, bindir, True)
+        seen = os.path.join(bindir, "seen")
+        with open(os.path.join(bindir, "less"), "w") as f:                 # a pager that keeps what it was shown
+            f.write(f'#!/bin/sh\nfor a; do last=$a; done\ncat "$last" >> {seen}\n')
+        os.chmod(os.path.join(bindir, "less"), 0o700)
+        with FakeAPI([reply("ok")]) as api:
+            self.start(api, path=bindir, args="-e test --no-panel")
+            os.makedirs(os.path.join(self.wd, "fixtures"))
+            for name, text in (("fixtures/a.yml", "user: me\npassword: hunter22hunter\n"),
+                               ("fixtures/b.txt", "token = abcdefgh12345678\n"), ("README.md", "# Title\n"),
+                               (".env", "API_KEY=sk-abcdefghijklmnopqrstuvwxyz0123456789\n")):
+                with open(os.path.join(self.wd, name), "w") as f:
+                    f.write(text)
+            self.type("/secrets")
+            self.wait_for("a sandboxed run here shows 3 files empty")
+            self.wait_for("fixtures/a.yml  (1 secret assignment) · line 2")
+            self.wait_for("what looks secret", pane="files")
+            self.wait_for("b.txt", pane="files")
+            self.assertNotIn("README.md", self.screen("files"))
+            self.tmux("send-keys", "-t", self.panes()["files"], "s")       # on fixtures/, selected first
+            end = time.time() + 10
+            while time.time() < end and not os.path.exists(seen):
+                time.sleep(0.1)
+            time.sleep(0.3)
+            shown = slurp(seen)
+            self.assertIn("2 files in fixtures/", shown)
+            self.assertIn("      2 | password: hunter22hunter", shown)       # the real line: you judge it
+            self.wait_for("Do all 2 files you saw in fixtures/")
+            self.tmux("send-keys", "-t", self.panes()["hoplon"], "y")
+            self.wait_for("fixtures/b.txt: marked as holding no secrets")
+            self.wait_for("all marked; all files shown", pane="files")
+            self.wait_for("README.md", pane="files")
+            end = time.time() + 10
+            while time.time() < end and "⚠ a.yml" in self.screen("files"):     # listed again: its ⚠ goes
+                time.sleep(0.1)
+            self.assertRegex(self.screen("files"), r"[^⚠] a\.yml")
+        with open(os.path.join(self.home, "not-secret.json")) as f:
+            self.assertEqual(sorted(os.path.basename(v["path"]) for v in json.load(f).values()), ["a.yml", "b.txt"])
 
     def test_one_click_in_the_file_tree_acts_once(self):
         """A mouse click is a press and a release; only one of them may count, or a folder opens and shuts again."""
