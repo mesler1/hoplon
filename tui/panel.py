@@ -17,9 +17,16 @@ import sys
 import palette
 from conversation import A, D, Q, R, STATE_MARK, W, clean, fit, one_row, width
 from ipc import Client
+from features import tui_setting
 from panelkit import SCROLL_KEYS, WHEEL_DOWN, WHEEL_UP, Scroll
 
 STATE = os.environ.get("HOPLON_TUI_STATE", "")
+
+
+def folded_at_start(environ=None):
+    """The sections that start folded: "panel_folded" in tui.json, such as ["TOOLS", "PANELS"] (any case)."""
+    names = tui_setting("panel_folded", [], list, environ=environ)
+    return {n.strip().upper() for n in names if isinstance(n, str) and n.strip()}
 
 
 def bar(used, limit, w):
@@ -32,18 +39,33 @@ def bar(used, limit, w):
     return [("█" * full, role), ("░" * (n - full), Q), (f" {100 * frac:3.0f}% {used / 1000:.1f}k/{limit / 1000:.0f}k", "")]
 
 
-def view(st, w, sel):
-    """The panel as lines of (text, role) segments, and which skill each line toggles (or "coding")."""
+def view(st, w, sel, folded=()):
+    """The panel as lines of (text, role) segments, and what a click on each line does: a skill's index to toggle it,
+    ("cmd", N) to share a command, ("fold", TITLE) on a section's heading to fold or unfold it. A section named in
+    folded shows only its heading, with how many lines it holds."""
     lines, acts = [], []
+    section = {"at": None, "title": "", "hidden": 0}     # the heading being filled, and the lines folded under it
 
     def add(segs, act=None):
+        if section["at"] is not None and section["title"] in folded:
+            section["hidden"] += 1
+            return
         lines.append(segs)
         acts.append(act)
 
+    def close():
+        if section["at"] is not None and section["title"] in folded:
+            n = section["hidden"]
+            lines[section["at"]].append((f" · {n} line{'s' if n != 1 else ''}", Q))
+
     def head(title):
+        close()
+        section.update(at=None, hidden=0)
         if lines:
             add([])
-        add([(title, A)])
+        section.update(at=len(lines), title=title)
+        lines.append([("▸ " if title in folded else "▾ ", Q), (title, A)])
+        acts.append(("fold", title))
 
     if not st:
         add([("waiting for the conversation…", Q)])
@@ -238,6 +260,7 @@ def view(st, w, sel):
         status = one_row(STATE_MARK.get(p.get("state"), "·") + " " + p.get("state", "")
                          + (f" · {p['detail']}" if p.get("detail") else ""))
         add([(f"{one_row(p.get('id', '?')):4} ", Q), (title, ""), (" ", ""), (fit(status, max(w - 6 - width(title), 1)), role)])
+    close()
     return lines, acts
 
 
@@ -258,6 +281,7 @@ class Panel:
         self.acts = []
         self.scroll = Scroll()
         self.follow = False        # after ↑↓: scroll the chosen skill into view once
+        self.folded = folded_at_start()     # sections showing only their heading: a click on it, or z, switches
 
     def refresh_state(self):
         while True:
@@ -276,7 +300,7 @@ class Panel:
     def draw(self):
         h, w = self.scr.getmaxyx()
         self.scr.erase()
-        lines, self.acts = view(self.st, w - 1, self.sel)
+        lines, self.acts = view(self.st, w - 1, self.sel, self.folded)
         self.scroll.window(lines, h - 1)
         if self.follow:
             self.scroll.show(self.acts.index(self.sel) if self.sel in self.acts else None)
@@ -289,7 +313,8 @@ class Panel:
                 except curses.error:
                     pass
                 x += width(text)
-        hint = self.msg or " · ".join(x for x in (self.scroll.hint(), "c coding · ↑↓ space skill · r refresh") if x)
+        hint = self.msg or " · ".join(x for x in (self.scroll.hint(), "c coding · ↑↓ space skill · r refresh · "
+                                                                       "click a heading or z: fold") if x)
         try:
             self.scr.addstr(h - 1, 0, fit(hint, w - 1), self.roles[Q])
         except curses.error:
@@ -301,6 +326,9 @@ class Panel:
 
     def act(self, what):
         st = self.st or {}
+        if isinstance(what, tuple) and what[0] == "fold":
+            self.folded ^= {what[1]}
+            return
         if what == "coding":
             ok = self.request({"type": "coding", "on": not st.get("coding")})
         elif isinstance(what, tuple) and what[0] == "cmd" and type(what[1]) is int:
@@ -327,6 +355,8 @@ class Panel:
             self.act(self.sel)
         elif k == "c":
             self.act("coding")
+        elif k == "z":
+            self.fold_all()
         elif k == "r":
             self.msg = "" if self.request({"type": "skills"}) else "the conversation isn't listening"
         elif k == curses.KEY_MOUSE:
@@ -341,6 +371,11 @@ class Panel:
                 if type(self.acts[y]) is int:
                     self.sel = self.acts[y]
                 self.act(self.acts[y])
+
+    def fold_all(self):
+        """Fold every section, or, when they all are, unfold them all."""
+        titles = {a[1] for a in self.acts if isinstance(a, tuple) and a[0] == "fold"}
+        self.folded = set() if titles <= self.folded else self.folded | titles
 
     def run(self):
         while True:

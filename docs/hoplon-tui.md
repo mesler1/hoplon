@@ -173,6 +173,11 @@ goes to the next tab, `/tab NAME` to that one, and a click on the border opens a
 screen keeps running, with its scrollback. `/tools NAME pane` on the tab that is on screen takes it out of the
 column (it keeps running; the same command brings it back).
 
+The info panel's sections (WHERE, CONTEXT, PLAN, SKILLS, TOOLS, COMMANDS, PROPOSALS and the rest) fold: a click on
+a heading shows only the heading, with how many lines it holds (`▸ SKILLS · 18 lines`), and another click opens it
+again. `z` folds them all, or opens them all when they all are. They stay as you left them until hoplon-tui ends;
+`{"panel_folded": ["TOOLS", "PANELS"]}` in `~/.config/hoplon/tui.json` names the ones that start folded.
+
 Your own panels open there too: `/panel NAME` opens one as a tab, or goes to it, and `/panel NAME close` ends it.
 `/panels` lists them, and `/panel install DIR` copies one into place and blesses it. Each opens locked, so the model
 sees nothing of it until `/panel NAME unlock`. See [panels](panels.md).
