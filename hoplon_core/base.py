@@ -447,7 +447,9 @@ _CODE_IDENT = re.compile(r"^[+\-!*&]*[A-Za-z_][\w.]*$")
 # A type or a literal that isn't a string (token: string, secret = None, token: number[], id-token: write).
 _CODE_WORDS = frozenset("string number boolean bigint symbol object any unknown never void null undefined true false "
                         "none str int bool float bytes readonly read write".split())
-_CODE_GENERIC = re.compile(r"^[A-Z][A-Za-z]*<")         # Record<string, number>, Required<TokenCounts>, Vec<u8>
+# A generic type: Record<string, number>, Required<TokenCounts>, Vec<u8>. Its first argument starts with a letter and
+# it ends at a > or a comma, so Hunter<2secret or Hunter<secret2 still counts.
+_CODE_GENERIC = re.compile(r"[A-Z][A-Za-z]*<[A-Za-z_][\w.<>\[\]|]*[>,][;,)]*")
 # A reference read at run time: ${h.token}, ${OPENAI_API_KEY:-}, $KEY_ENV (upper case: $ecret123 still counts).
 _CODE_REF = re.compile(r"^(?:\$\{[^}]*\}|\$[A-Z_][A-Z0-9_]*)[`'\")\],;]*$")
 # A member path that can only be code: with ?., from this or self, or the environment (parsed.usage?.prompt_tokens,
@@ -456,17 +458,50 @@ _CODE_PATH = re.compile(r"^[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)+[),;]?$")
 _CODE_PART = re.compile(r"\?\.|^(?:this|self)\.|^(?:process\.env|os\.environ|import\.meta\.env)\.")
 _CODE_CALL = re.compile(r"^[A-Za-z_][\w.:]*!?\((?:[A-Za-z_][\w.:]*!?\()*$")   # Number(flags.get(, format!(
 # A plural name counts tokens (maxTokens, completionTokens, TOKENS, tokensPerPass), and a tokenizer or a token's
-# index, count or time is not a token: a number or a plain name beside one isn't a secret.
+# index, count or time is not a token: a number beside one isn't a secret, nor is a short plain word or a name
+# (tokens: left, tokens = budget.left). A word with a digit in it, or a long one, still counts: SLACK_TOKENS=abcd1234,
+# api_tokens: ya29_abc.
 _CODE_COUNTED = re.compile(r"tokens|token(?:izer|ize|ized|index|idx|count|at)(?![a-z])")
-_CODE_PLAIN = re.compile(r"^[(`]?(?:[\d_]+(?:\.\d+)?|[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)*)`?[),;]*$")   # `open`, as in docs
+_CODE_PLAIN = re.compile(r"^[(`]?(?:[\d_]+(?:\.\d+)?|[A-Za-z_]{1,16}(?:\??\.[A-Za-z_]\w*)*)`?[),;]*$")   # `open`, as in docs
 # A name that only points at a secret: the variable, file, path or store it is kept in (--api-key-env=NAME,
 # password_file=/run/pw, TOKEN_PATH: ~/.tok, --password-store=gnome-libsecret). Its value names where the secret is,
 # never the secret.
 _CODE_POINTER = re.compile(r"[-_.](?:env|var|file|path|store)$")
 # A placeholder written in docs and examples where the real value goes: --token=my-token, password: your_password,
-# api_key=<key>, secret: xxxxxxxx.
+# api_key=<key>, secret: xxxxxxxx. (A <...> holds a name: <Tr0ub4dor&3> still counts.)
 _CODE_PLACEHOLDER = re.compile(r"(?i)^(?:(?:my|your)[-_](?:[a-z]+[-_]){0,3}(?:token|key|secret|password|pass)"
-                               r"|<[^<>\s]+>|[x*]{4,})[`'\"),;]*$")
+                               r"|<[A-Za-z][\w-]*>|[x*]{4,})[`'\"),;]*$")
+# A string literal later in a statement whose value was excused as code: in a fallback (|| 'x', ?? "x", or "x"), a
+# later argument (getenv("NAME", "x"), sign(payload, "x")), or the argument of a call that isn't a lookup
+# (String::from("x"), Some("x")), it is a value the code uses, and can be the secret itself. A lookup's key, an
+# environment variable's name, a dotted path, a name in words joined by - or _ ('max-tokens', 'token_cap'), a number
+# ('6000'), a placeholder ('abc...') and a few words code passes around (encodings, digests) are not; nor is text in
+# backticks, which in a comment is prose more often than a literal. So a secret that reads like a name
+# ('my-super-secret') is missed here, as everywhere a secret is written to look like something else.
+_CODE_LITERAL = re.compile(r"""(["'])([^"'\n\\]{6,200})\1""")
+_CODE_LOOKUP = re.compile(r"(?i)(?:^|[^\w])(?:get\w*|getenv|environ|env|var|fetch|lookup|params?|headers?|cookies?|require|"
+                          r"input|prompt|getpass|t|_|gettext|translate|has\w*|is\w*|includes|contains|starts?with|"
+                          r"ends?with|match\w*|test|split|join|replace\w*|index\w*)\s*!?\s*$")
+_CODE_LITERAL_NAME = re.compile(r"[A-Z][A-Z0-9_]*|[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)+|[a-z]+(?:[-_][a-z]+)+|[\d_.]+")
+_CODE_LITERAL_WORDS = frozenset("sha1 sha224 sha256 sha384 sha512 base64 base64url base32 latin1 binary ascii "
+                                "utf-16le ucs2 unknown default anonymous missing unset".split())
+
+
+def _literal_in_statement(rest):
+    """Is there a string literal in rest (the statement after a secret's name, to the end of its line) holding a
+    value the code uses, not naming one (_CODE_LITERAL)?"""
+    for lm in _CODE_LITERAL.finditer(rest):
+        text = lm.group(2)
+        if any(c.isspace() for c in text) or "${" in text or text.lower() in _CODE_LITERAL_WORDS \
+                or text.endswith(("...", "\u2026")) \
+                or _CODE_LITERAL_NAME.fullmatch(text):
+            continue
+        before = rest[:lm.start()].rstrip()
+        if before.endswith(("||", "??", ",")) or re.search(r"\bor$", before):
+            return True
+        if before.endswith("(") and not _CODE_LOOKUP.search(before[:-1]):
+            return True
+    return False
 
 
 def _code_stand_in(name, value, next_ch):
@@ -474,9 +509,9 @@ def _code_stand_in(name, value, next_ch):
     JavaScript template, a call with a string argument, or a number or name beside a name that counts tokens
     (maxTokens: 4096, tokens: left)."""
     word = value.rstrip(",;:)|&>?[]").lower()
-    if word in _CODE_WORDS or _CODE_GENERIC.match(value):
+    if word in _CODE_WORDS or _CODE_GENERIC.fullmatch(value):
         return True
-    if _CODE_REF.fullmatch(value) or "..." in value or "\u2026" in value:
+    if _CODE_REF.fullmatch(value) or value.rstrip("`'\"),;").endswith(("...", "\u2026")):
         return True
     if value.startswith("`") and "${" in value:         # a JavaScript template: built at run time, not a literal
         return True
@@ -494,7 +529,8 @@ def _code_not_secret(m):
     tokenizer or a name that says where a secret is kept (TOKEN_FILE="~/.tok"), or when it is a placeholder."""
     prefix, value = m.group(1), m.group(3)
     name = re.match(r"[\w.-]*", prefix).group(0).lower()
-    if "tokeniz" in name or _CODE_POINTER.search(name) or _CODE_PLACEHOLDER.match(value):
+    tokenizer = "tokeniz" in name and not re.search(r"key|secret|pass", name)     # TOKENIZER_API_KEY still counts
+    if tokenizer or _CODE_POINTER.search(name) or _CODE_PLACEHOLDER.match(value):
         return True             # quoted or not: a tokenizer, where a secret is kept, or a placeholder (my-token, <key>)
     if prefix.endswith(("'", '"')):
         return False
@@ -539,7 +575,10 @@ def redact(text, secrets=(), code=False):
     for kind, rx in _REDACTIONS:
         def sub(m, kind=kind):
             if kind == "secret assignment" and (_code_not_secret(m) or code and _unquoted(m)):
-                return m.group(0)
+                line_end = m.string.find("\n", m.start(3))
+                if not _literal_in_statement(m.string[m.start(3):] if line_end == -1 else
+                                             m.string[m.start(3):line_end]):
+                    return m.group(0)
             counts[kind] = counts.get(kind, 0) + 1
             if kind in ("bearer token", "secret assignment"):
                 return m.group(1) + "[REDACTED]"
