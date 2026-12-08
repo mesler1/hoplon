@@ -9,6 +9,7 @@ reviewed in your editor."""
 from . import Feature
 
 MAX_PATH = 4096
+MAX_BATCH = 100            # files one s on a folder shows, then asks about
 
 
 def valid_path(p):
@@ -30,6 +31,7 @@ class Files(Feature):
     def __init__(self):
         self.listing = []          # paths hoplon was asked to list, oldest first: its answers come in that order
         self.reading = []          # (path, "view" or "attach") of the files hoplon was asked to read
+        self.batch = None          # s on a folder: {"folder", "want": {path: line numbers}, "got": [file events]}
 
     def command(self, m, cmd, arg):
         m.actions.append(("files",))
@@ -52,6 +54,8 @@ class Files(Feature):
                 m.panes.append(("files", {"type": "unavailable", "reason": "this hoplon can't list files"}))
         elif kind == "not_secret" and "not_secret" not in features:
             m.note("this hoplon can't mark files as holding no secrets", self.core.R)
+        elif kind == "not_secret" and self.folder_rows(m, path) is not None:
+            self.read_folder(m, path)
         elif "read" in features:
             self.reading.append((path, kind))
             # To mark it, you judge the real text: only the endpoint key is masked (it goes to this pane only).
@@ -59,15 +63,49 @@ class Files(Feature):
         else:
             m.note(f"this hoplon can't read files, so it can't {kind} {self.core.clean(path)}", self.core.R)
 
+    def folder_rows(self, m, path):
+        """s on a folder: the files /secrets' last report found in it that can be marked, or None if it isn't one."""
+        sec = m.feature("secrets")
+        rows = sec.flagged(path) if sec else []
+        return rows or None
+
+    def read_folder(self, m, path):
+        """Read each flagged file in the folder whole, to show them all before asking once."""
+        if self.batch:
+            m.note("still reading the files of " + self.core.clean(self.batch["folder"]), self.core.Q)
+            return
+        rows = self.folder_rows(m, path)[:MAX_BATCH]
+        self.batch = {"folder": path, "want": {r["path"]: r["lines"] for r in rows}, "got": []}
+        for r in rows:
+            self.reading.append((r["path"], "not_secret_batch"))
+            m.send({"type": "read", "path": r["path"], "whole": True})
+
+    def batch_got(self, m, path, ev):
+        """A file of a folder's batch arrived (ev None: hoplon couldn't read it); when all have, show and ask."""
+        b = self.batch
+        if not b or path not in b["want"]:
+            return
+        if ev is not None:
+            b["got"].append(ev)
+        b["want"][path] = None
+        if any(v is not None for v in b["want"].values()):
+            return
+        self.batch = None
+        m.actions.append(("file", "not_secret_batch", {"folder": b["folder"], "files": b["got"]}))
+
     def event(self, m, ev):
         path = ev.get("path")
         if ev.get("type") == "not_secret":
+            marked = []
             for x in ev.get("marked") if isinstance(ev.get("marked"), list) else []:
                 if isinstance(x, dict) and isinstance(x.get("path"), str):
+                    marked.append(x["path"])
                     m.note(f"{self.core.clean(x['path'])}: marked as holding no secrets, until it changes")
-                    parent = x["path"].rsplit("/", 1)[0] if "/" in x["path"] else "."
-                    self.listing.append(parent)          # so the tree drops its ⚠
-                    m.send({"type": "files", "path": parent})
+            if marked:                               # the tree lists their folders again, so their ⚠ goes
+                sec = m.feature("secrets")
+                if sec:
+                    sec.rows = [r for r in sec.rows if r["path"] not in marked or r["why"] != "content"]
+                m.panes.append(("files", {"type": "unflag", "paths": marked}))
         elif ev.get("type") == "files":
             if path in self.listing:             # an answer to something we asked for, and only that
                 self.listing.remove(path)
@@ -75,7 +113,10 @@ class Files(Feature):
                                           "truncated": ev.get("truncated") is True}))
         else:
             purpose = next((p for f, p in self.reading if f == path), None)
-            if purpose:
+            if purpose == "not_secret_batch":
+                self.reading.remove((path, purpose))
+                self.batch_got(m, path, ev)
+            elif purpose:
                 self.reading.remove((path, purpose))
                 m.actions.append(("file", purpose, ev))
 
@@ -88,7 +129,10 @@ class Files(Feature):
             purpose = next((p for f, p in self.reading if f == path), None)
             if purpose:
                 self.reading.remove((path, purpose))
-                m.note(f"cannot {purpose} {self.core.clean(path)}: {self.core.clean(message)}", self.core.R)
+                doing = "show" if purpose == "not_secret_batch" else purpose
+                m.note(f"cannot {doing} {self.core.clean(path)}: {self.core.clean(message)}", self.core.R)
+                if purpose == "not_secret_batch":
+                    self.batch_got(m, path, None)
                 return True
             return False
         for p in self.listing:                   # a listing error names the path only in its message
@@ -106,6 +150,8 @@ class Files(Feature):
                 app.shell.tmux("select-pane", "-t", app.prompt)
         elif action[1] == "view":
             self.view(app, action[2])
+        elif action[1] == "not_secret_batch":
+            self.ask_batch(app, action[2])
         elif action[1] == "not_secret":
             ev = action[2]
             if not ev.get("secret") or not isinstance(ev.get("sha256"), str):
@@ -118,6 +164,35 @@ class Files(Feature):
             app.m.ask_approval("not_secret", ev)
         else:
             self.attach(app, action[2])
+
+    def ask_batch(self, app, batch):
+        """Every flagged file of a folder in the pager, the lines that look secret first, each file whole after them;
+        then one question for all of them. Only files hoplon still takes for secrets are asked about."""
+        c = self.core
+        files = [ev for ev in batch["files"] if ev.get("secret") and isinstance(ev.get("sha256"), str)
+                 and isinstance(ev.get("path"), str)]
+        if not files:
+            app.m.note(f"{c.clean(batch['folder'])}: nothing in it looks like a secret now")
+            return
+        sec = app.m.feature("secrets")
+        lines_of = {r["path"]: r["lines"] for r in (sec.rows if sec else [])}
+        head = [f"{len(files)} file{'s' if len(files) != 1 else ''} in {batch['folder']}/ that hoplon thinks hold "
+                "secrets, shown as they are (only the endpoint key would be masked), so you can judge whether any "
+                "are real. First the lines that look secret, then each file whole.", ""]
+        body = []
+        for ev in files:
+            text = str(ev.get("text", ""))
+            rows = text.split("\n")
+            head.append(f"{ev['path']}")
+            for n in lines_of.get(ev["path"], [])[:20]:
+                if n <= len(rows):
+                    head.append(f"  {n:>5} | {rows[n - 1].strip()}")
+            body += ["", "=" * 60, f"{ev['path']} · {ev.get('size')} bytes", "=" * 60, text]
+        if not app.view_text("\n".join(c.clean(ln) for ln in "\n".join(head + body).split("\n"))):
+            app.m.note(f"{c.clean(batch['folder'])}: nothing marked, as the files couldn't be shown", c.R)
+            return
+        app.m.ask_approval("not_secret", {"folder": batch["folder"],
+                                          "marks": [{"path": ev["path"], "sha256": ev["sha256"]} for ev in files]})
 
     def view(self, app, ev, whole=False):
         """The file in the pager: cleaned, so nothing in it reaches the terminal raw."""

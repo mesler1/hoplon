@@ -73,7 +73,10 @@ keep using what it has cached. Switching a skill off takes its text out of the c
 `not-secret.json`, next to `config.json`, holds the files you said hold no secrets though they look
 as if they do (the sha256 of each text, and where it was); remove an entry to be asked again. You
 add to it by answering `a` on a read card, with `:not_secret PATH…`, or with `s` in hoplon-tui's files
-pane.
+pane. `:secrets` (`/secrets`, `hoplon --secrets [--json]`) lists every file a sandboxed run would show
+empty, and why, so you can mark the ones that hold no secrets before anything runs.
+`secrets-offered.json` remembers, per project, which set of such files hoplon last told you about, so
+it says so again only when the set changes.
 
 ## Files
 

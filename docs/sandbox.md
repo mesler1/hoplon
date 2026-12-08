@@ -55,7 +55,10 @@ for Apptainer. Use that when the project needs tools or a system the host doesn'
   the endpoint's key; only a file's first 256 KiB are looked at). Before the command runs, hoplon checks inside the container that each
   of them really is empty, and refuses to run it if one isn't. Virtual environments (directories
   with a `pyvenv.cfg`) and `node_modules` aren't scanned. Your home directory, `/tmp` and `/run`
-  are not in the sandbox at all; its `HOME` is its own `/tmp`.
+  are not in the sandbox at all; its `HOME` is its own `/tmp`. `:secrets` (`/secrets` in hoplon-tui,
+  `hoplon --secrets` from the shell) lists what this scan hides, and why, so you can mark test
+  fixtures that hold no real secrets before a run; the first sandboxed run of a session says how many
+  there are, once for each set of them.
 - **Offline.** `--network=none` (with `--http-proxy=false` on podman, or `--net --network=none` and
   stripped proxy variables on Apptainer). Nothing can be downloaded, so the host (or the
   image) must already have the project's tools and dependencies, or the project a virtual environment.

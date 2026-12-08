@@ -255,3 +255,54 @@ class TestRefresh(unittest.TestCase):
         self.assertEqual([e["name"] for e in t.listings["."]["entries"]], ["new"])
         t.receive({"type": "listing", "path": ".", "entries": []})          # nothing more was asked for
         self.assertEqual([e["name"] for e in t.listings["."]["entries"]], ["new"])
+
+
+class FlaggedTests(unittest.TestCase):
+    """/secrets: the tree shows only the files that look like secrets, and the folders they are in."""
+
+    def flagged(self):
+        t = loaded([ent("src", "dir", size=None), ent("fixtures", "dir", size=None), ent("README.md"),
+                    ent(".env", hidden=True, secret=True)])
+        sent = t.receive({"type": "flagged", "paths": ["fixtures/keys/a.pem.txt", "fixtures/b.yml", "../x", 5]})
+        return t, sent
+
+    def test_it_opens_the_folders_and_shows_only_the_flagged_files(self):
+        t, sent = self.flagged()
+        self.assertEqual(sent, [{"type": "list", "path": "."}, {"type": "list", "path": "fixtures"},
+                                {"type": "list", "path": "fixtures/keys"}])
+        t.receive(listing(".", [ent("src", "dir", size=None), ent("fixtures", "dir", size=None), ent("README.md")]))
+        self.assertEqual(t.flagged, {"fixtures/keys/a.pem.txt", "fixtures/b.yml"})     # "../x" and 5 dropped
+        t.receive(listing("fixtures", [ent("keys", "dir", size=None), ent("b.yml", secret=True), ent("ok.txt")]))
+        t.receive(listing("fixtures/keys", [ent("a.pem.txt", secret=True), ent("other.txt")]))
+        self.assertEqual([r[1]["path"] for r in t.rows(40)],
+                         ["fixtures", "fixtures/keys", "fixtures/keys/a.pem.txt", "fixtures/b.yml"])
+        self.assertEqual(t.sel, "fixtures")
+        t.key("!")                                                          # everything again, folders still open
+        self.assertIn("README.md", [r[1]["path"] for r in t.rows(40)])
+        self.assertIn("fixtures/ok.txt", [r[1]["path"] for r in t.rows(40)])
+        t.key("!")
+        self.assertNotIn("README.md", [r[1]["path"] for r in t.rows(40)])
+
+    def test_s_on_a_folder_asks_for_its_flagged_files_and_a_marked_file_leaves_the_view(self):
+        t, _ = self.flagged()
+        t.receive(listing("fixtures", [ent("keys", "dir", size=None), ent("b.yml", secret=True)]))
+        t.sel = "fixtures"
+        self.assertEqual(t.key("s"), [{"type": "not_secret", "path": "fixtures"}])
+        t.sel = "src"
+        t.only_flagged = False
+        self.assertEqual(t.key("s"), [])                                   # no flagged file in it
+        self.assertIn("only a file marked ⚠", t.note)
+        t.only_flagged = True
+        self.assertEqual(t.receive({"type": "unflag", "paths": ["fixtures/b.yml"]}),
+                         [{"type": "list", "path": "fixtures"}])                # so its ⚠ goes
+        self.assertEqual(t.flag_dirs, {"fixtures", "fixtures/keys"})
+        t.receive({"type": "unflag", "paths": ["fixtures/keys/a.pem.txt"]})
+        self.assertFalse(t.only_flagged)                                   # nothing left: all files again
+        self.assertIn("all marked; all files shown", t.note)
+
+    def test_nothing_flagged_leaves_the_tree_as_it_was(self):
+        t = loaded([ent("a.txt")])
+        self.assertEqual(t.receive({"type": "flagged", "paths": []}), [])
+        self.assertFalse(t.only_flagged)
+        t.key("!")
+        self.assertIn("/secrets", t.note)

@@ -1224,6 +1224,56 @@ def not_secret_show(e, m, r):
     return [f"{show_exact(x['path'])}: marked as holding no secrets, until it changes" for x in r["marked"]]
 
 
+SECRETS_SHOWN = 3          # lines :secrets shows for each file (the rest by number)
+
+SECRETS_GROUPS = (           # why, heading, what you can do about it
+    ("content", "Look as if they hold secrets",
+     "if one holds none, :not_secret PATH shows it and asks; :not_secret 'DIR/**' asks about a folder's, one by one"),
+    ("endpoint_key", "Hold the endpoint's key", "always hidden"),
+    ("git_config", "A .git/config with a credential in it", "always hidden"),
+    ("name", "Secrets by their name (.env, id_rsa, *.key, .ssh/ and the like)", "always hidden"),
+    ("excused", "Marked by you as holding no secrets, so the sandbox shows them",
+     "remove an entry from not-secret.json to be asked again"),
+)
+
+
+def secrets_act(e, m, front):
+    return {"files": e.secret_report(source=front.source)}
+
+
+def secrets_show(e, m, r):
+    """:secrets: each group, and for a file caught by its contents the lines that look secret (your own terminal:
+    the real lines, so you can judge them; none of it goes to the model)."""
+    rows = r["files"]
+    hidden = [x for x in rows if x["why"] != "excused"]
+    if not rows:
+        return ["Nothing here looks like a secret: a sandboxed run sees every file."]
+    out = [f"A sandboxed run here shows {len(hidden)} file{'s' if len(hidden) != 1 else ''} and folder"
+           f"{'s' if len(hidden) != 1 else ''} empty:" if hidden else "A sandboxed run here hides nothing."]
+    for why, head, hint in SECRETS_GROUPS:
+        group = [x for x in rows if x["why"] == why]
+        if not group:
+            continue
+        out.append(f"\n{head} ({len(group)}): {hint}")
+        for x in group:
+            facts = ", ".join(f"{n} {k}" for k, n in (x.get("counts") or {}).items())
+            out.append(f"  {show_exact(x['path'])}{'/' if x.get('dir') else ''}" + (f"  · {facts}" if facts else ""))
+            if why != "content" or not x.get("lines"):
+                continue
+            try:
+                lines = e.wd.read(x["path"]).splitlines() if not e.work else []
+            except (ValueError, OSError):
+                lines = []
+            for i in x["lines"][:SECRETS_SHOWN]:
+                if i <= len(lines):
+                    out.append(f"    {i:>5} | {show_exact(lines[i - 1].strip())}")
+            rest = x["lines"][SECRETS_SHOWN:] if lines else x["lines"]
+            if rest or x.get("more_lines"):
+                more = ", ".join(map(str, rest)) + (f" and {x['more_lines']} more" if x.get("more_lines") else "")
+                out.append(f"          {'and ' if lines else ''}line{'s' if len(rest) + x.get('more_lines', 0) != 1 else ''} {more}")
+    return out
+
+
 def leftovers_ask(e, m):
     if m.get("action") != "clean":
         return m
@@ -1534,6 +1584,7 @@ FRONT_COMMANDS = {c.name: c for c in [
     FrontCommand("not_secret", not_secret_words, not_secret_check, not_secret_act, not_secret_show,
                  ":not_secret PATH…", "not_secret needs 'marks': a list of {'path', 'sha256'} from file events",
                  ask=not_secret_ask, partial=True),
+    FrontCommand("secrets", nothing, lambda m: True, secrets_act, secrets_show, ":secrets", ""),
     FrontCommand("skills", nothing, lambda m: True, lambda e, m, front: {"skills": e.skill_rows()},
                  lambda e, m, r: skill_lines(r["skills"], mark=True) or ["no skills found"], ":skills", "",
                  looks=lambda m: True),
@@ -2284,7 +2335,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
     ui.emit({"type": "hello", "protocol": PROTOCOL, "version": VERSION, "bundle": ran,
              "host": socket.gethostname(), "user": user, "uid": uid, "remote": remote,
              "features": ["proposals", "decisions", "attach", "register_tools", "compact", "context", "coding",
-                          "fixtures", "leftovers", "not_secret", "images", "panels",
+                          "fixtures", "leftovers", "not_secret", "secrets", "images", "panels",
                           "unregister_tools", "profile", "merge",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
                           "models", "tool_sets", "interrupt", "edits", "readonly", "stop", "digest", "work", "halt", "progress",
@@ -2516,12 +2567,42 @@ def parse_args(argv):
     ap.add_argument("--leftovers", action="store_true",
                     help="list what hoplon made for sandboxes and jobs that is still there, what is likely stale, and "
                          "how to remove it (with --json: as JSON)")
+    ap.add_argument("--secrets", action="store_true",
+                    help="list the files here that a sandboxed run would show empty because they look like secrets, "
+                         "and why, with the lines that look secret (with --json: as JSON, without any text)")
     ap.add_argument("--clean-stale", action="store_true",
                     help="remove the stale leftovers that can be removed safely, after showing them and asking")
     ap.add_argument("--bundle", action="store_true",
                     help="write hoplon as the one script remote mode sends to stdout, and its sha256 to stderr")
     ap.add_argument("--version", action="version", version=f"hoplon {VERSION} (protocol {PROTOCOL})")
     return ap.parse_args(argv)
+
+
+def secrets_command(cfg, args):
+    """hoplon --secrets: :secrets from the shell, for the project here (the endpoint's key counts too)."""
+    values = ()
+    pname = args.profile or cfg.default_profile
+    persona = select_named(cfg, "profile", pname) if pname else None
+    ep_name = args.endpoint or (persona.endpoint if persona else None) or cfg.default_endpoint
+    if ep_name:
+        try:
+            k = select_endpoint(cfg, ep_name).key()
+            values = (k,) if k else ()
+        except HoplonError:
+            pass
+    root = os.getcwd()
+    refused = coding_refusal(root)
+    if refused:
+        raise HoplonError(f"this is {refused[0]}; run it in a project directory", EXIT_USAGE)
+    rows = secret_report(root, values, cfg.not_secret)
+    cfg.audit.log("secrets_report", source="--secrets", hidden=sum(r["why"] != "excused" for r in rows),
+                  content=sum(r["why"] == "content" for r in rows))
+    if args.json:
+        print(json.dumps({"type": "secrets", "files": rows}))
+    else:
+        here = type("Here", (), {"wd": Workdir(root), "work": None})()      # what secrets_show reads lines through
+        print("\n".join(secrets_show(here, {}, {"files": rows})))
+    return EXIT_OK
 
 
 def run_sandbox_shell_cli(cfg, args):
@@ -2644,6 +2725,8 @@ def main(argv=None):
                 return EXIT_OK
         if args.leftovers or args.clean_stale:
             return leftovers_command(cfg, args)
+        if args.secrets:
+            return secrets_command(cfg, args)
         if args.list_sessions:
             rows = list_sessions(cfg)
             if args.json:

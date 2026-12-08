@@ -36,6 +36,9 @@ touch the system, and each part uses only the parts before it.
 | A mark doesn't cover text added past the part the sandbox reads | `sandbox.py: Sandbox.secret_file` | `test_sandbox_runner.TestMasks.test_a_mark_stops_counting_once_the_file_grows_past_what_is_read` |
 | You mark a file yourself only as you saw it, never a secret name | `gate.py: Gate.mark_not_secret` | `test_hoplon.TestEndToEnd.test_you_can_mark_a_file_yourself_once_you_have_seen_it` |
 | A run names the files your list let through | `sandbox.py: Sandbox.secret_file`<br>`gate.py: Gate.run_sandboxed` | `test_sandbox_runner.TestSandboxLoop.test_a_run_names_the_files_your_list_let_through` |
+| :secrets lists exactly what a run hides, and why, with no file's text in the report | `sandbox.py: secret_report`<br>`gate.py: Gate.secret_report` | `test_secrets_report.TestReport.test_each_hidden_file_says_why_and_the_lines_but_never_the_text`<br>`test_secrets_report.TestReport.test_it_is_the_sandbox_s_own_list` |
+| The files to review are named once per set, before the first run, and nothing waits on it | `gate.py: Gate.offer_secrets` | `test_secrets_report.TestOffer.test_it_says_once_for_each_set_of_files_and_how_to_review_them` |
+| A folder's files are marked only after you saw them all, each by the text you saw | `tui/features/files.py: Files.ask_batch` | `test_tui.TestFilesFeature.test_s_on_a_folder_shows_every_flagged_file_in_it_then_asks_once` |
 | So does a run you stopped | `gate.py: Gate.admitted` | `test_sandbox_runner.TestInterrupt.test_sigint_kills_the_container_and_ends_the_turn_stopped` |
 | An automatic search skips secret-named files | `files.py: Workdir.walk`<br>`gate.py: Gate.search` | `test_hoplon.TestEndToEnd.test_search_files_in_coding_mode` |
 

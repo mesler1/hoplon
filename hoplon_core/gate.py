@@ -1332,6 +1332,54 @@ class Gate:
         self.audit.log("not_secret", path=where, sha256=digest, source=source)
         return {"path": "/".join(parts), "sha256": digest}
 
+    def secret_report(self, source=None):
+        """What a sandboxed run here would hide, and why (secret_report), for the user's :secrets; in a work session,
+        the real project's. One scanner is kept, so a second report reads only the files that changed."""
+        w = getattr(self, "work", None)
+        root = os.path.realpath((w.home if w else self.wd).root)
+        scan = getattr(self, "_secret_scan", None)
+        if scan is None or scan.root != root:
+            scan = self._secret_scan = Sandbox({"engine": "auto", "image": "", "network": False}, root,
+                                               lambda *a, **k: None)
+        rows = secret_report(root, self.secrets(), self.cfg.not_secret, scanner=scan)
+        if source:
+            self.audit.log("secrets_report", source=source, hidden=sum(r["why"] != "excused" for r in rows),
+                           content=sum(r["why"] == "content" for r in rows))
+        return rows
+
+    def offer_secrets(self):
+        """Before the first sandboxed run of a session, and when a work session starts: if files that look like
+        secrets would be hidden and you haven't marked them, say how many, once for each set of them (a changed or
+        new file says it again), and how to review them. It only tells you; nothing waits for an answer."""
+        if getattr(self, "_secrets_offered", False):
+            return
+        self._secrets_offered = True
+        try:
+            rows = [r for r in self.secret_report() if r["why"] == "content"]
+        except HoplonError:
+            return              # the run says why itself
+        if not rows:
+            return
+        key = text_digest("\n".join(f"{r['path']}\0{r.get('sha256', '')}" for r in rows))
+        w = getattr(self, "work", None)
+        root = os.path.realpath((w.home if w else self.wd).root)
+        path = os.path.join(self.cfg.home, "secrets-offered.json")
+        seen = read_state_json(path, {}) or {}
+        seen = seen if isinstance(seen, dict) else {}
+        if seen.get(root) == key:
+            return
+        seen[root] = key
+        try:
+            write_private(path, json.dumps(seen, indent=2, sort_keys=True) + "\n")
+        except OSError:
+            pass
+        n = len(rows)
+        names = ", ".join(one_line(r["path"])[0] for r in rows[:3]) + (f" and {n - 3} more" if n > 3 else "")
+        one = n == 1
+        self.ui.notice(f"{n} file{'' if one else 's'} {'looks' if one else 'look'} as if {'it holds' if one else 'they hold'} "
+                       f"secrets, so the sandbox will show {'it' if one else 'them'} empty: {names}. If any hold no "
+                       "real secrets (test fixtures, say), :secrets (/secrets in hoplon-tui) lists them for you to mark.")
+
     def read_allowed(self, parts):
         """Would reading this path be allowed without asking? (coding mode, not hidden or secret-named)"""
         return bool(self.session.coding and not is_hidden(parts)
@@ -1962,6 +2010,8 @@ class Gate:
             why = f"the work session has run {self.work.seconds // 60} min without you"
             self.ui.result(p, "skipped", f"not run: {why}")
             return f"not run: {why}"
+        if not self.work:
+            Gate.offer_secrets(self)        # before the first run: which files it will find empty, and :secrets
         started = time.monotonic()
         emit_out = getattr(self.ui, "run_output", None)
         item = self.work.current if self.work and self.work.current else None

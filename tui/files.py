@@ -24,6 +24,8 @@ STATE = os.environ.get("HOPLON_TUI_STATE", "")
 MAX_ENTRIES = 2000
 KINDS = ("file", "dir", "symlink", "other")
 HINT = "↑↓ move · →← open/close · Enter view · a attach · i insert path · s not secret · . hidden · r refresh"
+FLAGGED_HINT = "only what looks secret (/secrets) · Enter view · s not secret (a folder: all ⚠ in it) · ! all files"
+MAX_FLAGGED = 500
 
 
 def human(n):
@@ -92,17 +94,25 @@ class Tree:
         self.ended = False
         self.page = 10
         self.note = ""
+        self.flagged = set()     # files /secrets found that look like secrets and can be marked
+        self.flag_dirs = set()   # the folders they are in, at every level
+        self.only_flagged = False
 
     def start(self):
         return [{"type": "list", "path": "."}]
 
     def receive(self, msg):
-        """Take one message from the inbox (None means the conversation has ended)."""
+        """Take one message from the inbox (None means the conversation has ended). Returns the messages to send back
+        (listings to ask for), if any."""
         if msg is None:
             self.ended = True
             return
         if not isinstance(msg, dict):
             return
+        if msg.get("type") in ("flagged", "unflag"):
+            paths = msg.get("paths") if isinstance(msg.get("paths"), list) else []
+            paths = [p for p in paths[:MAX_FLAGGED] if valid_path(p) and p != "."]
+            return self.flag(paths) if msg["type"] == "flagged" else self.unflag(paths)
         if msg.get("type") == "unavailable":
             reason = msg.get("reason")
             self.unavailable = reason if isinstance(reason, str) else "files are not available"
@@ -130,6 +140,35 @@ class Tree:
             self.listings[path] = {"entries": sorted(seen.values(), key=sort_key),
                                    "truncated": msg.get("truncated") is True or len(entries) > MAX_ENTRIES}
 
+    def flag(self, paths):
+        """/secrets: show only these files and the folders they are in, opened, until ! shows everything again."""
+        self.flagged = set(paths)
+        self.flag_dirs = {"/".join(p.split("/")[:i]) for p in paths for i in range(1, p.count("/") + 1)}
+        self.only_flagged = bool(paths)
+        if not paths:
+            self.note = "nothing here looks like a secret"
+            return []
+        self.expanded |= self.flag_dirs
+        first = sorted(paths)[0]
+        self.sel = first.split("/")[0] if "/" in first else first
+        return [self.ask(d) for d in sorted(self.flag_dirs | {"."}, key=lambda d: (d.count("/"), d))
+                if d not in self.pending]               # listed again: what was listed before may be out of date
+
+    def unflag(self, paths):
+        """Files you marked as holding no secrets: out of /secrets' view, and their folders listed again so their ⚠
+        goes (the tree takes only the listings it asked for)."""
+        self.flagged -= set(paths)
+        self.flag_dirs = {"/".join(p.split("/")[:i]) for p in self.flagged for i in range(1, p.count("/") + 1)}
+        if not self.flagged and self.only_flagged:
+            self.only_flagged = False
+            self.note = "all marked; all files shown"
+        return [self.ask(d) for d in sorted({parent_of(p) for p in paths})
+                if d in self.listings and d not in self.pending]
+
+    def shown(self, path, e):
+        """In /secrets' view, only the flagged files and their folders."""
+        return not self.only_flagged or (path in self.flag_dirs if e["kind"] == "dir" else path in self.flagged)
+
     def ask(self, path):
         self.pending[path] = self.pending.get(path, 0) + 1
         self.errors.pop(path, None)
@@ -148,9 +187,11 @@ class Tree:
                 out.append({"t": "loading", "depth": depth})
             return out
         for e in lst["entries"]:
-            if e["hidden"] and not self.show_hidden:
-                continue
             path = join(parent, e["name"])
+            if e["hidden"] and not self.show_hidden and not (self.only_flagged and self.shown(path, e)):
+                continue
+            if not self.shown(path, e):
+                continue
             out.append({"t": "entry", "depth": depth, "e": e, "path": path})
             if e["kind"] == "dir" and path in self.expanded:
                 out += self.walk(path, depth + 1)
@@ -262,6 +303,11 @@ class Tree:
             self.move(lambda i: 1 << 30)
         elif k == ".":
             self.show_hidden = not self.show_hidden
+        elif k == "!":
+            if self.flagged:
+                self.only_flagged = not self.only_flagged
+            else:
+                self.note = "/secrets in the conversation finds the files that look like secrets"
         elif k == "r":
             return [self.ask(p) for p in ["."] + sorted(self.expanded) if p == "." or p in self.listings]
         elif cur is None:
@@ -285,7 +331,9 @@ class Tree:
         elif k == "s":
             if cur["e"]["kind"] == "file" and cur["e"]["secret"]:
                 return [{"type": "not_secret", "path": cur["path"]}]
-            self.note = "only a file marked ⚠ can be marked as holding no secrets"
+            if cur["e"]["kind"] == "dir" and cur["path"] in self.flag_dirs:
+                return [{"type": "not_secret", "path": cur["path"]}]     # the conversation knows which, from /secrets
+            self.note = ("only a file marked ⚠, or a folder /secrets found them in, can be marked as holding no secrets")
         return []
 
     def click(self, index, w=80):
@@ -332,7 +380,9 @@ class Pane:
                 msg = self.link.inbox.get_nowait()
             except queue.Empty:
                 return
-            self.tree.receive(msg)
+            out = self.tree.receive(msg)
+            if out:
+                self.send(out)
 
     def draw(self):
         h, w = self.scr.getmaxyx()
@@ -345,12 +395,13 @@ class Pane:
         if sel != self.seen:  # keep the selection in view, but let the wheel scroll away from it
             self.top, self.seen = min(max(self.top, sel - room + 1), sel), sel
         self.top = min(self.top, max(len(rows) - room, 0))
-        self.put(0, [("FILES", A)], w)
+        self.put(0, [("FILES", A)] + ([(" · what looks secret", W)] if self.tree.only_flagged else []), w)
         if self.tree.unavailable:
             self.put(1, [(fit(label(self.tree.unavailable), w - 1), Q)], w)
         for y, (segs, ref) in enumerate(rows[self.top:self.top + room], 1):
             self.put(y, segs, w, curses.A_REVERSE if ref and ref["path"] == self.tree.sel else 0)
-        hint = self.msg or self.tree.note or ("the conversation has ended" if self.tree.ended else HINT)
+        hint = self.msg or self.tree.note or ("the conversation has ended" if self.tree.ended else
+                                              FLAGGED_HINT if self.tree.only_flagged else HINT)
         self.put(h - 1, [(fit(hint, w - 1), Q)], w)
         self.scr.refresh()
 

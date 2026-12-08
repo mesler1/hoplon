@@ -692,6 +692,8 @@ class Engine(Gate):
         problem = self.box.problem()
         if problem:
             raise HoplonError(f"the sandbox can't run here: {problem}", EXIT_USAGE, "work_refused")
+        self._secrets_offered = False       # a work session tells you again, if the set changed
+        self.offer_secrets()
         here, folder, rules, mode = os.getcwd(), None, None, None
         if repo_top(here) is None:
             folder = Folder(here, self.box, self.secrets())

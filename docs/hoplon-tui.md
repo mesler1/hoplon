@@ -184,6 +184,15 @@ a project's test fixtures, full of fake keys, into the sandbox. A name that is a
 (`.env`, `id_rsa`, `*.key`) can't be marked. A sandboxed run's card says how many files your list let
 through.
 
+`/secrets` finds them all at once, before anything runs: it lists, from the sandbox's own scan, every
+file a sandboxed run would show empty and why (looks like it holds secrets, holds the endpoint's key,
+is a secret by its name, or you marked it), with the numbers of the lines that look secret, and opens
+the files pane on just the files you can mark and the folders they are in (`!` shows all files again,
+and back). There `s` on a file works as above, and `s` on a folder shows every flagged file in it in
+the pager, the lines that look secret first and then each file whole, and asks once for all of them.
+Before the first sandboxed run of a session, and when a work session starts, hoplon says how many such
+files there are, once for each set of them.
+
 ## Conversation tabs: live sandbox view and audit timeline
 
 The conversation column uses the same tab bar as the right column:
@@ -237,7 +246,8 @@ with it shown, as does a profile whose `layout` says `"files": "shown"`; see
 [endpoints-and-profiles.md](endpoints-and-profiles.md)). Move with the arrow keys; Right or Enter opens a directory and Left closes it; `.`
 shows or hides hidden files and `r` refreshes. On a file, Enter views it in the pager, `a` attaches it
 to your next message, `i` puts its path in the input box and, on a file marked `⚠`, `s` marks it as
-holding no secrets once you've seen it ([above](#files-that-look-like-secrets)). A `⚠` marks a file hoplon thinks holds
+holding no secrets once you've seen it ([above](#files-that-look-like-secrets)); after `/secrets`, `s` on
+a folder does the same for every flagged file in it, and `!` switches between those files and all. A `⚠` marks a file hoplon thinks holds
 secrets, `⚿` one the model would have to ask about first, and `↪` a symlink, which is not followed.
 
 Browsing sends nothing to the model. Listings and files come through hoplon, which applies its usual
