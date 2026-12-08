@@ -3956,7 +3956,8 @@ class App:
         self.publish()
 
 
-def parse_args(argv):
+def arg_parser():
+    """hoplon-tui's options, for parse_args and the generated reference (docs/gen.py)."""
     ap = argparse.ArgumentParser(
         prog="hoplon-tui", description="hoplon as a coding agent in tmux: the conversation, your shell below it and "
         "an info panel beside it. The model only proposes; you approve, and you run commands in your own shell.")
@@ -3980,6 +3981,11 @@ def parse_args(argv):
     ap.add_argument("--no-panel", action="store_true", help="start without the info panel (/panel shows it)")
     ap.add_argument("--files", action="store_true", help="start with the file tree shown (/files shows or hides it)")
     ap.add_argument("--check", action="store_true", help=argparse.SUPPRESS)
+    return ap
+
+
+def parse_args(argv):
+    ap = arg_parser()
     args = ap.parse_args(argv)
     if args.no_save and args.session:
         ap.error("--no-save and -S can't go together: -S keeps the conversation in that session")

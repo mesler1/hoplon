@@ -19,6 +19,10 @@ the REPL (its result's `status` is `stopped`, and the turn's `done` reason is `s
 other time it is ignored. The feature `stop` is the same as a message, for when hoplon is out of reach
 of a signal.
 
+`features` names what this hoplon takes, so a wrapper can check before it relies on one. `proposals` and
+`decisions` are the `proposal` event and the `decision` message, and `set_coding` means the `coding` message can
+switch coding mode, not only ask; the others are named where they are described below.
+
 `context` has the context gauge: `used` and `limit` in tokens, and `source`, where the limit came from: `setting`
 (the endpoint's `context_limit`; after a switch to a model the server lists as smaller, that size holds instead), `model list` (the size the server's model list gives for the
 model, asked for once, with a short timeout) or `default` (the server gave none, so the limit is a guess of 64000

@@ -1680,15 +1680,18 @@ Commands (on an empty buffer):
   :coding on|off  let the model read and list files here without asking
   :network [on|off]  the sandbox's network, for this session (on: each sandboxed run asks)
   :fixtures [add FILE…|use|drop|clear]  real samples, read-only at /fixtures in sandboxed runs once you approve them
+  :secrets        the files a sandboxed run would show empty because they look like secrets, and why
   :not_secret PATH…  shows each file that looks secret and asks: y marks it as holding none, so the sandbox
                   stops hiding it and reads stop asking, until the file changes
   :alerts [on|off]  whether the notify hook runs when hoplon waits for you
   :leftovers [clean]  what hoplon made for sandboxes and jobs that is still there, what is stale, how to remove it
   :edits [ask|approved-files|reset]  approved-files: a further edit to a file you approved applies without asking
+  :readonly [add PATTERN]  files the model may not change (as .gitignore lines); add puts one in .hoplon/read-only
   :plan [clear]   show the approved plan and how far it has got, or drop it
   :work TASK      a work session: the model plans, then codes and tests on a git branch of its own without
                   asking; you review and merge the branch. --steps N, --minutes M first override the limits.
                   :work shows how far it has got, :work end stops it
+  :merge [diff]   merge the last work session's branch into yours, once git finds no conflict; diff: look first
   :compact [-e]   prune old file contents and output; summarize if still large
   :log [unlock|lock]  let the model query audit metadata (requests, 429s, errors) for this session, or lock it
   :context        show how full the context is
@@ -1702,9 +1705,9 @@ Commands (on an empty buffer):
   :tool_set NAME on|off  offer a blessed tool set's tools from the next message on, or stop
   :memory [show|edit|forget SCOPE/NAME]  list, inspect, edit or forget cross-session memories (user/... or project/...)
   :bless PATH     bless a skill, tool set, panel, endpoint, profile, hook or memory file
+  :panels         list your hoplon-tui panels (hoplon-tui runs them; the REPL only lists and blesses)
   :profile        the running profile and what this session changed in it (skills, tool sets, model, coding)
   :profile save [NAME]  save those into ~/.config/hoplon/profiles/NAME.json, blessed (NAME: a new profile)
-  :merge [diff]   merge the last work session's branch into yours, once git finds no conflict; diff: look first
   :profile reload  after you edit and bless the profile: its persona from the next message on
   :sandbox [shell]  where hoplon and your commands run, or open a shell in the model's sandbox
   :help           this text            :quit         leave"""
@@ -2510,7 +2513,8 @@ def running_bundle():
     return BUNDLE_SHA256
 
 
-def parse_args(argv):
+def arg_parser():
+    """hoplon's options, for parse_args and the generated reference (docs/gen.py)."""
     ap = argparse.ArgumentParser(prog="hoplon", description="Ask a model; it proposes, you act.")
     ap.add_argument("prompt", nargs="*", help="question (omit for the interactive REPL)")
     ap.add_argument("-p", "--profile", help="profile (persona) name")
@@ -2554,7 +2558,11 @@ def parse_args(argv):
     ap.add_argument("--clean-stale", action="store_true",
                     help="remove the stale leftovers that can be removed safely, after showing them and asking")
     ap.add_argument("--version", action="version", version=f"hoplon {VERSION} (protocol {PROTOCOL})")
-    return ap.parse_args(argv)
+    return ap
+
+
+def parse_args(argv):
+    return arg_parser().parse_args(argv)
 
 
 def secrets_command(cfg, args):

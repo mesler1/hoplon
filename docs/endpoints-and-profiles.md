@@ -61,6 +61,11 @@ model, default skills, sampling settings and coding mode:
   runs on its own in the shell pane), before it is stopped. It overrides config.json's `live_timeout` (default 300) for
   this profile: whole seconds, 1 to 86400, or `0` for no limit. The blessing screen shows it (`NO time limit` for
   `0`), and adding or changing it means blessing the profile again.
+- `"auto_compact"`: the percentage of the context limit (`20` to `95`) at which hoplon compacts automatically,
+  for this profile; `0`, `false` or `null` turns it off. It overrides config.json's `auto_compact` (default 80;
+  see [Configuration](configuration.md)).
+- `"work"`: how [work sessions](work-sessions.md) run under this profile: the `test` command, `steps_per_item`,
+  `time_limit` and the `planner` model.
 - Endpoints, profiles and skills are each blessed with `hoplon --bless PATH`. A profile can only use an
   endpoint and skills that are blessed on their own. If any file changes, hoplon refuses it until you
   bless it again.
