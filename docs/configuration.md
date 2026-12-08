@@ -3,7 +3,7 @@
 ## Settings
 
 On first run hoplon creates `~/.config/hoplon` (or `$XDG_CONFIG_HOME/hoplon`), mode 0700, with
-`endpoints/`, `profiles/`, `skills/`, `commands/`, `sessions/` and a `config.json` that lists every setting at its
+`endpoints/`, `profiles/`, `skills/`, `tools/`, `memory/`, `sessions/` and a `config.json` that lists every setting at its
 default. It says so once on stderr and never changes what is already there.
 
 | Setting | Default | Meaning |
@@ -86,35 +86,19 @@ and can be deleted at any time.
 ```
 hoplon                      the client: a launcher that runs the parts below as one script
 hoplon_core/                the client's parts; gate.py decides what runs (see AUDIT.md)
-profiles/coder.json        example persona with coding mode
-profiles/sandbox-worker.json  example sandboxed profile for coding and /work sessions
-skills/hoplon-endpoint/     helps you write an endpoint
-skills/hoplon-profile/      helps you write a profile (persona)
-skills/hoplon-skill/        helps you write a skill
-skills/hoplon-tools/        helps you write a tool set and its guide
-skills/hoplon-panel/        helps you write a hoplon-tui panel
-panels/todo/               an example hoplon-tui panel
-skills/bash/                Bash: house rules for scripts, and the gotchas that bite
-skills/c/                   C: house rules and gotchas
-skills/csh/                 C shell: csh and tcsh syntax, not Bash's
-skills/multi-user/          being safe and fair on a machine others share
-skills/parallel-fs/         Lustre, GPFS and the like: metadata, small files, striping
-skills/rust/                Rust: house rules and gotchas
-skills/security-review/     a checklist the model applies to its own proposals
-skills/agent-audit/         audit an agent platform against OWASP AISVS, step by step
-skills/hpc/                 a shared cluster: login nodes, modules, file systems (any scheduler)
-skills/slurm/               generic Slurm: srun/sbatch, batch scripts, job arrays, failed jobs
-tools/account/              read-only account tools: your id and groups, home space and inodes, quota
-tools/clock/                read-only date and time: local and UTC
-tools/git/                  read-only Git tools: status, branches, log, diff, show
-tools/lustre/               read-only Lustre tools: mounts, lfs df (space, inodes), lfs quota (your own)
-tools/man/                  read-only manual page tools: man -k, man -f, man [section] page
-tools/slurm/                read-only Slurm tools: sinfo, squeue, scontrol show, sacct
-tools/systemd/              read-only systemd tools: systemctl status/list/failed/timers, journalctl
-sandbox/run                podman sandbox for the tests (running hoplon in it is not supported), on this machine's OS
-hooks/notify-desktop       example notify hook: a desktop notification when hoplon waits for you
-tests/                     offline suite, live endpoint test, harness self-check
+tui/                        hoplon-tui: the tmux layout, the conversation pane and its features
+skills/                     skills: house rules and know-how the model can use
+tools/                      tool sets: narrow tools you approve once, each a fixed program
+panels/                     example hoplon-tui panels
+profiles/                   example personas
+hooks/notify-desktop        example notify hook: a desktop notification when hoplon waits for you
+sandbox/run                 podman sandbox for the tests (running hoplon in it is not supported), on this machine's OS
+bench/                      benchmark tasks for work sessions
+docs/                       these docs; docs/gen.py writes reference.md from the code
+tests/                      offline suite, live endpoint test, harness self-check
 ```
+
+[Reference](reference.md#what-hoplon-ships) lists each shipped skill, tool set, panel and profile.
 
 ## Live test
 
