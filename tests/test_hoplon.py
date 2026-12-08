@@ -1328,7 +1328,7 @@ class TestEndToEnd(Tmp):
             ]))
             self.assertEqual(tools[2], "a.py\nb.py")
             self.assertIn("invalid regex", tools[3])
-            self.assertIn("nested quantifiers", tools[4])
+            self.assertIn("exponential time", tools[4])
             self.assertIn("backreferences are not supported", tools[5])
             self.assertIn("context must be an integer", tools[6])
         # TUI card title shows regex and flags concisely

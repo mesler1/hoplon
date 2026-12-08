@@ -682,6 +682,7 @@ class Sandbox:
         self.excused = dict                 # -> the not-secret digests (Config.not_secret), set by the Engine
         self.let_through = []               # set by masks()
         self.unlisted = []                  # set by masks(): folders it couldn't list, hidden whole
+        self.git_dirs = []                  # set by masks(): .git directories, hidden whole
         self.counter = 0
         self.where = "hoplon"               # hoplon's path (where_path); its runs get HOPLON_WHERE one step below
         self.modules = (detect_modules(environ, work_target=self.work_dir)
@@ -742,11 +743,12 @@ class Sandbox:
     def masks(self, values=()):
         """Files and directories to hide in the sandbox, relative to the project: secret-looking names, and
         files whose contents look like secrets. Dependency caches and a virtual environment's packages (VENV_PARTS)
-        are not scanned; a .git directory only has its config checked. Raises HoplonError if the project is too big to check.
+        are not scanned; a .git directory is hidden whole, since its history holds every committed file. Raises HoplonError if the project is too big to check.
         Sets let_through: the files that look like secrets but that you marked as holding none (Config.not_secret),
-        and unlisted: folders that can't be listed, hidden whole, since what is in them can't be checked."""
+        unlisted: folders that can't be listed, hidden whole, since what is in them can't be checked; and git_dirs:
+        the .git directories, hidden whole."""
         files, dirs, seen, venvs = [], [], 0, set()
-        self.let_through, self.ro_paths, self.unlisted = [], [], []
+        self.let_through, self.ro_paths, self.unlisted, self.git_dirs = [], [], [], []
         stack, ro_under = [""], set()       # ro_under: directories already mounted read-only, whole
         while stack:
             rel = stack.pop()
@@ -782,8 +784,10 @@ class Sandbox:
                             if ro:
                                 self.ro_paths.append(r)
                         if e.name == ".git":
-                            if self.secret_file(os.path.join(e.path, "config"), values, r + "/config"):
-                                files.append(r + "/config")
+                            # Its objects hold every file ever committed, the ones hidden here as secrets too, so
+                            # a run would read them back with git show or zlib. Hidden whole, as in a work session.
+                            dirs.append(r)
+                            self.git_dirs.append(r)
                         elif e.name not in SCAN_SKIP and not (e.name in VENV_PARTS and rel in venvs):
                             stack.append(r)
                             if is_plain_file(os.path.join(e.path, "pyvenv.cfg")):
@@ -1618,22 +1622,21 @@ def secret_report(root, values, excused, scanner=None):
     """What a sandboxed run in root would hide, and why, for :secrets and hoplon --secrets: the sandbox's own scan
     (Sandbox.masks), so the list is exactly what a run hides. Each entry has path and why: "content" (it looks like
     it holds secrets; you can mark it), "name" (a secret by its name, a directory such as .ssh, or hoplon's memory:
-    always hidden), "git_config" (a .git/config holding a credential), "endpoint_key" (it holds the endpoint's key:
+    always hidden), "git" (a .git directory: its history holds every committed file; always hidden), "endpoint_key" (it holds the endpoint's key:
     always hidden), "unlisted" (a folder hoplon can't list, so can't check: always hidden), or "excused" (you marked it as holding none). A "content" or "excused" file also has size,
     sha256, counts (what looks secret, by kind) and lines (the numbers of the lines that look secret). No text
     from a file is in it. Raises HoplonError if the project is too big to check."""
     box = scanner or Sandbox({"engine": "auto", "image": "", "network": False}, root, lambda *a, **k: None)
     box.excused = excused
     files, dirs = box.masks(values)
-    out = [{"path": d, "why": "unlisted" if d in box.unlisted else "name", "dir": True} for d in dirs]
+    out = [{"path": d, "why": "unlisted" if d in box.unlisted else "git" if d in box.git_dirs else "name", "dir": True}
+           for d in dirs]
     for rel in files + [p for p in box.let_through if p not in files]:
         name = rel.rsplit("/", 1)[-1]
         if rel in box.let_through:
             why = "excused"
         elif secret_name(name):
             why = "name"
-        elif rel == ".git/config" or rel.endswith("/.git/config"):
-            why = "git_config"
         else:
             why = "content"
         row = {"path": rel, "why": why}
@@ -1654,7 +1657,7 @@ def secret_report(root, values, excused, scanner=None):
             row.update(size=size, sha256=text_digest(text), counts=redact(text, code=is_code(rel))[1],
                        lines=found[:SECRETS_LINES], more_lines=max(len(found) - SECRETS_LINES, 0))
         out.append(row)
-    order = {"content": 0, "endpoint_key": 1, "git_config": 2, "name": 3, "unlisted": 4, "excused": 5}
+    order = {"content": 0, "endpoint_key": 1, "git": 2, "name": 3, "unlisted": 4, "excused": 5}
     return sorted(out, key=lambda r: (order[r["why"]], r["path"]))
 
 

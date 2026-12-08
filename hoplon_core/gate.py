@@ -192,12 +192,26 @@ UNOFFERED = {"propose_work_plan": "is only available in a work session",
 
 class Halted(Exception):
     """The user asked the turn to stop (Engine.halt), while the model's reply was coming in."""
+def _repeat_at(pattern, j):
+    """Does a quantifier that repeats (+, *, {n,} or {n,m} with m > 1) start at pattern[j]? (is it, its length)"""
+    if j < len(pattern) and pattern[j] in "+*":
+        return True, 1
+    m = re.match(r"\{(\d+)(?:,(\d*))?\}", pattern[j:]) if j < len(pattern) and pattern[j] == "{" else None
+    if not m:
+        return False, 0
+    hi = None if m.group(2) == "" else (int(m.group(2)) if m.group(2) is not None else int(m.group(1)))
+    return hi is None or hi > 1, m.end()
+
+
 def _compile_search_regex(pattern, ignore_case=False):
-    """Validate and compile a search_files regex, rejecting backreferences and nested quantifiers (ReDoS guard)."""
+    """Validate and compile a search_files regex, rejecting backreferences and a repeated group that can match the
+    same text more than one way: one holding a repetition, a ? or a | ((a+)+, (a|aa)+, (a?){26}). That is the
+    backtracking that makes a match take exponential time. No such guard is complete, so Gate.search also runs the
+    match in a child process stopped at the time limit (files.py: RegexMatcher)."""
     if re.search(r"(?<!\\)(?:\\\\)*\\[1-9]|(?<!\\)(?:\\\\)*\(\?P=", pattern):
         raise ValueError("regex backreferences are not supported")
-    # Walk groups outside [...] to catch any group containing a repetition that is itself repeated.
-    stack = [False]     # whether the current frame contains a repetition quantifier
+    # Walk groups outside [...]: each frame is whether the group so far holds a repetition, a ? or a |.
+    stack = [False]
     in_class = False
     i, n = 0, len(pattern)
     while i < n:
@@ -220,36 +234,26 @@ def _compile_search_regex(pattern, ignore_case=False):
             continue
         if ch == "(":
             stack.append(False)
-            i += 1
+            i += 2 if pattern[i + 1:i + 2] == "?" else 1      # (?:, (?i), (?P<n>: the ? is not a quantifier
             continue
         if ch == ")":
-            had_q = stack.pop() if len(stack) > 1 else False
-            j = i + 1
-            is_rep = False
-            if j < n and pattern[j] in "+*":
-                is_rep = True
-            elif j < n and pattern[j] == "{":
-                m = re.match(r"\{(\d+)(?:,(\d*))?\}", pattern[j:])
-                if m:
-                    lo = int(m.group(1))
-                    hi = None if m.group(2) == "" else (int(m.group(2)) if m.group(2) is not None else lo)
-                    is_rep = hi is None or hi > 1
-            if had_q and is_rep:
-                raise ValueError("regex has nested quantifiers; simplify the pattern")
-            if had_q or is_rep:
+            risky = stack.pop() if len(stack) > 1 else False
+            rep, length = _repeat_at(pattern, i + 1)
+            if risky and rep:
+                raise ValueError("regex repeats a group that holds a repetition, a ? or a |, which can take "
+                                 "exponential time; simplify the pattern")
+            if risky or rep or pattern[i + 1:i + 2] == "?":
                 stack[-1] = True
-            i += 1
+            i += 1 + length
             continue
-        if ch in "+*":
+        if ch in "+*?|":
             stack[-1] = True
         elif ch == "{":
-            m = re.match(r"\{(\d+)(?:,(\d*))?\}", pattern[i:])
-            if m:
-                lo = int(m.group(1))
-                hi = None if m.group(2) == "" else (int(m.group(2)) if m.group(2) is not None else lo)
-                if hi is None or hi > 1:
+            rep, length = _repeat_at(pattern, i)
+            if length:
+                if rep:
                     stack[-1] = True
-                i += m.end()
+                i += length
                 continue
         i += 1
     try:
@@ -1105,7 +1109,16 @@ class Gate:
         ignore_case = bool(f.get("ignore_case"))
         files_only = bool(f.get("files_only"))
         context = 0 if files_only else int(f.get("context") or 0)
-        rx = _compile_search_regex(f["pattern"], ignore_case) if is_regex else None
+        if is_regex:
+            _compile_search_regex(f["pattern"], ignore_case)
+            matcher = RegexMatcher(f["pattern"], ignore_case)
+        try:
+            return self._search(f, is_regex, ignore_case, files_only, context, matcher if is_regex else None)
+        finally:
+            if is_regex:
+                matcher.close()
+
+    def _search(self, f, is_regex, ignore_case, files_only, context, matcher):
         fold = (lambda t: t.casefold()) if (ignore_case and not is_regex) else (lambda t: t)
         needle = None if is_regex else fold(f["pattern"])
         excused = self.cfg.not_secret()
@@ -1135,17 +1148,20 @@ class Gate:
                 continue
             lines = text.splitlines()
             found = []
-            for idx, line in enumerate(lines):
-                if is_regex:
-                    m = rx.search(line[:SEARCH_REGEX_LINE])
-                    if m:
-                        found.append((idx, m.start()))
-                else:
+            if is_regex:
+                try:
+                    found = matcher.find([line[:SEARCH_REGEX_LINE] for line in lines], files_only, deadline)
+                except RegexMatcher.TooSlow:
+                    stopped = (f"after {SEARCH_SECONDS} seconds, in {rel}: the pattern was still matching there, "
+                               "so it may backtrack without end; simplify it")
+                    break
+            else:
+                for idx, line in enumerate(lines):
                     at = fold(line).find(needle)
                     if at >= 0:
                         found.append((idx, at))
-                if files_only and found:
-                    break
+                        if files_only:
+                            break
             if not found:
                 continue
             if self.secret_text(text, excused, rel):

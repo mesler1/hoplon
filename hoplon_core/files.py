@@ -2,6 +2,7 @@
 #
 # Workdir: reads, writes and edits that stay inside the project, through file descriptors so a symlink or a rename
 # can't lead them out, and that refuse a file changed since it was shown. It performs; the gate decides.
+# RegexMatcher: search_files' regex matching, in a child process stopped at the time limit.
 #
 # Uses: base
 
@@ -108,6 +109,68 @@ class StaleApproval(ValueError):
 
 
 _UNCHECKED = object()
+
+
+class RegexMatcher:
+    """search_files' regex matching, in a child Python process, so a pattern that backtracks without end is stopped at
+    the time limit. In this process it can't be: re holds the GIL while it matches, so not even a stop gets through.
+    One child per search; it gets the pattern once, then each file's lines, and answers with the matching lines'
+    numbers and where each match starts. It reads nothing itself."""
+
+    CHILD = ("import json, re, sys\n"
+             "rx = None\n"
+             "for raw in sys.stdin:\n"
+             "    req = json.loads(raw)\n"
+             "    if 'pattern' in req:\n"
+             "        rx = re.compile(req['pattern'], req['flags'])\n"
+             "        continue\n"
+             "    out = []\n"
+             "    for i, line in enumerate(req['lines']):\n"
+             "        m = rx.search(line)\n"
+             "        if m:\n"
+             "            out.append([i, m.start()])\n"
+             "            if req['first']:\n"
+             "                break\n"
+             "    sys.stdout.write(json.dumps(out) + '\\n')\n"
+             "    sys.stdout.flush()\n")
+
+    class TooSlow(Exception):
+        """The match ran past the time limit and the child was stopped."""
+
+    def __init__(self, pattern, ignore_case):
+        self.proc = subprocess.Popen([sys.executable, "-I", "-S", "-c", self.CHILD], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+        self.send({"pattern": pattern, "flags": re.IGNORECASE if ignore_case else 0})
+
+    def send(self, req):
+        self.proc.stdin.write((json.dumps(req) + "\n").encode("utf-8", "surrogatepass"))
+
+    def find(self, lines, first, deadline):
+        """[(line index, match start)] for lines, stopping at the first if first. Raises TooSlow past deadline (a
+        time.monotonic() value), having stopped the child."""
+        try:
+            self.send({"lines": lines, "first": first})
+        except OSError:
+            raise self.TooSlow() from None
+        buf, fd = b"", self.proc.stdout.fileno()
+        while not buf.endswith(b"\n"):
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                self.close()
+                raise self.TooSlow()
+            piece = os.read(fd, 65536)
+            if not piece:
+                raise self.TooSlow()
+            buf += piece
+        return [tuple(x) for x in json.loads(buf)]
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+        for f in (self.proc.stdin, self.proc.stdout):
+            with contextlib.suppress(OSError):
+                f.close()
 
 
 class Workdir:

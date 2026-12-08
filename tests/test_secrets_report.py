@@ -39,7 +39,7 @@ class TestReport(Project):
         rows = G.secret_report(self.root, [KEY], lambda: self.excused)
         why = {r["path"]: r["why"] for r in rows}
         self.assertEqual(why, {"fixtures/creds.txt": "content", "fixtures/db.yml": "content",
-                               "notes.txt": "endpoint_key", ".git/config": "git_config", ".env": "name",
+                               "notes.txt": "endpoint_key", ".git": "git", ".env": "name",
                                ".ssh": "name", "old.txt": "excused"})
         self.assertEqual([r["path"] for r in rows][:2], ["fixtures/creds.txt", "fixtures/db.yml"])   # what you can mark, first
         creds = rows[0]

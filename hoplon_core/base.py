@@ -426,10 +426,18 @@ _REDACTIONS = [
     ("api key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
     ("jwt", re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
     ("bearer token", re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{16,}")),
-    ("url password", re.compile(r"(\b[a-z][a-z0-9+.-]{0,31}://[^\s:/@]+:)[^\s@/]+(@)")),
+    # Basic auth: base64 of user:password. A digit, + or = in it, so "basic internationalization" is prose, and a / alone
+    # is a path ("basic attributes/methods").
+    ("basic auth", re.compile(r"(?i)(\bbasic\s+)(?=[A-Za-z/]*[0-9+=])[A-Za-z0-9+/]{12,}={0,2}(?![\w+/=])")),
+    # The password runs to the @ before the host, / included; a port (host:8080/path@x) is not one.
+    ("url password", re.compile(r"(\b[a-z][a-z0-9+.-]{0,31}://[^\s:/@]+:)(?!\d{1,5}/)[^\s@/]+(?:/[^\s@/]+)*(@)")),
+    # The name may be a quoted key ("api_key": "..."). pass only ends an unquoted name, after _ or - (DB_PASS=,
+    # --smtp-pass=; not bypass, a render pass, gpu_pass_ns or 'try-pass' : 'try-fail'). A quoted value runs to its
+    # closing quote, spaces and all, unless what follows the quote is plainly not a value (", CYAN)).
     ("secret assignment", re.compile(
-        r"(?i)((?:password|passwd|secret|token|api[_-]?key|access[_-]?key)" + _NAME % 2
-        + r"[ \t]*[:=][ \t]*[\"']?)([^\s\"']{4,})")),       # on one line: "if not token:" ends there
+        r"(?i)((?:(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key)" + _NAME % 2
+        + r"|(?<=[_-])pass(?=[ \t]*[:=]))[\"']?[ \t]*[:=][ \t]*[\"']?)"
+        r"((?<=\")(?![\s,;)\]}])[^\"\n]{4,}(?=\")|(?<=')(?![\s,;)\]}])[^'\n]{4,}(?=')|[^\s\"']{4,})")),   # on one line: "if not token:" ends there
 ]
 _KEY_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 
@@ -459,7 +467,7 @@ _CODE_CALL = re.compile(r"^[A-Za-z_][\w.:]*!?\((?:[A-Za-z_][\w.:]*!?\()*$")   # 
 # (tokens: left, tokens = budget.left). A word with a digit in it, or a long one, still counts: SLACK_TOKENS=abcd1234,
 # api_tokens: ya29_abc.
 _CODE_COUNTED = re.compile(r"tokens|token(?:izer|ize|ized|index|idx|count|at)(?![a-z])")
-_CODE_PLAIN = re.compile(r"^[(`]?(?:[\d_]+(?:\.\d+)?|[A-Za-z_]{1,16}(?:\??\.[A-Za-z_]\w*)*)`?[),;]*$")   # `open`, as in docs
+_CODE_PLAIN = re.compile(r"^[(`]?(?:[\d_]+(?:\.\d+)?|[A-Za-z_]{1,16}(?:\??\.[A-Za-z_]\w*)*)`?[),;}\]]*$")   # `open`, as in docs
 # A name that only points at a secret: the variable, file, path or store it is kept in (--api-key-env=NAME,
 # password_file=/run/pw, TOKEN_PATH: ~/.tok, --password-store=gnome-libsecret). Its value names where the secret is,
 # never the secret.
@@ -467,7 +475,20 @@ _CODE_POINTER = re.compile(r"[-_.](?:env|var|file|path|store)$")
 # A placeholder written in docs and examples where the real value goes: --token=my-token, password: your_password,
 # api_key=<key>, secret: xxxxxxxx. (A <...> holds a name: <Tr0ub4dor&3> still counts.)
 _CODE_PLACEHOLDER = re.compile(r"(?i)^(?:(?:my|your)[-_](?:[a-z]+[-_]){0,3}(?:token|key|secret|password|pass)"
-                               r"|<[A-Za-z][\w-]*>|[x*]{4,})[`'\"),;]*$")
+                               r"|<[A-Za-z][\w-]*>|[x*]{4,}|[\w-]{0,12}(?:\.\.\.|\u2026))[`'\"),;]*$")   # and sk-...
+# Words of a sentence: a quoted value with spaces that holds one is a message (password_hint = "Enter your password",
+# "not_secret": "they hold none"), not a passphrase ("abc def ghi jkl", "correct horse battery staple").
+_CODE_FILE_NAME = re.compile(r"[\w./-]*\w\.(?:txt|json|jsonl|ya?ml|toml|ini|cfg|conf|md|py|js|ts|sh|pem|key|crt|"
+                             r"env|log|csv|html?)")
+# Beside a name with token in it (not a key's or secret's), a quoted special token or words with no digit: a language
+# model's token, a name for one or a label, not a credential ("<|im_end|>", "[PAD]", "</s>", "image_token_index",
+# "ForTokenClassification", "Token Classification", "constant"). A token with a digit in it still counts.
+_CODE_TOKEN_WORD = re.compile(r"<\|?/?[\w.-]*\|?>|\[[A-Z_]+\]|[A-Za-z]+(?:[ _.-][A-Za-z]+)*")
+_CODE_MEASURE = re.compile(r"[-_](?:ms|s|secs?|ids?|idx|index|count|num|len|length|size|p\d+|median|mean|max|min)$")
+_CODE_NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:e-?\d+)?[,;)}\]]*")
+_CODE_VERSION = re.compile(r"[\^~<>=v ]*\d+(?:\.[\dx*]+)+(?:[-+][\w.]+)?")
+_PROSE_WORDS = frozenset("the a an and or of to in on for with is are was it its they them this that these be not no "
+                         "by as at from your you if when would can will has have here there what which".split())
 # A string literal later in a statement whose value was excused as code: in a fallback (|| 'x', ?? "x", or "x"), a
 # later argument (getenv("NAME", "x"), sign(payload, "x")), or the argument of a call that isn't a lookup
 # (String::from("x"), Some("x")), it is a value the code uses, and can be the secret itself. A lookup's key, an
@@ -477,11 +498,17 @@ _CODE_PLACEHOLDER = re.compile(r"(?i)^(?:(?:my|your)[-_](?:[a-z]+[-_]){0,3}(?:to
 # ('my-super-secret') is missed here, as everywhere a secret is written to look like something else.
 _CODE_LITERAL = re.compile(r"""(["'])([^"'\n\\]{6,200})\1""")
 _CODE_LOOKUP = re.compile(r"(?i)(?:^|[^\w])(?:get\w*|getenv|environ|env|var|fetch|lookup|params?|headers?|cookies?|require|"
-                          r"input|prompt|getpass|t|_|gettext|translate|has\w*|is\w*|includes|contains|starts?with|"
+                          r"input|prompt|getpass|t|_|gettext|translate|has\w*|is\w*|includes|contains|starts?with|pop|"
                           r"ends?with|match\w*|test|split|join|replace\w*|index\w*)\s*!?\s*$")
 _CODE_LITERAL_NAME = re.compile(r"[A-Z][A-Z0-9_]*|[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)+|[a-z]+(?:[-_][a-z]+)+|[\d_.]+")
 _CODE_LITERAL_WORDS = frozenset("sha1 sha224 sha256 sha384 sha512 base64 base64url base32 latin1 binary ascii "
                                 "utf-16le ucs2 unknown default anonymous missing unset".split())
+
+
+# A secret's name written as a key ("tokens": 3250, 'token': get()): what follows the value's own key is another
+# value, so a literal there is no fallback (a JSON log's line holds hundreds of them, out of step with its quotes).
+_QUOTED_KEY = re.compile(r"[\"'][ \t]*[:=]")
+_NEXT_KEY = re.compile(r"[,{][ \t]*[\"'][^\"'\n]*[\"'][ \t]*:")
 
 
 def _literal_in_statement(rest):
@@ -489,6 +516,8 @@ def _literal_in_statement(rest):
     value the code uses, not naming one (_CODE_LITERAL)?"""
     for lm in _CODE_LITERAL.finditer(rest):
         text = lm.group(2)
+        if rest[lm.end():].lstrip().startswith(":"):
+            continue                    # the next key of a dict or an object ("tokens": 1200, "seconds": 61.0)
         if any(c.isspace() for c in text) or "${" in text or text.lower() in _CODE_LITERAL_WORDS \
                 or text.endswith(("...", "\u2026")) \
                 or _CODE_LITERAL_NAME.fullmatch(text):
@@ -505,7 +534,7 @@ def _code_stand_in(name, value, next_ch):
     """An unquoted value that is a type, a non-string literal, a run-time reference, a placeholder (sk-...), a
     JavaScript template, a call with a string argument, or a number or name beside a name that counts tokens
     (maxTokens: 4096, tokens: left)."""
-    word = value.rstrip(",;:)|&>?[]").lower()
+    word = value.rstrip(",;:)|&>?[]`").lower()
     if word in _CODE_WORDS or _CODE_GENERIC.fullmatch(value):
         return True
     if _CODE_REF.fullmatch(value) or value.rstrip("`'\"),;").endswith(("...", "\u2026")):
@@ -529,6 +558,15 @@ def _code_not_secret(m):
     tokenizer = "tokeniz" in name and not re.search(r"key|secret|pass", name)     # TOKENIZER_API_KEY still counts
     if tokenizer or _CODE_POINTER.search(name) or _CODE_PLACEHOLDER.match(value):
         return True             # quoted or not: a tokenizer, where a secret is kept, or a placeholder (my-token, <key>)
+    if _CODE_VERSION.fullmatch(value) or _CODE_FILE_NAME.fullmatch(value):
+        return True             # a version or a range ("js-tokens": "^4.0.0"), or a file's name ("not_secret": "a.txt")
+    if "token" in name and not re.search(r"key|secret|pass", name) and (
+            _CODE_TOKEN_WORD.fullmatch(value) if prefix.endswith(("'", '"'))
+            else _CODE_MEASURE.search(name) and _CODE_NUMBER.fullmatch(value)):
+        return True             # a model's token or a name for one ("<|im_end|>", "[PAD]", "image_token_index"), or
+                                # a number beside one ("final_token_p95_ms": 400.2)
+    if any(c.isspace() for c in value) and not _PROSE_WORDS.isdisjoint(re.findall(r"[a-z]+", value.lower())):
+        return True             # a quoted sentence: a message, not a passphrase
     if prefix.endswith(("'", '"')):
         return False
     if _CODE_EXPR.fullmatch(value):
@@ -573,11 +611,13 @@ def redact(text, secrets=(), code=False):
         def sub(m, kind=kind):
             if kind == "secret assignment" and (_code_not_secret(m) or code and _unquoted(m)):
                 line_end = m.string.find("\n", m.start(3))
-                if not _literal_in_statement(m.string[m.start(3):] if line_end == -1 else
-                                             m.string[m.start(3):line_end]):
+                rest = m.string[m.start(3):] if line_end == -1 else m.string[m.start(3):line_end]
+                if _QUOTED_KEY.search(m.group(1)):      # a dict's or JSON's key: its value ends at the next key
+                    rest = _NEXT_KEY.split(rest, 1)[0]
+                if not _literal_in_statement(rest):
                     return m.group(0)
             counts[kind] = counts.get(kind, 0) + 1
-            if kind in ("bearer token", "secret assignment"):
+            if kind in ("bearer token", "basic auth", "secret assignment"):
                 return m.group(1) + "[REDACTED]"
             if kind == "url password":
                 return m.group(1) + "[REDACTED]" + m.group(2)
