@@ -405,6 +405,7 @@ class SetTool:
         self.function = f"{tset.replace('-', '_')}__{name}"        # at most 31 + 2 + 31 characters
         self.binary = self.identity = self.target_identity = None
         self.source = self.dir = ""     # where its set was found: as shown (source_path), and the directory itself
+        self.set_hash = None            # the set's hash when it was read (ToolSet.parse): changed() holds it to that
 
     def plain(self):
         """Does it run without asking unless you choose otherwise: a read, as you, that uses no network?"""
@@ -438,7 +439,16 @@ class SetTool:
                                  "rule and hoplon mean the same file")
 
     def changed(self):
-        """Why the program may not run now, or None. It must be the very file found at load time."""
+        """Why the program may not run now, or None. It must be the very file found at load time, and the set's own
+        files (a script its argv names, say) must be as they were when it was read: a blessing covers those."""
+        if self.dir and self.set_hash:
+            try:
+                now = hash_snapshot(snapshot_skill(self.dir))
+            except (HoplonError, OSError):
+                now = None
+            if now != self.set_hash:
+                return (f"the tool set's files changed since it was turned on; read them, bless it again "
+                        f"(hoplon --bless {self.dir}) and turn it on again")
         try:
             st = os.stat(self.binary)
         except OSError:
@@ -574,7 +584,7 @@ class ToolSet:
             raise ValueError("tools must be an object of tools named a-z, 0-9, _")
         self.tools = {k: SetTool(self.name, k, v, search, env) for k, v in cmds.items()}
         for c in self.tools.values():
-            c.source, c.dir = self.source, self.path
+            c.source, c.dir, c.set_hash = self.source, self.path, self.hash
 
     def functions(self):
         """Its tools by the name the model calls them: SET__TOOL."""

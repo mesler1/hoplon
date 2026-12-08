@@ -681,6 +681,7 @@ class Sandbox:
         self.cache = {}                     # (path, identity) -> (looks secret, digest, holds a value)
         self.excused = dict                 # -> the not-secret digests (Config.not_secret), set by the Engine
         self.let_through = []               # set by masks()
+        self.unlisted = []                  # set by masks(): folders it couldn't list, hidden whole
         self.counter = 0
         self.where = "hoplon"               # hoplon's path (where_path); its runs get HOPLON_WHERE one step below
         self.modules = (detect_modules(environ, work_target=self.work_dir)
@@ -742,9 +743,10 @@ class Sandbox:
         """Files and directories to hide in the sandbox, relative to the project: secret-looking names, and
         files whose contents look like secrets. Dependency caches and a virtual environment's packages (VENV_PARTS)
         are not scanned; a .git directory only has its config checked. Raises HoplonError if the project is too big to check.
-        Sets let_through: the files that look like secrets but that you marked as holding none (Config.not_secret)."""
+        Sets let_through: the files that look like secrets but that you marked as holding none (Config.not_secret),
+        and unlisted: folders that can't be listed, hidden whole, since what is in them can't be checked."""
         files, dirs, seen, venvs = [], [], 0, set()
-        self.let_through, self.ro_paths = [], []
+        self.let_through, self.ro_paths, self.unlisted = [], [], []
         stack, ro_under = [""], set()       # ro_under: directories already mounted read-only, whole
         while stack:
             rel = stack.pop()
@@ -752,7 +754,14 @@ class Sandbox:
                 with os.scandir(os.path.join(self.root, rel)) as it:
                     entries = sorted(it, key=lambda e: e.name)
             except OSError:
-                continue                    # unreadable here is unreadable in the sandbox too
+                if not rel:
+                    raise HoplonError("the project folder can't be listed, so it can't be checked for secrets before "
+                                      "a sandboxed run", kind="sandbox")
+                # One that can be entered but not listed (chmod 111) still opens a file by its name, in the sandbox
+                # too: hide it whole. One that can't be entered at all is hidden as well; it costs nothing.
+                dirs.append(rel)
+                self.unlisted.append(rel)
+                continue
             for e in entries:
                 seen += 1
                 if seen > SANDBOX_SCAN:
@@ -1610,13 +1619,13 @@ def secret_report(root, values, excused, scanner=None):
     (Sandbox.masks), so the list is exactly what a run hides. Each entry has path and why: "content" (it looks like
     it holds secrets; you can mark it), "name" (a secret by its name, a directory such as .ssh, or hoplon's memory:
     always hidden), "git_config" (a .git/config holding a credential), "endpoint_key" (it holds the endpoint's key:
-    always hidden), or "excused" (you marked it as holding none). A "content" or "excused" file also has size,
+    always hidden), "unlisted" (a folder hoplon can't list, so can't check: always hidden), or "excused" (you marked it as holding none). A "content" or "excused" file also has size,
     sha256, counts (what looks secret, by kind) and lines (the numbers of the lines that look secret). No text
     from a file is in it. Raises HoplonError if the project is too big to check."""
     box = scanner or Sandbox({"engine": "auto", "image": "", "network": False}, root, lambda *a, **k: None)
     box.excused = excused
     files, dirs = box.masks(values)
-    out = [{"path": d, "why": "name", "dir": True} for d in dirs]
+    out = [{"path": d, "why": "unlisted" if d in box.unlisted else "name", "dir": True} for d in dirs]
     for rel in files + [p for p in box.let_through if p not in files]:
         name = rel.rsplit("/", 1)[-1]
         if rel in box.let_through:
@@ -1645,7 +1654,7 @@ def secret_report(root, values, excused, scanner=None):
             row.update(size=size, sha256=text_digest(text), counts=redact(text, code=is_code(rel))[1],
                        lines=found[:SECRETS_LINES], more_lines=max(len(found) - SECRETS_LINES, 0))
         out.append(row)
-    order = {"content": 0, "endpoint_key": 1, "git_config": 2, "name": 3, "excused": 4}
+    order = {"content": 0, "endpoint_key": 1, "git_config": 2, "name": 3, "unlisted": 4, "excused": 5}
     return sorted(out, key=lambda r: (order[r["why"]], r["path"]))
 
 
@@ -2121,16 +2130,9 @@ class Scratch:
             if dest is None:
                 out.append((status, rel, "a symlink is in the way: not copied"))
                 continue
-            try:
-                with open(dest, "rb") as f:
-                    now_bytes = f.read()
-            except FileNotFoundError:
-                now_bytes = None
-            except OSError as e:
-                out.append((status, rel, f"can't read it in your folder ({e.strerror or e}): not copied"))
-                continue
-            if now_bytes != self.blob(self.base, rel):
-                out.append((status, rel, "you changed it in your folder since the snapshot: not copied"))
+            why = self.changed_since(dest, rel)
+            if why:
+                out.append((status, rel, why))
                 continue
             new = self.blob(head, rel) if status != "D" else None
             if new is not None and looks_secret(new[:READ_CAP].decode("utf-8", "replace"), rel):
@@ -2138,6 +2140,19 @@ class Scratch:
                 continue
             out.append((status, rel, "delete" if status == "D" else "copy"))
         return out
+
+    def changed_since(self, dest, rel):
+        """Why the file in your folder isn't as it was at the snapshot (so it is not copied back), or None."""
+        try:
+            with open(dest, "rb") as f:
+                now_bytes = f.read()
+        except FileNotFoundError:
+            now_bytes = None
+        except OSError as e:
+            return f"can't read it in your folder ({e.strerror or e}): not copied"
+        if now_bytes != self.blob(self.base, rel):
+            return "you changed it in your folder since the snapshot: not copied"
+        return None
 
     def copy_back(self, head, protected=None):
         """Copy each writable file the work changed into the folder (or delete it), unless you changed it there
@@ -2155,6 +2170,10 @@ class Scratch:
                 skipped.append((rel, what))
                 continue
             dest = self.target(rel)
+            why = "a symlink is in the way: not copied" if dest is None else self.changed_since(dest, rel)
+            if why:                 # checked again just before: you may have saved it while others were copied
+                skipped.append((rel, why))
+                continue
             try:
                 if what == "delete":
                     os.remove(dest)

@@ -286,5 +286,46 @@ class TestWorkOutsideGit(FakePodman):
         self.assertIn("git merge hoplon/work-1", ended["commands"])
 
 
+class TestScratchCopyBack(unittest.TestCase):
+    def test_a_file_saved_while_others_are_copied_back_is_not_overwritten(self):
+        """The plan checks every file first; copy_back checks each again just before it writes or deletes it, so a
+        save made after the plan, while earlier files were being copied, is kept."""
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix="hoplon-test-")
+        self.addCleanup(__import__("shutil").rmtree, tmp, True)
+        folder, home = os.path.join(tmp, "folder"), os.path.join(tmp, "scratch")
+        top = os.path.join(home, "tree")
+        os.makedirs(folder)
+        os.makedirs(top)
+        for d in (folder, top):
+            for name in ("a.txt", "b.txt"):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write("old\n")
+        G.run_git(["init", "-q", "--", top], home)
+        G.run_git(["add", "-A"], top)
+        G.run_git(["commit", "-q", "--no-verify", "-m", "snapshot"], top, env=G.HOPLON_IDENTITY)
+        base = G.run_git(["rev-parse", "HEAD"], top)[1].strip()
+        G.run_git(["rm", "-q", "a.txt", "b.txt"], top)
+        G.run_git(["commit", "-q", "--no-verify", "-m", "work"], top, env=G.HOPLON_IDENTITY)
+        head = G.run_git(["rev-parse", "HEAD"], top)[1].strip()
+        s = G.Scratch(home, folder, [], base)
+        s.writable = lambda rel: True
+        plan = s.plan
+
+        def plan_then_save(head, protected=None):
+            out = plan(head, protected)
+            with open(os.path.join(folder, "b.txt"), "w") as f:
+                f.write("mine\n")
+            return out
+
+        s.plan = plan_then_save
+        done, skipped = s.copy_back(head)
+        self.assertEqual(done, [("D", "a.txt")])
+        self.assertEqual(skipped, [("b.txt", "you changed it in your folder since the snapshot: not copied")])
+        self.assertFalse(os.path.exists(os.path.join(folder, "a.txt")))
+        with open(os.path.join(folder, "b.txt")) as f:
+            self.assertEqual(f.read(), "mine\n")
+
+
 if __name__ == "__main__":
     unittest.main()

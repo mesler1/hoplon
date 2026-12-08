@@ -544,7 +544,7 @@ class Gate:
             args = json.loads(tc["function"].get("arguments") or "{}")
             if not isinstance(args, dict):
                 raise ValueError
-        except ValueError:
+        except (ValueError, TypeError):
             p = Proposal(pid, "invalid", tc["id"], tool=name)
             p.error = "arguments were not a JSON object"
             return p

@@ -927,7 +927,11 @@ def snapshot_skill(path):
     if os.path.islink(path) or not os.path.isdir(path):
         raise HoplonError(f"{path}: a skill must be a real directory (not a symlink)")
     files = {}
-    for root, dirs, names in os.walk(path, followlinks=False):
+
+    def unlisted(err):          # a folder that can't be listed would be left out of the hash: refuse instead
+        raise HoplonError(f"{err.filename}: can't be listed ({err.strerror}), so it can't be read and checked")
+
+    for root, dirs, names in os.walk(path, followlinks=False, onerror=unlisted):
         for n in dirs + names:
             full = os.path.join(root, n)
             if os.path.islink(full):

@@ -79,6 +79,20 @@ class TestClientStreamGuards(unittest.TestCase):
         self.assertEqual(msg["content"], "ok")
         self.assertEqual(me.finish_reason, "stop")
 
+    def test_malformed_tool_call_fields_dont_crash(self):
+        """An index that isn't a number, an id that isn't a string, and arguments sent as an object: no TypeError.
+        Object arguments are kept as JSON text; anything else that isn't an object becomes an invalid proposal."""
+        raw = (b'data: {"choices":[{"delta":{"tool_calls":[{"index":[],"id":{"x":1},"function":{"name":"read_file",'
+               b'"arguments":"{\\"path\\": \\"a\\"}"}}]}}]}\n\n'
+               b'data: {"choices":[{"delta":{"tool_calls":[{"index":"2","function":{"arguments":""}}]},'
+               b'"finish_reason":"tool_calls"}]}\n\n')
+        _, (msg, _) = self._sse_stream(raw)
+        self.assertEqual([(t["id"], t["function"]) for t in msg["tool_calls"]],
+                         [("call_0", {"name": "read_file", "arguments": '{"path": "a"}'})])
+        msg = G.Client._clean(None, [{"id": "a", "function": {"name": "read_file", "arguments": {"path": "a"}}},
+                                     {"id": "b", "function": {"name": "read_file", "arguments": [1]}}])
+        self.assertEqual([t["function"]["arguments"] for t in msg["tool_calls"]], ['{"path": "a"}', "[1]"])
+
     def test_empty_stream_body_raises(self):
         me = types.SimpleNamespace(_got=lambda line: None, _clean=G.Client._clean)
         with self.assertRaises(G.HoplonError) as cm:
@@ -145,6 +159,17 @@ class TestEmptyReplyAndInvalidToolFeedback(Tmp):
             with open(sess_path) as f:
                 sess = json.load(f)
             return done, events, sess
+
+    def test_arguments_that_arent_text_make_an_invalid_proposal(self):
+        """A reply that skipped Client._clean, as a resumed session's might: arguments that aren't text are refused as
+        a proposal, not a TypeError that ends hoplon."""
+        home, _ = make_home(self.tmp, "http://127.0.0.1:1/v1")
+        cfg = G.Config(home)
+        ep = G.Endpoint({"name": "t", "base_url": "http://127.0.0.1:1/v1", "model": "m"}, "t.json")
+        eng = G.Engine(cfg, ep, G.Session(cfg), G.PlainUI(), client=object())
+        for args in ({"path": "a"}, [1], 3):
+            p = eng.make_proposal({"id": "c1", "function": {"name": "read_file", "arguments": args}})
+            self.assertEqual((p.kind, p.error), ("invalid", "arguments were not a JSON object"))
 
     def test_thinking_only_length_limit_emits_notice_and_does_not_save_null_assistant(self):
         chunks = [

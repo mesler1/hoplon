@@ -590,6 +590,21 @@ class TestSkills(Tmp):
         with self.assertRaises(G.HoplonError):
             G.hash_skill(d)
 
+    @unittest.skipIf(os.geteuid() == 0, "root lists any folder")
+    def test_a_folder_that_cant_be_listed_is_refused_not_left_out(self):
+        """A folder hoplon can enter but not list (chmod 111) would be left out of the hash, while a program can
+        still open a file in it by name: blessing refuses it instead."""
+        d = self.path("set")
+        os.makedirs(os.path.join(d, "impl"))
+        for rel in ("SKILL.md", "impl/helper.sh"):
+            with open(os.path.join(d, rel), "w") as f:
+                f.write("x\n")
+        os.chmod(os.path.join(d, "impl"), 0o111)
+        self.addCleanup(os.chmod, os.path.join(d, "impl"), 0o755)
+        with self.assertRaises(G.HoplonError) as cm:
+            G.hash_skill(d)
+        self.assertIn("can't be listed", str(cm.exception))
+
     def test_unblessed_skill_skipped(self):
         home = self.path("home", "hoplon")
         d = os.path.join(home, "skills", "slurm")

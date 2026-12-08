@@ -100,7 +100,9 @@ and a list must include every host the parameter allows.
 - The program must be a regular executable file, and neither it nor its directory may be writable by group or
   others or owned by another user than you or root. Nor may any directory above it, up to `/`, except that a
   sticky one such as `/tmp` may be writable, since nobody else can rename what is yours in it. hoplon records which file it found at start and refuses to
-  run it if it changed ("restart hoplon").
+  run it if it changed ("restart hoplon"). Before each run it also checks the set's own files (a script the
+  `argv` names, say) against what was blessed: if one changed since the set was turned on, the tool doesn't run
+  until you bless the set again and turn it back on.
 
 ### Tools that run as root
 
