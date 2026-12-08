@@ -7,8 +7,8 @@ arrives as it is, so the wrapper must escape it before it displays it.
 
 hoplon's first line is `hello`. It has `protocol` (3; it goes up when a message or field is renamed, removed or
 changes meaning, not when one is added: 2 is the rename of command sets to tool sets, and 3 the end of hoplon-tui's
-remote mode, which took `hello`'s `remote`, `--config-stdin`, `--remote-config` and `session_save` away), `version` (the release, such as `3.0.0`; run from a git checkout,
-also the commit, such as `3.0.0+86272a2`, with `.dirty` when tracked files have changes), `bundle` (the sha256 of the hoplon that is running,
+remote mode, which took `hello`'s `remote`, `--config-stdin`, `--remote-config` and `session_save` away), `version` (the release, such as `4.0.0`; run from a git checkout,
+also the commit, such as `4.0.0+86272a2`, with `.dirty` when tracked files have changes), `bundle` (the sha256 of the hoplon that is running,
 as `hoplon --bundle` prints it), `features`, `endpoint` (`name`, `base_url`, `model`, and `alias`: the endpoint's name for that model, or `null`),
 `context` (`used`, `limit` and `source`: see below), `profile` (its `name` and `description`, and its `layout` when it sets one), `session`, `resumed`, `coding`, `coding_from`, `coding_override`, `cwd`, `sandbox`,
 `unsupported` (a sentence, or `null`: when hoplon itself is in a container, as `sandbox` says, it says that this is not a supported way to run hoplon and that the model's sandboxed runs and work sessions won't work there; show it once, with the banner; `runner`'s `problem` is the same sentence),
