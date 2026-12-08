@@ -1268,7 +1268,7 @@ class TestSandboxStatus(unittest.TestCase):
 
     def test_project_files_say_whose_they_are(self):
         text = self.panel(self.model())
-        self.assertTrue(text.startswith("WHERE\n"))                 # the session's details are in the header
+        self.assertTrue(text.startswith("▾ WHERE\n"))                 # the session's details are in the header
         self.assertIn("project files ▲ yours, edits ask", text)
         PANEL = load("panel", os.path.join(REPO, "tui", "panel.py"))
         for extra, want in (({"work": {"branch": "hoplon/work-3", "status": "s"}}, "project files ⊡ copy hoplon/work-3"),
@@ -4041,6 +4041,21 @@ class TestHoplonTui(TmuxCase):
                 self.tmux("send-keys", "-t", info, "Down")
             self.wait_for(f" {names[45]} ", pane="info")
 
+    def test_click_a_panel_heading_to_fold_it(self):
+        with FakeAPI([reply("hi")]) as api:
+            self.start(api)
+            info = self.panes()["info"]
+            self.tmux("send-keys", "-t", info, "r")
+            self.wait_for("[ ] bash", pane="info")
+            self.click("SKILLS", pane="info")
+            self.wait_for("▸ SKILLS · ", pane="info")
+            self.assertNotIn("[ ] bash", self.screen("info"))
+            self.click("SKILLS", pane="info")
+            self.wait_for("[ ] bash", pane="info")
+            self.tmux("send-keys", "-t", info, "z")                     # z folds every section
+            self.wait_for("▸ PROPOSALS", pane="info")
+            self.assertNotIn("▾ ", self.screen("info"))
+
     def test_click_a_shell_command_in_the_panel_to_share_it(self):
         with FakeAPI([reply("got it")]) as api:
             self.start(api)
@@ -4990,6 +5005,57 @@ class TestConversationTabs(unittest.TestCase):
             while len(got) < 2:
                 got.append(hub.inbox.get(timeout=2))
             self.assertEqual(got[1], ("menu", want))
+
+
+
+class TestPanelFolding(unittest.TestCase):
+    ST = {"session": {}, "skills": [{"name": "bash", "status": "blessed"}, {"name": "c", "status": "blessed"}],
+          "proposals": [{"id": "p1", "title": "read a", "state": "done"}]}
+
+    def setUp(self):
+        self.panel = load("panel", os.path.join(REPO, "tui", "panel.py"))
+
+    def shown(self, folded=()):
+        lines, acts = self.panel.view(self.ST, 60, 0, set(folded))
+        return ["".join(t for t, _ in ln) for ln in lines], acts
+
+    def test_a_folded_section_shows_its_heading_and_how_much_it_holds(self):
+        text, acts = self.shown()
+        self.assertIn("▾ SKILLS", text)
+        self.assertTrue(any("bash" in t for t in text))
+        self.assertEqual(acts[text.index("▾ SKILLS")], ("fold", "SKILLS"))
+        text, acts = self.shown({"SKILLS"})
+        self.assertIn("▸ SKILLS · 2 lines", text)
+        self.assertFalse(any("bash" in t for t in text))
+        self.assertIn("▾ PROPOSALS", text)                     # the next section is still there
+        self.assertTrue(any("read a" in t for t in text))
+        self.assertNotIn(0, acts)                              # nor can a folded skill be clicked
+        text, _ = self.shown({"PROPOSALS"})                    # the last section folds too
+        self.assertEqual(text[-1], "▸ PROPOSALS · 1 line")
+
+    def test_a_click_on_a_heading_and_z_fold_and_unfold(self):
+        p = self.panel.Panel.__new__(self.panel.Panel)
+        p.st, p.folded, p.msg = self.ST, set(), ""
+        _, p.acts = self.panel.view(p.st, 60, 0, p.folded)
+        p.act(("fold", "SKILLS"))
+        self.assertEqual(p.folded, {"SKILLS"})
+        p.act(("fold", "SKILLS"))
+        self.assertEqual(p.folded, set())
+        p.fold_all()
+        self.assertIn("PROPOSALS", p.folded)
+        self.assertIn("WHERE", p.folded)
+        p.fold_all()                                           # all folded: z unfolds them
+        self.assertEqual(p.folded, set())
+
+    def test_tui_json_names_the_sections_that_start_folded(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "hoplon"))
+            with open(os.path.join(d, "hoplon", "tui.json"), "w") as f:
+                json.dump({"panel_folded": ["tools", " Panels ", 3]}, f)
+            self.assertEqual(self.panel.folded_at_start({"XDG_CONFIG_HOME": d}), {"TOOLS", "PANELS"})
+            with open(os.path.join(d, "hoplon", "tui.json"), "w") as f:
+                json.dump({"panel_folded": "tools"}, f)        # not a list: nothing starts folded
+            self.assertEqual(self.panel.folded_at_start({"XDG_CONFIG_HOME": d}), set())
 
 
 if __name__ == "__main__":
