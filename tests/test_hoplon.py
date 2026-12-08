@@ -913,17 +913,18 @@ class TestSkillSuggestions(Tmp):
     def system(self, api, i):
         return api.requests[i]["body"]["messages"][0]["content"]
 
-    def test_a_suggestion_switches_skills_on_only_when_the_user_says_yes(self):
+    def test_a_suggestion_switches_blessed_skills_on_without_asking_and_shows_it(self):
         turns = [call("suggest_skills", names=["slurm"], reason="It's a batch job."), reply("planned"),
-                 call("suggest_skills", names=["csh"], reason="Their scripts are csh."), reply("fine"),
-                 call("suggest_skills", names=["csh"], reason="Again."), reply("ok")]
+                 call("suggest_skills", names=["slurm"], reason="Again."), reply("ok")]
         with FakeAPI(turns) as api:
-            g = Proc(self.home_with_skills(api), self.path("wd"), ["-e", "test"])
+            home = self.home_with_skills(api)
+            g = Proc(home, self.path("wd"), ["-e", "test"])
             g.until("hello")
             g.send({"type": "user", "text": "plan a job"})
             p = g.until("proposal")
-            self.assertEqual((p["kind"], p["names"], p["about"]), ("skills", ["slurm"], ["Generic Slurm"]))
-            g.send({"type": "decision", "id": p["id"], "digest": p["digest"], "decision": "accept"})
+            self.assertEqual((p["kind"], p["names"], p["about"], p.get("auto")),
+                             ("skills", ["slurm"], ["Generic Slurm"], True))     # shown, not asked
+            self.assertNotIn("digest", p)
             rows = {r["name"]: r for r in g.until("skills")["skills"]}
             self.assertTrue(rows["slurm"]["active"])
             g.until("done")
@@ -934,17 +935,19 @@ class TestSkillSuggestions(Tmp):
             result = api.requests[1]["body"]["messages"][-1]
             self.assertEqual(result["role"], "tool")
             self.assertIn("switched on: slurm.", result["content"])
+            self.assertIn("the user blessed it", result["content"])
             self.assertIn("# Skill: slurm\n\n# Generic Slurm\nUse sbatch.", result["content"])
 
-            g.send({"type": "user", "text": "and the scripts?"})
-            p = g.until("proposal")
-            g.send({"type": "decision", "id": p["id"], "digest": p["digest"], "decision": "decline"})
+            g.send({"type": "skill", "name": "slurm", "on": False})   # you switch it off: it stays off
+            g.until("skills")
+            g.send({"type": "user", "text": "and again?"})
             g.until("done")
-            self.assertEqual(api.requests[3]["body"]["messages"][-1]["content"], "declined by the user")
-            g.send({"type": "user", "text": "really?"})
-            g.until("done")
-            self.assertIn("the user declined it", api.requests[5]["body"]["messages"][-1]["content"])
+            self.assertIn("the user declined or switched off skill slurm",
+                          api.requests[3]["body"]["messages"][-1]["content"])
             g.close()
+        log = [json.loads(ln) for ln in open(os.path.join(home, "audit.log"))]
+        self.assertIn(("decision", "accept", "blessed_skill"),
+                      [(r["event"], r.get("decision"), r.get("by")) for r in log])
 
     def test_a_skill_switched_on_mid_conversation_goes_with_the_next_message_and_off_takes_it_out(self):
         with FakeAPI([reply("one"), reply("two"), reply("three")]) as api:

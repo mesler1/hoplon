@@ -969,6 +969,8 @@ class Card(Block):
                 why = "hoplon's settings: read-only"
             elif k == "memory":
                 why = "work session: deferred until session ends"
+            elif k == "skills":
+                why = "blessed, so without asking; /skills switches one off"
             elif self.ev.get("work") or k in ("finish", "retry"):
                 why = "work session"
             else:

@@ -126,6 +126,8 @@ AUTO_RULES = {
     "memory_read": "reading a memory you already blessed",
     "state_read": "reading hoplon's own settings for this session (hoplon_state), which hold no secrets",
     "work_defer": "deferring a proposed memory until the work session ends (nothing written yet)",
+    "blessed_skill": "switching on skills the model suggested, each one you blessed (shown, and switched off again "
+                     "with :skill NAME off)",
 }
 
 
@@ -155,7 +157,7 @@ ORIGINS = ("builtin", "tool_set", "panel", "registered", "open")
 PROPOSAL_KINDS = {k.name: k for k in (       # every kind of proposal there is; a call for any other tool is invalid
     Kind("command", "propose_command", "build_command", "perform_command", shown=True, origin="open"),
     Kind("samples", "request_samples", "build_samples", "perform_samples", shown=True),
-    Kind("skills", "suggest_skills", "build_skills", "perform_skills"),
+    Kind("skills", "suggest_skills", "build_skills", "perform_skills", rules=("blessed_skill",)),
     Kind("sandbox", "run_in_sandbox", "build_sandbox", "run_sandboxed", "run", ("offline_run",), bulk=True),
     Kind("search", "search_files", "search_proposal", "perform_file", "model", ("coding_read",), bulk=True),
     Kind("read", "read_file", "build_read", "perform_file", "model", ("coding_read", "plan_read"), bulk=True),
@@ -619,7 +621,7 @@ class Gate:
             if n in on:
                 raise ValueError(f"skill {n} is on already")
             if n in self.declined_skills:
-                raise ValueError(f"the user declined skill {n}; don't suggest it again unless they ask")
+                raise ValueError(f"the user declined or switched off skill {n}; don't suggest it again unless they ask")
         return Proposal(pid, "skills", call_id, names=names, about=[index[n] for n in names], reason=reason)
 
     def build_sandbox(self, pid, call_id, args, reason, name):
@@ -1260,7 +1262,8 @@ class Gate:
         that isn't hidden. plan_read: a read or listing an approved plan names. plain_tool and blessed_auto: a
         tool its set, or your blessing, lets run. work_copy: an edit in a work session's copy.
         approved_file: with edits approved-files, a further edit to a file you approved one for. work_step: a work
-        session's own finish or retry. A read is read now, so a file that looks secret asks even so."""
+        session's own finish or retry. blessed_skill: skills the model suggested, which are all blessed (suggest_skills
+        names no other). A read is read now, so a file that looks secret asks even so."""
         k, f = p.kind, p.fields
         if k == "sandbox":
             return None if f["network"] else "offline_run"
@@ -1270,6 +1273,8 @@ class Gate:
             return "memory_read" if self.ui.performs else None
         if k == "state":
             return "state_read"
+        if k == "skills":
+            return "blessed_skill"      # only blessed skills can be suggested, and switching one on checks again
         if k == "memory":
             return "work_defer" if self.work else None
         if k == "search":
@@ -1583,7 +1588,8 @@ class Gate:
                 failed.append(f"{n} ({e})")
                 continue
             s = next(s for s in self.skills if s.name == n)
-            p.carry[n] = self.skill_block(s, "switched on by the user at your suggestion")
+            p.carry[n] = self.skill_block(s, "switched on at your suggestion: the user blessed it" if p.auto else
+                                          "switched on by the user at your suggestion")
         self.ui.skills_changed(self.skill_rows())
         head = (f"switched on: {', '.join(p.carry)}." if p.carry else "none was switched on.") + \
             (f" Not switched on: {'; '.join(failed)}." if failed else "")
