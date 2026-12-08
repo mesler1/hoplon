@@ -1,4 +1,4 @@
-"""Regression tests for silent empty replies, truncated streams, invalid tool calls, keyproxy drops, and TUI feedback.
+"""Regression tests for silent empty replies, truncated streams, invalid tool calls, and TUI feedback.
 
 Run: python3 -m unittest tests.test_empty_reply
 """
@@ -201,63 +201,6 @@ class TestEmptyReplyAndInvalidToolFeedback(Tmp):
             g.close()
         self.assertEqual(done["reason"], "reply")
         self.assertTrue(any("rejected invalid propose_plan call" in m for m in notices), notices)
-
-
-class TestKeyproxyMidStreamError(Tmp):
-    def test_mid_stream_timeout_emits_sse_error_without_secrets(self):
-        import subprocess
-        from test_keyproxy import KEY, PROXY, TOKEN, UnixConnection
-
-        gate = threading.Event()
-
-        class SlowStream(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
-
-            def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.end_headers()
-                self.wfile.write(b'data: {"choices": [{"delta": {"reasoning_content": "thinking"}}]}\n\n')
-                self.wfile.flush()
-                gate.wait(5)
-
-        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SlowStream)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        self.addCleanup(srv.server_close)
-        self.addCleanup(srv.shutdown)
-        self.addCleanup(gate.set)
-
-        home, epath = make_home(self.tmp, f"http://127.0.0.1:{srv.server_address[1]}/v1", key_env="KP_TEST_KEY")
-        with open(epath) as f:
-            data = json.load(f)
-        data["timeout"] = 1
-        with open(epath, "w") as f:
-            json.dump(data, f)
-        bless_path(home, epath)
-
-        sockdir = self.path("run")
-        os.mkdir(sockdir, 0o700)
-        sock = os.path.join(sockdir, "kp.sock")
-        env = dict(os.environ, XDG_CONFIG_HOME=os.path.dirname(home), KP_TEST_KEY=KEY)
-        p = subprocess.Popen([sys.executable, PROXY, "test", sock], env=env, stdin=subprocess.PIPE,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.addCleanup(p.wait)
-        self.addCleanup(p.kill)
-        p.stdin.write((TOKEN + "\n").encode())
-        p.stdin.flush()
-        self.assertEqual(p.stdout.readline().strip(), b"ready")
-
-        c = UnixConnection(sock, timeout=10)
-        c.request("POST", "/v1/chat/completions", body=b"{}", headers={"X-Hoplon-Token": TOKEN})
-        r = c.getresponse()
-        body = r.read().decode("utf-8", "replace")
-        c.close()
-        p.stdin.close()
-        self.assertIn('"error": "upstream timed out mid-reply"', body)
-        self.assertNotIn(KEY, body)
-        self.assertNotIn(TOKEN, body)
 
 
 class TestTuiEmptyReplyAndBusyGuards(unittest.TestCase):

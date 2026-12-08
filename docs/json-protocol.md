@@ -5,10 +5,11 @@
 still enforces its own rules: blessing, coding-mode refusals, masking. Text from the model
 arrives as it is, so the wrapper must escape it before it displays it.
 
-hoplon's first line is `hello`. It has `protocol` (2; it goes up when a message or field is renamed, removed or
-changes meaning, not when one is added, and 2 is the rename of command sets to tool sets), `version` (the release, such as `3.0.0`; run from a git checkout,
+hoplon's first line is `hello`. It has `protocol` (3; it goes up when a message or field is renamed, removed or
+changes meaning, not when one is added: 2 is the rename of command sets to tool sets, and 3 the end of hoplon-tui's
+remote mode, which took `hello`'s `remote`, `--config-stdin`, `--remote-config` and `session_save` away), `version` (the release, such as `3.0.0`; run from a git checkout,
 also the commit, such as `3.0.0+86272a2`, with `.dirty` when tracked files have changes), `bundle` (the sha256 of the hoplon that is running,
-as `hoplon --bundle` prints it; in remote mode, of the bytes the host received), `features`, `endpoint` (`name`, `base_url`, `model`, and `alias`: the endpoint's name for that model, or `null`),
+as `hoplon --bundle` prints it), `features`, `endpoint` (`name`, `base_url`, `model`, and `alias`: the endpoint's name for that model, or `null`),
 `context` (`used`, `limit` and `source`: see below), `profile` (its `name` and `description`, and its `layout` when it sets one), `session`, `resumed`, `coding`, `coding_from`, `coding_override`, `cwd`, `sandbox`,
 `unsupported` (a sentence, or `null`: when hoplon itself is in a container, as `sandbox` says, it says that this is not a supported way to run hoplon and that the model's sandboxed runs and work sessions won't work there; show it once, with the banner; `runner`'s `problem` is the same sentence),
 `proc_hidden` (whether other users on this host can't see your processes' command lines: `true` when `/proc` is mounted with `hidepid`, `false` when they can, `null` when it can't be told), `where` (hoplon's run-location path, such as `hoplon` or `📦🌐hoplon`: see Run-location paths in sandbox.md), `runner` (the profile's sandbox for `run_in_sandbox`: `engine`, `image` (`null` for this host's OS),
@@ -16,7 +17,7 @@ as `hoplon --bundle` prints it; in remote mode, of the bytes the host received),
 later. With the feature `interrupt`, a SIGINT to hoplon `--json` stops a sandboxed run as Ctrl-C does in
 the REPL (its result's `status` is `stopped`, and the turn's `done` reason is `stopped`); at any
 other time it is ignored. The feature `stop` is the same as a message, for when hoplon is out of reach
-of a signal, as over ssh.
+of a signal.
 
 `context` has the context gauge: `used` and `limit` in tokens, and `source`, where the limit came from: `setting`
 (the endpoint's `context_limit`; after a switch to a model the server lists as smaller, that size holds instead), `model list` (the size the server's model list gives for the
@@ -27,50 +28,9 @@ seconds on a slow server; a failure only leaves the default. A limit learned fro
 endpoint file. A hoplon without the field never sends it: show nothing then.
 
 `hello` also says where hoplon runs: `host` (its host name), `user` (the effective user's name, or the uid
-if it has none), `uid`, `remote` (true with `--config-stdin`) and `audit` (the path of its audit log). They are
+if it has none), `uid` and `audit` (the path of its audit log). They are
 always present. As root, the REPL
 banner adds a `[!]` line saying every command it proposes would run as root.
-
-`--remote-config [-e NAME] [-p NAME] [-k NAME] [--tools NAME]` prints, as one JSON line and then exits, what
-hoplon-tui's remote mode sends: `{"endpoint": {...}, "profile": {...} or null, "endpoint_name": "...", "base_path":
-"/v1", "skills": [...], "tool_sets": [...]}`. Each skill and tool set is `{"name", "hash", "files"}`: its blessed hash
-and every file of its directory, base64 (at most 1 MiB in all). A tool set also has `auto` (the tools you let run
-without asking) and `source` (where it was found on your machine, short, as listings show it). Those in use are sent (the profile's skills and
-tool sets, or `default_skills` and `default_tools`, plus `-k` and `--tools`); one that is missing, not blessed,
-changed or too big is left out with a message on stderr. The endpoint and profile
-are resolved and checked as for a normal start (default endpoint and profile, blessing, files changed since
-blessing are refused with the usual error and status 3), and the endpoint has no `key_env`, `key_file`, `proxy`,
-`headers` or `ca_bundle`: no key, and nothing that could carry a secret. The key proxy on your machine uses the
-endpoint's own proxy and headers.
-
-`--config-stdin` (with `--json` only; not with `-e`, `-p`, `-S` or `-k`; the session comes in the config line) is for hoplon-tui's remote mode, where hoplon
-runs on another host over ssh. hoplon first reads one line from stdin, before `hello`:
-
-```
-{"type": "config", "endpoint": {...}, "profile": {...} or null, "token": "<32 to 128 hex characters>",
- "skills": [...], "tool_sets": [...], "session": {"name": "tui-k7f3qa", "data": {...} or null}}
-```
-
-`session` (optional) is the saved session the wrapper keeps on the user's machine: `data` is what an earlier
-`session_save` sent (`messages`, `history`, `coding`, `cwd`, `skills`, `created`), or null for a new one. hoplon
-resumes it in memory and writes no session file on this host; every save becomes a `session_save` event,
-`{"type": "session_save", "session": {...}}`, for the wrapper to keep. The wrapper checks, on its side, that the
-session ran on this host as this user and with the same endpoint; hoplon doesn't compare destinations, since it
-only sees the tunnel. Without `session`, nothing of the conversation is saved anywhere.
-
-The endpoint and profile are the fields of an endpoint file and a profile file, checked the same way. Here they
-come from the wrapper, which checked the user's blessed files on its side, so hoplon blesses nothing on this host
-for them; the audit log records a `remote_config` event with their hashes. The endpoint may not name a key
-(`key_env`, `key_file`) or a `proxy`, and its `base_url` must be `http://127.0.0.1:PORT`, with an optional path:
-the key stays on the user's machine, and the port is a tunnel to a proxy there. hoplon sends the token in an
-`X-Hoplon-Token` header and never shows it. The profile's `endpoint` is ignored. `skills` and `tool_sets` (optional)
-are as `--remote-config` prints them: hoplon hashes each one's files again and refuses the line unless the hash is
-the one sent, and makes the skill or tool set from those bytes, never from this host's files. A tool set's
-source is shown there as `SOURCE on your machine` (`your machine` when the line has none). They are all on at the
-start, and they are the only ones there are: the `skill` and `tool_set` messages can switch them off and on again,
-and get the error `remote` for any other name. A tool set's programs are looked for on this host, with the usual
-checks, and `--tools` is ignored. A bad line ends hoplon with exit status 3 and an `error` with code
-`bad_config`, and nothing is sent to any endpoint.
 
 **Digests.** Each proposal that waits for an answer carries a `digest`: 16 hex characters over the event exactly
 as hoplon emitted it and a random value that hoplon picks when it starts. A `decision` or `result` must echo it
@@ -101,23 +61,23 @@ except while proposals wait, when it is refused as `busy`; `stop` and `work_end`
 | `panels` | | Answered by `panels`: your own hoplon-tui panels in `~/.config/hoplon/panels/`, each `{name, description, dir, source, program, status, blessed, error}` (`source`: where it is, short, with your home as `~`), and `home`, the directory a panel installs into. hoplon only lists and blesses them; the wrapper runs them. See [panels](panels.md). |
 | `compact` | optional `auto` (`"show"`, `false`/`0`, or `20`–`95`) | Without `auto`: shrinks the conversation (prunes old bulk, and summarizes earlier turns when nothing was pruned or context stays above the threshold); answered by `compacted` (`pruned`, `before`, `after`, `summary`, `note`, `context`). With `auto` (feature `auto_compact`): queries or sets the session's automatic compaction threshold (`setting_only: true`, `auto_compact`, `auto_compact_from`, `context`). Automatic compactions during a turn also emit `compacted` with `auto: true`. |
 | `log` | optional `unlocked` (true or false) | Feature `log`. Queries or sets whether the session-only `hoplon_log` audit metadata tool is unlocked for the model. Locked by default and never saved with the session. Answered by `log` (`unlocked`: true or false). |
-| `memory` | optional `action` (`show`, `save` with `text`, `forget`), `scope` (`user` or `project`), `name` | Feature `memory`. Lists memories (`memories` rows, also included in `hello`), shows one memory's full text, saves and blesses a user-edited memory, or forgets a memory. In remote mode, `save` and `forget` for `user` scope are refused with `remote`. Answered by `memory`. |
+| `memory` | optional `action` (`show`, `save` with `text`, `forget`), `scope` (`user` or `project`), `name` | Feature `memory`. Lists memories (`memories` rows, also included in `hello`), shows one memory's full text, saves and blesses a user-edited memory, or forgets a memory. Answered by `memory`. |
 | `models` | | Answered by `models`: `current`, `aliases` (the endpoint's, `{name: model}`), and `models`, each `{"id", "context"}` (the server's list, `GET /models`, without names hoplon won't use). |
 | `model` | `model` (a name from `models`, or one of `aliases`) | Uses that model from the next message, on the same server. Answered by `model` (`endpoint`, `context`), or an `unknown_model` error. |
 | `stop` | | Stops the sandboxed run going on now, as SIGINT does: hoplon reads it even while busy, the container is killed, the result's `status` is `stopped` and the turn ends `stopped`. With the feature `halt`, it stops the whole turn: the model's reply ends at its next words or tool-call fragment, proposals still waiting are declined, nothing more runs (each proposal not run gets a `result` with `status` `stopped`), and the turn ends `stopped`. When no turn is going on, answered by a `not_running` error. At the end of input during a work session's turn, hoplon stops it the same way and ends the session. |
 | `clear` | | Starts the conversation over: the model gets none of it from now on, and an approved plan is dropped. The saved session's history keeps it. Answered by `cleared` (`dropped`: how many messages, `context`). |
 | `coding` | `on` (true or false) | Turns coding mode on or off. The same places are refused as for `--coding` (error `coding_refused`), and `--coding-anywhere` stays a command-line flag. Always answered by a `coding` event with the state now. |
 | `skills` | | Answered by `skills`: every skill, its blessing `status`, and whether it is `active`. |
-| `skill` | `name`, `on` (true or false) | Uses a skill from the next request on, or stops using it. Only a blessed skill can be turned on (errors `unknown_skill`, `not_blessed`; `remote` with `--config-stdin` for a skill the wrapper didn't send). Always answered by a fresh `skills` list. |
+| `skill` | `name`, `on` (true or false) | Uses a skill from the next request on, or stops using it. Only a blessed skill can be turned on (errors `unknown_skill`, `not_blessed`). Always answered by a fresh `skills` list. |
 | `tool_sets` | | Answered by `tool_sets`: every tool set found, each `{name, description, enabled, blessed, status, pane, guide, dir, source, hidden, tools}` (`guide`: whether it has a GUIDE.md; `source`: where it was found, short: `~/.config/hoplon/tools/slurm`, or `hoplon/tools/slurm` for a copy shipped with hoplon; `hidden`: the sources of sets of the same name further along the search, which this one hides, since the first found is the one used); a tool has `name`, `describe`, `params` (each `{path or host or int or enum or pattern, describe}`), `access` (`read` or `write`), `auto` (whether it runs without asking), `argv` (with `{placeholders}`), `as` (whom it runs as through sudo, doas or run0, or null) and `network` (`"none"`, `"any"` or a list of destinations, as the set declares). hoplon also sends it once after `hello`. |
-| `tool_set` | `name`, `on` (true or false) | Turns a tool set's tools on or off. Only a blessed set whose programs pass the checks can be turned on (errors `unknown_tool_set`, `not_blessed`, `bad_tool_set`; `remote` with `--config-stdin` for a set the wrapper didn't send). Always answered by a fresh `tool_sets` event. |
+| `tool_set` | `name`, `on` (true or false) | Turns a tool set's tools on or off. Only a blessed set whose programs pass the checks can be turned on (errors `unknown_tool_set`, `not_blessed`, `bad_tool_set`). Always answered by a fresh `tool_sets` event. |
 | `run` | `id` (a string or number), `set`, `tool`, `params` | Runs one tool of an enabled tool set for the user, with the same checks, limits, cache and rate limits as the model's calls (`by: "user"` in the audit log). A tool that isn't in an enabled tool set gets the error `unknown_tool`, and one that runs as another user and asks every time is refused (`asks`). Answered by `ran`: `id`, then `exit` (`null` if killed), `output`, `note`, `cached`, `ms`, `redacted`, or `id` and `error`. Between turns only; while proposals wait it gets `busy`. |
 | `shell_run` | `id`, `command`, optional `edited`, `plan`, `host` | Feature `shell_run`. Sent by a wrapper (hoplon-tui) when a command card is typed into its shell pane; hoplon records a `run` event in the audit log with `where: "shell pane"`, the command's hash and length (never its text), `edited`, and `plan` / `host` if given. Accepted while proposals are pending too. |
 | `shell_run_exit` | `id`, `exit` (integer or `null`), optional `note` (`limit` or `stop`), `plan`, `host` | Feature `shell_run`. Sent by a wrapper when that shell-pane card run finishes; hoplon records a `run_exit` event in the audit log with `where: "shell pane"`. Accepted while proposals are pending too. |
 | `files` | optional `path` (default `.`) | Lists one directory under the working directory, for a file tree. The response includes `truncated` when the scan reaches its limit. Each entry has `name`, `kind` (`file`, `dir`, `symlink`, `other`), `size` and `hidden`. A file also has `secret` (it looks like it holds secrets; `null` if hoplon would not read it at all, such as a binary or a file over the read limit) and `asks` (reading it would need your OK, even in coding mode). Contents are read only to classify them and never reach the model. Symlinks are listed, not followed; a bad path gets the error `bad_path`. |
 | `read` | `path`, optional `whole` | Shows one file to the user, for a file viewer. It is read through the same checks as the model's reads (no symlinks, regular files only, the read limit, no binary), answered by `file` with `path`, `text`, `size` (bytes), `secret` (it looks like it holds secrets), `redacted` (counts, as for `attached`: the endpoint key and common secret patterns are masked in `text`; with `whole: true`, only the endpoint key, so the user can judge whether what looks secret is real before marking it with `not_secret`) and `sha256` (of the file's text as read, before masking, for `not_secret`). The text goes to the wrapper only, never to the model or the session, and each read is written to the audit log (no content). A file that cannot be read gets the error `bad_path` with the `path`. |
 | `trace` | optional `from`, `to` (exchange numbers) | Answered by `trace`: the exchanges with the endpoint in that range (default: the latest), exactly as sent and received. Each has `n`, `time`, `method`, `url`, `headers` (the API key and the endpoint's own header values are not shown), `request` (the body, as sent), `http`, `stream`, `response` (the reply as it arrived: each streamed line, or the whole body), `status` (`ok` or `error`, with `error`), `message` (the reply as hoplon put it together), `usage` and `ms`. hoplon keeps the last 30, in memory only; `kept` gives the range it still has. |
-| `audit` | optional `scope` (`"session"` or `"all"`), `limit` (1–2000, default 500), `before` (ISO timestamp) | Feature `audit_log`. Read-only inspection of `audit.log` (including rotated `audit.log.1`), allowed while proposals wait and over remote mode. For `scope: "session"`, resolves each process's session chronologically from `start` records. Answered by `audit`: `scope`, `session`, `entries` (masked against session secrets, oldest-first within the page), `total`, `has_more`, `oldest_ts`, and `append: true` when `before` was given. |
+| `audit` | optional `scope` (`"session"` or `"all"`), `limit` (1–2000, default 500), `before` (ISO timestamp) | Feature `audit_log`. Read-only inspection of `audit.log` (including rotated `audit.log.1`), allowed while proposals wait. For `scope: "session"`, resolves each process's session chronologically from `start` records. Answered by `audit`: `scope`, `session`, `entries` (masked against session secrets, oldest-first within the page), `total`, `has_more`, `oldest_ts`, and `append: true` when `before` was given. |
 | `system` | | Answered by `system`: the system prompt and the tool definitions the next request will carry, with `model` and `params`. |
 | `plan` | optional `clear: true` | Answered by `plan`: the approved plan, or `null`. With `clear`, drops it first, so everything asks again. |
 | `readonly` | optional `add` (a pattern, one `.gitignore` line) | The files the model may not change. `add` puts a pattern in the project's `.hoplon/read-only` (the real project's, in a work session; not twice). Answered by `readonly`: `file` (`.hoplon/read-only`), `rules` (each `{pattern, source}`: `your profile` or `.hoplon/read-only`, in the order they apply), and `added` when one was. `hello` has the same object as `read_only`. A bad pattern is an error of kind `readonly`. |

@@ -177,7 +177,7 @@ class TestProjectHoplonDiscovery(Tmp):
         bless_path(self.home, custom_prof)
         self.assertEqual(G.find_named(self.cfg, "profile", "coder"), os.path.abspath(custom_prof))
 
-        # When hoplon_dir() is None (remote mode), no bundled directories are searched
+        # When hoplon_dir() is None, no bundled directories are searched
         from unittest import mock
         with mock.patch.object(G, "hoplon_dir", return_value=None):
             self.assertNotIn("slurm", G.find_skills(self.cfg))

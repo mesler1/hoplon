@@ -161,8 +161,7 @@ class TestShellRunAudit(Tmp):
 class TestTuiShellRunMessages(unittest.TestCase):
     def _make_app(self, features=("shell_run",), remote_host=None):
         m = C.Model()
-        m.handle({"type": "hello", "endpoint": {}, "features": list(features),
-                  "remote": bool(remote_host), "host": remote_host})
+        m.handle({"type": "hello", "endpoint": {}, "features": list(features)})
         m.outbox.clear()
         app = C.App.__new__(C.App)
         app.m = m

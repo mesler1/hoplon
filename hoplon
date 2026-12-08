@@ -8,10 +8,10 @@ model run commands in an offline container on a throwaway copy of the project.
 Standard library only; Python 3.10 or newer.
 
 This script is only the launcher. The program is the parts in hoplon_core/, which share one namespace: they are
-joined, in the order PARTS gives, into one script (the bundle), and that is what runs, here and in remote mode alike.
+joined, in the order PARTS gives, into one script (the bundle), and that is what runs.
 Read hoplon_core/gate.py first: it alone decides whether anything happens (AUDIT.md maps each claim in SECURITY.md
 to the code that keeps it). `hoplon --bundle` writes the bundle to stdout and its sha256 to stderr; every audit
-log's start record names the sha256 of the bundle that ran. Run from a git checkout, hoplon's version also names the
+log's start record names the sha256 of the bundle that ran, so it can be checked against the source you audited. Run from a git checkout, hoplon's version also names the
 commit (build()); that is not in the bundle.
 """
 

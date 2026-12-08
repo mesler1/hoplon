@@ -245,8 +245,6 @@ class TestWorkdir(Tmp):
         for bad in (".", "..", ".hidden", "-dash", ""):
             with self.assertRaises(G.HoplonError):
                 G.Session.open(cfg, bad)
-            with self.assertRaises(ValueError):
-                G.remote_session({"name": bad, "data": None}, ValueError)
         proj = self.path("proj")
         os.makedirs(proj, exist_ok=True)
         fx_root = self.path("fixtures")
@@ -475,8 +473,6 @@ class TestEndpoints(Tmp):
             self.prof(headers={"Authorization": "Bearer x"})
         with self.assertRaises(G.HoplonError):
             self.prof(headers={"Authorization ": "Bearer x"})
-        with self.assertRaises(G.HoplonError):
-            self.prof(headers={"X-Hoplon-Token": "abc"})
         with self.assertRaises(G.HoplonError):
             self.prof(headers={"X-Fold": "ok\r\n folded"})
         with self.assertRaises(G.HoplonError):
@@ -2436,186 +2432,42 @@ class TestPersonaProfiles(Tmp):
         self.assertTrue(os.path.isdir(os.path.join(os.path.dirname(HERE), "skills", p.skills[0])))
 
 
-class TestRemoteConfig(Tmp):
-    """--config-stdin: hoplon-tui sends the endpoint, profile and session token as the first line."""
-    TOKEN = "ab12" * 16
+class TestNoRemoteMode(Tmp):
+    """hoplon-tui's remote mode is gone: hoplon runs here only, and a session it kept can't be resumed."""
 
-    def config(self, api, **ep):
-        endpoint = {"name": "remote", "base_url": api.url, "model": "fake-model", "context_limit": 100000}
-        endpoint.update(ep)
-        return {"type": "config", "endpoint": endpoint, "profile": None, "token": self.TOKEN}
-
-    def start(self, msg, args=()):
-        self.home = self.path("home", "hoplon")           # empty: nothing is configured or blessed here
-        os.makedirs(os.path.dirname(self.home))
-        g = Proc(self.home, self.tmp, ["--config-stdin"] + list(args))
-        g.send(msg) if isinstance(msg, dict) else g.p.stdin.write(msg)
-        g.p.stdin.flush()
-        if msg == "":
-            g.p.stdin.close()                            # EOF instead of a config line
-        return g
-
-    def audit(self):
-        with open(os.path.join(self.home, "audit.log")) as f:
-            return [json.loads(x) for x in f]
-
-    def test_happy_path(self):
-        with FakeAPI([reply("hello")]) as api:
-            g = self.start(self.config(api))
-            hello = g.until("hello")
-            me = pwd.getpwuid(os.geteuid()).pw_name
-            self.assertEqual((hello["remote"], hello["user"], hello["uid"]), (True, me, os.geteuid()))
-            self.assertEqual(hello["host"], socket.gethostname())
-            g.send({"type": "user", "text": "hi"})
-            self.assertEqual(g.until("done")["reason"], "reply")
-            self.assertEqual(g.close(), 0)
-            headers = {k.lower(): v for k, v in api.requests[0]["headers"].items()}
-            self.assertEqual(headers["x-hoplon-token"], self.TOKEN)
-            self.assertNotIn("authorization", headers)
-            remote = [a for a in self.audit() if a["event"] == "remote_config"]
-            self.assertEqual((remote[0]["endpoint"], remote[0]["model"]), ("remote", "fake-model"))
-            self.assertTrue(remote[0]["endpoint_sha256"].startswith("sha256:"))
-            self.assertIsNone(remote[0]["profile"])
-            out = json.dumps(g.events)
-            self.assertNotIn(self.TOKEN, out)
-            with open(os.path.join(self.home, "audit.log")) as f:
-                self.assertNotIn(self.TOKEN, f.read())
-
-    def test_skills_on_the_remote_host_are_not_loaded(self):
-        with FakeAPI([]) as api:
-            g = self.start(self.config(api))
-            g.until("hello")
-            g.send({"type": "skill", "name": "anything", "on": True})
-            self.assertEqual(g.until("error")["code"], "remote")
-            g.close()
-
-    def test_trace_does_not_show_the_token(self):
-        with FakeAPI([reply("hello")]) as api:
-            g = self.start(self.config(api))
-            g.until("hello")
-            g.send({"type": "user", "text": "hi"})
-            g.until("done")
-            g.send({"type": "trace"})
-            tr = g.until("trace")
-            self.assertEqual(tr["exchanges"][0]["headers"]["X-Hoplon-Token"], "(set in the endpoint; not shown)")
-            g.close()
-            self.assertNotIn(self.TOKEN, json.dumps(g.events))
-
-    def test_normal_hello_is_not_remote(self):
+    def test_hello_says_where_hoplon_runs_and_nothing_of_remote_mode(self):
         with FakeAPI([]) as api:
             home, path = make_home(self.tmp, api.url)
             bless_path(home, path)
             g = Proc(home, self.tmp, ["-e", "test"])
             hello = g.until("hello")
-            self.assertFalse(hello["remote"])
+            self.assertNotIn("remote", hello)
             self.assertIn("host", hello)
             g.close()
 
-    def refused(self, msg, args=()):
-        with FakeAPI([]) as api:
-            g = self.start(msg(api) if callable(msg) else msg, args)
-            err = g.until("error")
-            self.assertEqual(err["code"], "bad_config")
-            self.assertNotIn(self.TOKEN, json.dumps(err))
-            if not g.p.stdin.closed:
-                g.p.stdin.close()
-            self.assertEqual(g.p.wait(10), G.EXIT_PROFILE)
-            g.p.stdout.close()
-            g.p.stderr.close()
-            self.assertEqual(api.requests, [])
-
-    def test_refused_configs(self):
-        for name, msg in {
-            "key_env": lambda api: self.config(api, key_env="API_KEY"),
-            "key_file": lambda api: self.config(api, key_file="/tmp/key"),
-            "https": lambda api: self.config(api, base_url="https://example.com/v1"),
-            "localhost": lambda api: self.config(api, base_url="http://localhost:1/v1"),
-            "other host": lambda api: self.config(api, base_url="http://10.0.0.1:1/v1"),
-            "no port": lambda api: self.config(api, base_url="http://127.0.0.1/v1"),
-            "credentials": lambda api: self.config(api, base_url="http://u:p@127.0.0.1:1/v1"),
-            "query": lambda api: self.config(api, base_url="http://127.0.0.1:1/v1?x=1"),
-            "proxy": lambda api: self.config(api, proxy="http://127.0.0.1:3128"),
-            "unknown field": lambda api: self.config(api, bogus=1),
-            "short token": lambda api: dict(self.config(api), token="abcd"),
-            "non-hex token": lambda api: dict(self.config(api), token="z" * 40),
-            "wrong type": lambda api: dict(self.config(api), type="hello"),
-            "not JSON": lambda api: "{nope\n",
-            "EOF": lambda api: "",
-        }.items():
-            with self.subTest(name):
-                self.setUp()
-                self.refused(msg)
-
-    def test_needs_json_and_excludes_endpoint_flags(self):
-        env = dict(os.environ, XDG_CONFIG_HOME=self.tmp)
-        for args in (["--config-stdin"], ["--json", "--config-stdin", "-e", "x"],
-                     ["--json", "--config-stdin", "-p", "x"], ["--json", "--config-stdin", "-S", "x"]):
-            r = subprocess.run([sys.executable, SCRIPT] + args, env=env, capture_output=True, text=True,
-                               input="")
-            self.assertEqual(r.returncode, G.EXIT_USAGE, args)
-
-    def test_profile_persona_and_skills_by_name_are_not_loaded_here(self):
-        with FakeAPI([reply("ok")]) as api:
-            msg = self.config(api)
-            msg["profile"] = {"name": "ops", "persona": "You are the zebra of ops.", "skills": ["anything"],
-                              "endpoint": "ignored"}
-            g = self.start(msg)
-            self.assertEqual(g.until("hello")["skills"], [])   # only skills sent in the config line are used
-            g.send({"type": "user", "text": "hi"})
-            g.until("done")
-            g.close()
-            system = api.requests[0]["body"]["messages"][0]
-            self.assertIn("zebra of ops", system["content"])
-            self.assertEqual([e for e in g.events if e["type"] == "error"], [])
-            self.assertEqual(g.events[0]["profile"]["name"], "ops")
-
-    def test_root_banner_warns(self):
-        ep = types.SimpleNamespace(name="e", model="m", base_url="http://127.0.0.1:1", shown_model=lambda: "m")
-        e = types.SimpleNamespace(endpoint=ep, profile=None, session=types.SimpleNamespace(id=None, coding=False),
-                                  sandbox=None, box=None, notifier=None)
-        for uid, shown in ((0, True), (1000, False)):
-            out = io.StringIO()
-            with mock.patch.object(os, "geteuid", return_value=uid), mock.patch("sys.stdout", out):
-                G.Repl(e).banner()
-            self.assertEqual("every command it proposes would run as root" in out.getvalue(), shown)
-
-    def test_repl_sandbox_markers(self):
-        home = self.path("home", "hoplon")
-        cfg = G.Config(home)
+    def test_a_session_remote_mode_kept_is_refused(self):
+        cfg = G.Config(self.path("home"))
         cfg.ensure()
-        ep = G.Endpoint({"name": "t", "base_url": "https://llm.invalid/v1", "model": "m"}, "t.json")
-        for name, inside in (("podman", True), ("", False)):
-            with self.subTest(sandbox=inside):
-                env = {"HOPLON_SANDBOX": name, "HOPLON_SANDBOX_WORK_HOST": "/host/w\x1b[31m"}
-                with mock.patch.dict(os.environ, env), mock.patch.object(G.os.path, "exists", return_value=False):
-                    eng = G.Engine(cfg, ep, G.Session(cfg), G.PlainUI())
-                    repl, out = G.Repl(eng), io.StringIO()
-                    prompts = []
-                    with mock.patch.object(sys, "stdout", out), \
-                            mock.patch("builtins.input", side_effect=lambda p: prompts.append(p) or ":quit"):
-                        repl.run()
-                        repl.command(":sandbox")
-                        repl.command(":help")
-                text = out.getvalue()
-                self.assertEqual(prompts, ["(sandbox) > " if inside else "> "])
-                self.assertIn(":sandbox ", text)
-                self.assertEqual("IN THE PODMAN SANDBOX: /work = /host/w" in text, inside)
-                self.assertNotIn("\x1b", text)                          # the host path is escaped
-                self.assertEqual("hoplon runs inside the podman sandbox" in text, inside)
-                self.assertEqual("hoplon runs OUTSIDE any sandbox, directly on this host" in text, not inside)
-                self.assertEqual("/opt/hoplon, read-only" in text, inside)
-                self.assertEqual("sandbox/run shell opens a shell in it" in text, inside)
-                self.assertEqual("network:" in text, inside)
-                self.assertEqual("sandbox/run hoplon runs hoplon in a podman sandbox" in text, not inside)
+        os.makedirs(cfg.sessions, exist_ok=True)
+        with open(os.path.join(cfg.sessions, "old.json"), "w") as f:
+            json.dump({"id": "old", "remote": {"dest": "me@hpc1"}, "messages": [], "history": []}, f)
+        with self.assertRaisesRegex(G.HoplonError, "remote mode, which hoplon no longer has"):
+            G.Session.open(cfg, "old")
+        self.assertEqual(G.list_sessions(cfg)[0]["remote"], "me@hpc1")
 
-    def test_model_auto(self):
-        with FakeAPI([reply("ok")], models=[{"id": "coder-model"}]) as api:
-            g = self.start(self.config(api, model="auto"))
-            self.assertEqual(g.until("hello")["endpoint"]["model"], "coder-model")
-            g.send({"type": "user", "text": "hi"})
-            g.until("done")
+    def test_hello_names_the_bundle_that_ran(self):
+        with FakeAPI([]) as api:
+            home, path = make_home(self.tmp, api.url)
+            bless_path(home, path)
+            g = Proc(home, self.tmp, ["-e", "test"])
+            self.assertEqual(g.until("hello")["bundle"], G.bundle_digest(G.bundle()))
             g.close()
-            self.assertEqual(api.requests[-1]["body"]["model"], "coder-model")
+
+    def test_its_options_are_gone(self):
+        env = dict(os.environ, XDG_CONFIG_HOME=self.tmp)
+        for args in (["--json", "--config-stdin"], ["--remote-config"]):
+            r = subprocess.run([sys.executable, SCRIPT] + args, env=env, capture_output=True, text=True, input="")
+            self.assertEqual(r.returncode, 2, args)                 # argparse: no such option
 
 
 if __name__ == "__main__":

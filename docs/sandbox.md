@@ -96,8 +96,8 @@ changes, marked ⊡ (green) where it is isolated and ▲ where it is live:
   some files apply without asking; or `⊡ copy hoplon/work-3` during a work session, which changes a
   copy on its own branch.
 
-The shell pane's title says the same about your shell: `▲ LIVE: your shell on HOST` (`, over ssh`
-in remote mode), or `⊡ your shell, inside the podman sandbox`.
+The shell pane's title says the same about your shell: `▲ LIVE: your shell on HOST`, or
+`⊡ your shell, inside the podman sandbox`.
 A card names where approving it acts: `⊡→▲ your files` for an edit, write or delete (`⊡ the copy` in a work
 session) and `▲ runs live` for a tool from a tool set; the arrow marks a crossing from what the model sees
 to your side. A command or a sandboxed run shows its run-location path below hoplon: `cmd` for a
@@ -120,9 +120,8 @@ tmux's status line shows hoplon's path (`📦🌐hoplon`) when hoplon itself is 
 only the model's runs are, `▲ no sandbox` otherwise, and `⏵ sandbox p3 12s` during a run. A running card counts its seconds,
 and the conversation column's `sandbox` tab (`/view sandbox`, `Alt+v`, or click the tab bar) shows masked output live
 (with a `⏵` badge on the tab while a run is going) and keeps earlier runs in its scrollback. Ctrl-C on an
-empty input, or `/stop`, stops the run: hoplon-tui sends hoplon the `stop` message, which works in
-remote mode too (an older hoplon without it gets a SIGINT here, and in remote mode its run ends at
-its time limit). `/sandbox` prints all of it, with the image or host OS, network and limits.
+empty input, or `/stop`, stops the run: hoplon-tui sends hoplon the `stop` message (an older hoplon
+without it gets a SIGINT). `/sandbox` prints all of it, with the image or host OS, network and limits.
 
 **The network switch.** `:network on` (or the JSON `network` message) gives the sandbox the
 network for this session; `:network off` takes it away, and a new session starts as the profile
@@ -194,8 +193,7 @@ the model's builds and tests see, you can start an interactive shell in the exac
 
 - In the REPL: `:sandbox shell`
 - In `hoplon-tui`: `/sandbox shell` (opens in a tmux popup, using the session's current network
-  setting, module trees, `same_path`, active work-session copy, and approved samples; not available
-  in remote mode)
+  setting, module trees, `same_path`, active work-session copy, and approved samples)
 - From a terminal: `hoplon --sandbox-shell [-p PROFILE] [-m] [--same-path]`
 
 Only the user can start it — the model has no tool for it. It runs the same throwaway copy, secret

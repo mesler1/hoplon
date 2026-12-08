@@ -57,7 +57,7 @@ def view(st, w, sel):
         add([("model's runs  ", Q), ("⊡ ", D),
              (fit(f"RUNNING {clean(going.get('id', '?'))} · {going.get('secs', 0)}s", V - 2), W)])
         add([(" " * L, ""), (fit("Ctrl-C or /stop stops it" if going.get("stoppable")
-                                 else "can't be stopped in remote mode yet", V), Q)])
+                                 else "this hoplon can't stop it", V), Q)])
     elif run and run.get("problem"):
         add([("model's runs  ", Q), (fit(f"can't run: {clean(run['problem'])}", V), R)])
     elif run:
@@ -87,10 +87,7 @@ def view(st, w, sel):
     else:
         text = "this host, no sandbox" if where == "OUTSIDE any sandbox, directly on this host" else clean(where)
         add([("your commands ", Q), (fit("▲ " + text, V), W)])
-    gw = h.get("hoplon_where")
-    if gw:                                   # remote mode: ON host AS user in dir, red as root
-        add([("hoplon itself ", Q), (fit("▲ " + clean(gw[0].removeprefix("hoplon runs ")), V), R if gw[1] == R else W)])
-    elif h.get("hoplon_boxed"):                # its whole path: 📦🌐hoplon, or 📦shell/hoplon
+    if h.get("hoplon_boxed"):                # its whole path: 📦🌐hoplon, or 📦shell/hoplon
         add([("hoplon itself ", Q), (fit(clean(h.get("hoplon_path") or ""), V), D)])
     else:
         add([("hoplon itself ", Q), (fit("▲ this host", V), "")])      # the usual way to run it: not a fault

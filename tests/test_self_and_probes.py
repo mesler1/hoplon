@@ -37,11 +37,10 @@ class TestFindingHoplon(Guard):
         os.chmod(p, 0o755 if executable else 0o644)
         return p, d
 
-    def test_invocation_modes_path_fullpath_python_tui_remote(self):
+    def test_invocation_modes_path_fullpath_python_tui(self):
         # 1. On PATH
         script, bindir = self._make_script("hoplon", executable=True)
         inv = G.hoplon_invocation(
-            remote=False,
             environ={"PATH": bindir},
             argv0=script,
             executable="/usr/bin/python3",
@@ -49,11 +48,9 @@ class TestFindingHoplon(Guard):
         self.assertTrue(inv["on_path"])
         self.assertEqual(inv["command"], "hoplon")
         self.assertEqual(inv["path"], os.path.realpath(script))
-        self.assertFalse(inv["remote"])
 
         # 2. By full path, not on PATH (executable)
         inv2 = G.hoplon_invocation(
-            remote=False,
             environ={"PATH": "/nonexistent-dir"},
             argv0=script,
             executable="/usr/bin/python3",
@@ -64,7 +61,6 @@ class TestFindingHoplon(Guard):
         # 3. Via python3 hoplon (non-executable script, not on PATH)
         nx_script, _ = self._make_script("hoplon", executable=False)
         inv3 = G.hoplon_invocation(
-            remote=False,
             environ={"PATH": "/nonexistent-dir"},
             argv0=nx_script,
             executable="/opt/py/bin/python3",
@@ -74,19 +70,12 @@ class TestFindingHoplon(Guard):
 
         # 4. From hoplon-tui via HOPLON_BIN
         inv4 = G.hoplon_invocation(
-            remote=False,
             environ={"PATH": "/nonexistent-dir", "HOPLON_BIN": script},
             argv0="/other/place",
             executable="/usr/bin/python3",
         )
         self.assertFalse(inv4["on_path"])
         self.assertEqual(inv4["command"], shlex.quote(script))
-
-        # 5. Remote mode (--config-stdin)
-        inv5 = G.hoplon_invocation(remote=True, environ={"PATH": bindir}, argv0="-c")
-        self.assertTrue(inv5["remote"])
-        self.assertFalse(inv5["on_path"])
-        self.assertIsNone(inv5["command"])
 
     def test_system_prompt_reports_session_facts_invocation_sandbox_and_off_tool_sets(self):
         # Bless bundled slurm tool set, keep it OFF
@@ -112,13 +101,6 @@ class TestFindingHoplon(Guard):
         self.assertIn("slurm (", sys_txt)
         self.assertIn("down_nodes", sys_txt)
         self.assertIn("/tools NAME on", sys_txt)
-
-        # Remote mode says not installed on this host
-        eng_remote = G.Engine(self.cfg, ep, sess, ui, client=object(),
-                              offered={"skills": {}, "tool_sets": {}})
-        remote_txt = eng_remote.system()["content"]
-        self.assertIn("remote mode", remote_txt)
-        self.assertIn("not installed on this host", remote_txt)
 
         # Sandbox mentions hoplon is not reachable inside run_in_sandbox
         eng.session.coding = True

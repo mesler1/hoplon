@@ -1,7 +1,7 @@
-# hoplon_core/config.py: configuration: profiles, endpoints, skills, blessing, remote config and the notify hook.
+# hoplon_core/config.py: configuration: profiles, endpoints, skills, blessing and the notify hook.
 #
-# Config and Profile, finding and loading named items, blessing (a hash of exactly what was approved), what goes to
-# a remote host with a session, and Notifier, which runs the user's own notify hook.
+# Config and Profile, finding and loading named items, blessing (a hash of exactly what was approved), and Notifier,
+# which runs the user's own notify hook.
 #
 # Uses: base, client, tools, sandbox
 
@@ -170,12 +170,10 @@ class Skill:
     """A skill, read once. Its hash and every byte used later come from this one snapshot;
     nothing reopens the files, so editing them afterwards changes nothing until the next load."""
 
-    def __init__(self, name, path, files=None):
-        """files: the skill's bytes as sent by hoplon-tui from your own machine (remote mode); path is then only a
-        label, and nothing is read here."""
+    def __init__(self, name, path):
         self.name, self.path = name, path
         try:
-            self.files = snapshot_skill(path) if files is None else files
+            self.files = snapshot_skill(path)
             self.hash = hash_snapshot(self.files)
         except (HoplonError, OSError):
             self.files, self.hash = {}, None
@@ -230,19 +228,18 @@ def shown_description(skill):
     return text[:SKILL_DESC_MAX] + ("…" if len(text) > SKILL_DESC_MAX else "")
 
 
-def skill_rows(cfg, active=None, found=None):
-    """Every skill found, for listings. active: names in use, marked when given. found: the skills your own machine
-    sent (remote mode), which are the only ones there, and blessed by being sent. A skill whose name isn't usable
+def skill_rows(cfg, active=None):
+    """Every skill found, for listings. active: names in use, marked when given. A skill whose name isn't usable
     is listed as "bad name", escaped; it can't be blessed or switched on. Every name and description here is escaped
     and capped, so a listing can't be faked or broken by what a skill's files say."""
     rows = []
-    for n, s in sorted((find_skills(cfg) if found is None else found).items()):
+    for n, s in sorted(find_skills(cfg).items()):
         bad = not SKILL_NAME.fullmatch(n)
         row = {"name": shown_name(n), "path": s.path,
                "source": getattr(s, "source", source_path(s.path)),
                "hidden": list(getattr(s, "hidden", ())),
                "description": shown_description(s),
-               "status": "bad name" if bad else skill_status(cfg, s) if found is None else "blessed"}
+               "status": "bad name" if bad else skill_status(cfg, s)}
         if active is not None:
             row["active"] = n in active
         rows.append(row)
@@ -492,193 +489,6 @@ def select_named(cfg, kind, name):
         raise HoplonError(f"{kind} '{name}' ({path}) changed since it was blessed. Nothing was sent.\n"
                          f"  Review it again, then: hoplon --bless {path}", EXIT_PROFILE)
     return obj
-
-
-REMOTE_ITEM_CAP = 1 << 20      # bytes of one skill or tool set sent to a remote hoplon
-
-
-def remote_items(raw, kind, bad):
-    """The skills or tool sets in a config line: {name: Skill or Tool set}, made from the bytes your machine sent. Each
-    one's hash is computed again here from those bytes and must be the one blessed there."""
-    if raw is None:
-        return {}
-    if not isinstance(raw, list):
-        raise bad(f"'{kind}s' must be a list")
-    out = {}
-    for item in raw:
-        keys = {"name", "hash", "files"} | ({"auto", "source"} if kind == "tool_set" else set())
-        if not isinstance(item, dict) or not {"name", "hash", "files"} <= set(item) <= keys:
-            raise bad(f"each {kind} must have exactly 'name', 'hash' and 'files'"
-                      + (" (and optionally 'auto' and 'source')" if kind == "tool_set" else ""))
-        if not isinstance(item.get("auto", []), list) or not all(isinstance(x, str) for x in item.get("auto", [])):
-            raise bad(f"{kind} '{one_line(str(item['name']))[0]}': 'auto' must be a list of tool names")
-        src = item.get("source", "")
-        if not isinstance(src, str) or len(src) > 200 or one_line(src)[0] != src:
-            raise bad(f"{kind} '{one_line(str(item['name']))[0]}': 'source' must be one line of at most 200 characters")
-        name, files = item["name"], item["files"]
-        if (not isinstance(name, str) or not NAME_RE.fullmatch(name) or name in out
-                or (kind == "skill" and not SKILL_NAME.fullmatch(name))):
-            raise bad(f"{kind} names must be distinct names (letters, digits, . _ -)"
-                      + (f"; a skill's: {SKILL_NAME_RULE}" if kind == "skill" else ""))
-        if not isinstance(files, dict) or not files:
-            raise bad(f"{kind} '{name}': 'files' must be an object of relative paths")
-        data, size = {}, 0
-        for rel, b64 in files.items():
-            parts = rel.split("/") if isinstance(rel, str) else [""]
-            if not isinstance(b64, str) or "\0" in rel or any(p in ("", ".", "..") for p in parts):
-                raise bad(f"{kind} '{name}': bad file {one_line(str(rel))[0]!r}")
-            try:
-                data[rel] = base64.b64decode(b64, validate=True)
-            except ValueError:
-                raise bad(f"{kind} '{name}': a file is not base64") from None
-            size += len(data[rel])
-        if size > REMOTE_ITEM_CAP:
-            raise bad(f"{kind} '{name}' is over {REMOTE_ITEM_CAP} bytes")
-        if hash_snapshot(data) != item["hash"]:
-            raise bad(f"{kind} '{name}': its files don't match the hash blessed on your machine")
-        label = f"{name} (from your machine)"
-        if kind == "skill":
-            if "SKILL.md" not in data:
-                raise bad(f"skill '{name}' has no SKILL.md")
-            out[name] = Skill(name, label, data)
-        else:
-            out[name] = ToolSet(name, label, data, source=f"{src} on your machine" if src else "your machine")
-            if out[name].error:
-                raise bad(f"tool set '{name}': {out[name].error}")
-            out[name].allow_auto(item.get("auto", []))
-    return out
-
-
-def remote_config(line, audit):
-    """Parse the config line hoplon-tui sends first with --config-stdin: an endpoint, a profile (or null), the
-    session token, and the skills and tool sets to use. hoplon-tui checked the user's blessed files on their machine,
-    so nothing here is looked up or blessed on this host; the audit log records what arrived, with hashes. The key
-    stays on the user's machine: the endpoint is a loopback port that ssh forwards to a proxy there, which adds the
-    key when the token matches. Returns the endpoint, the profile and {"skills": {...}, "tool_sets": {...}}."""
-    def bad(why):
-        return HoplonError(f"bad config from the wrapper: {why}. Nothing was sent.", EXIT_PROFILE, "bad_config")
-
-    try:
-        msg = json.loads(line)
-    except ValueError:
-        raise bad("the first line is not JSON") from None
-    if not isinstance(msg, dict) or msg.get("type") != "config":
-        raise bad("the first line must be a config message")
-    ep, prof, token = msg.get("endpoint"), msg.get("profile"), msg.get("token")
-    if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
-        raise bad("'token' must be 32 to 128 hex characters")
-    if not isinstance(ep, dict) or (prof is not None and not isinstance(prof, dict)):
-        raise bad("'endpoint' and 'profile' must be objects")
-    if any(k in ep and ep[k] is not None for k in REMOTE_STRIP):
-        raise bad("the endpoint may not name a key, proxy, headers or ca_bundle here: the key stays on your machine")
-    try:
-        endpoint = Endpoint(ep, "config endpoint")
-        persona = Profile(prof, "config profile") if prof is not None else None
-    except HoplonError as e:
-        raise bad(str(e)) from None
-    m = REMOTE_URL.fullmatch(endpoint.base_url)
-    if not m or not 0 < int(m.group(1)) < 65536:
-        raise bad("base_url must be http://127.0.0.1:PORT, optionally with a path")
-    offered = {"skills": remote_items(msg.get("skills"), "skill", bad),
-               "tool_sets": remote_items(msg.get("tool_sets"), "tool_set", bad),
-               "memories": remote_memories(msg.get("memories"), bad),
-               "session": remote_session(msg.get("session"), bad)}
-    endpoint.token = token
-    digest = lambda o: hash_bytes(json.dumps(o, sort_keys=True).encode())
-    audit.log("remote_config", endpoint=endpoint.name, model=endpoint.model, endpoint_sha256=digest(ep),
-              profile=persona.name if persona else None, profile_sha256=digest(prof) if persona else None,
-              skills={n: s.hash for n, s in offered["skills"].items()},
-              tool_sets={n: p.hash for n, p in offered["tool_sets"].items()})
-    return endpoint, persona, offered
-
-
-def remote_session(sess, bad):
-    """The session hoplon-tui keeps for this conversation on the user's machine, or None (not saved): {"name", "data"},
-    data None for a new one. Checked for shape; the user's machine checked that it was this host's."""
-    if sess is None:
-        return None
-    if not isinstance(sess, dict) or set(sess) - {"name", "data"} or not isinstance(sess.get("name"), str) \
-            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", sess["name"]):
-        raise bad("'session' must be {name, data}, with a session name")
-    data = sess.get("data")
-    if data is None:
-        return {"name": sess["name"], "data": None}
-    ok = (isinstance(data, dict) and isinstance(data.get("coding", False), bool)
-          and isinstance(data.get("cwd", ""), str)
-          and isinstance(data.get("skills", []), list) and all(isinstance(x, str) for x in data.get("skills", []))
-          and isinstance(data.get("created", ""), str)
-          and all(isinstance(data.get(k, []), list) and all(isinstance(m, dict) for m in data.get(k, []))
-                  for k in ("messages", "history")))
-    if not ok:
-        raise bad("'session.data' is not a saved session")
-    messages = data.get("messages", [])
-    return {"name": sess["name"], "data": {"coding": data.get("coding", False), "cwd": data.get("cwd") or os.getcwd(),
-                                           "skills": data.get("skills", []), "messages": messages,
-                                           "history": data.get("history", list(messages)),
-                                           "created": data.get("created") or now()}}
-
-
-# Endpoint fields that never travel to a remote host: where the key is, the proxy (the key proxy uses the endpoint's
-# own proxy, here, and a remote one would dial it from there), headers (they may hold secrets and are added here by
-# the key proxy) and the local CA bundle path (the remote leg is plain HTTP over the tunnel).
-REMOTE_STRIP = ("key_env", "key_file", "proxy", "headers", "ca_bundle")
-
-
-def export_items(cfg, kind, names):
-    """The blessed skills or tool sets among names, with their bytes (base64) and hash, for a remote hoplon. One that
-    is missing, not blessed, refused or too big is left out, and hoplon says so on stderr."""
-    found, out = (find_skills(cfg) if kind == "skill" else find_tool_sets(cfg)), []
-    for n in dict.fromkeys(names):
-        item = found.get(n)
-        st = None if item is None else (skill_status(cfg, item) if kind == "skill" else tool_set_status(cfg, item))
-        why = ("not found" if item is None else f"{st} (hoplon --bless {item.path})" if st != "blessed" else
-               getattr(item, "error", None) or
-               (f"over {REMOTE_ITEM_CAP} bytes" if sum(map(len, item.files.values())) > REMOTE_ITEM_CAP else None))
-        if why:
-            eprint(f"hoplon: {kind} '{n}' is not sent to the remote host: {why}")
-            continue
-        out.append({"name": n, "hash": item.hash,
-                    "files": {rel: base64.b64encode(b).decode() for rel, b in sorted(item.files.items())}})
-        if kind == "tool_set":
-            out[-1]["auto"] = cfg.blessed().get(item.path, {}).get("auto", [])
-            out[-1]["source"] = item.source
-    return out
-
-
-def export_remote(cfg, profile_name, endpoint_name, skills=(), tool_sets=()):
-    """What hoplon-tui's remote mode needs from this machine's configuration, resolved and checked exactly as a
-    normal start would (default profile and endpoint, default skills and tool sets, blessing, changed files), and
-    nothing secret: the skills and tool sets in use go with their bytes, which the remote hoplon checks against the
-    hashes blessed here."""
-    pname = profile_name or cfg.default_profile
-    persona = select_named(cfg, "profile", pname) if pname else None
-    endpoint = select_endpoint(cfg, endpoint_name or (persona.endpoint if persona else None) or cfg.default_endpoint)
-    path = urllib.parse.urlsplit(endpoint.base_url).path
-    if not re.fullmatch(r"(?:/[A-Za-z0-9._~-]+)*", path):
-        raise HoplonError(f"endpoint '{endpoint.name}': the path of base_url ({path!r}) can't be used in remote mode "
-                         "(letters, digits and . _ ~ - only)", EXIT_PROFILE)
-    skills = export_items(cfg, "skill", (persona.skills if persona and persona.skills is not None
-                                         else cfg.default_skills) + list(skills))
-    sets = export_items(cfg, "tool_set", (persona.tool_sets if persona and persona.tool_sets is not None
-                                           else cfg.default_tools) + list(tool_sets))
-    cfg.audit.log("remote_config_export", endpoint=endpoint.name, profile=persona.name if persona else None,
-                  skills={s["name"]: s["hash"] for s in skills}, tool_sets={p["name"]: p["hash"] for p in sets})
-    ep_out = {k: v for k, v in endpoint.data.items() if k not in REMOTE_STRIP}
-    if not endpoint.min_interval_set and endpoint.is_remote:
-        ep_out["min_interval"] = endpoint.effective_min_interval(cfg.min_interval)
-    try:
-        k = endpoint.key()
-        values = (k,) if k else ()
-    except HoplonError:
-        values = ()
-    mems = export_memories(cfg, values)
-    out = {"endpoint": ep_out,
-           "profile": persona.data if persona else None, "endpoint_name": endpoint.name, "base_path": path,
-           "destination_id": endpoint.destination_id(),
-           "skills": skills, "tool_sets": sets}
-    if mems:
-        out["memories"] = mems
-    return out
 
 
 def select_endpoint(cfg, name):
@@ -1042,16 +852,13 @@ def _read_memory_bytes(scope, path):
 class Memory:
     """One memory file read once; hash and text come from the same snapshot."""
 
-    def __init__(self, scope, name, path, raw=None, mtime=None):
+    def __init__(self, scope, name, path):
         self.scope, self.name, self.path = scope, name, os.path.abspath(path)
         self.key = f"{scope}/{name}"
         self.source = source_path(self.path)
         self.raw, self.hash, self.text, self.title, self.updated, self.error = b"", None, "", "", "", None
         try:
-            if raw is None:
-                raw, mtime = _read_memory_bytes(scope, self.path)
-            elif len(raw) > MEMORY_MAX_BYTES:
-                raise HoplonError(f"{self.path}: memory exceeds {MEMORY_MAX_BYTES} bytes", EXIT_USAGE, "memory")
+            raw, mtime = _read_memory_bytes(scope, self.path)
             self.raw = raw
             self.hash = hash_bytes(raw)
             self.text = raw.decode("utf-8", "replace")
@@ -1253,42 +1060,6 @@ def parse_memory_ref(ref):
     return None
 
 
-def export_memories(cfg, values=()):
-    """Blessed user memories (without secrets) for remote mode."""
-    out = []
-    for (scope, name), m in sorted(find_memories(cfg).items()):
-        if scope != "user" or memory_status(cfg, m) != "blessed" or memory_has_secret(m.text, values):
-            continue
-        out.append({"scope": "user", "name": name, "hash": m.hash,
-                    "content": base64.b64encode(m.raw).decode(), "updated": m.updated})
-    return out
-
-
-def remote_memories(raw, bad):
-    if raw is None:
-        return {}
-    if not isinstance(raw, list):
-        raise bad("'memories' must be a list")
-    out = {}
-    for item in raw:
-        if not isinstance(item, dict) or not {"scope", "name", "hash", "content"} <= set(item):
-            raise bad("each memory must have 'scope', 'name', 'hash' and 'content'")
-        scope, name = item["scope"], item["name"]
-        if scope != "user" or not isinstance(name, str) or not MEMORY_NAME.fullmatch(name):
-            raise bad(f"bad remote memory '{scope}/{name}'")
-        try:
-            data = base64.b64decode(item["content"], validate=True)
-        except ValueError:
-            raise bad(f"memory '{name}': bad base64") from None
-        if len(data) > MEMORY_MAX_BYTES or hash_bytes(data) != item["hash"]:
-            raise bad(f"memory '{name}': hash mismatch or too large")
-        m = Memory("user", name, f"~/.config/hoplon/memory/{name}.md", raw=data)
-        m.source = f"~/.config/hoplon/memory/{name}.md on your machine"
-        m.updated = item.get("updated") or ""
-        out[("user", name)] = m
-    return out
-
-
 def new_endpoint(cfg, ask=input, out=print, client=None):
     """hoplon --new-endpoint: ask for an endpoint's name, address, key variable, model, context size and aliases,
     check it as an endpoint, and write it to the config's endpoints/ with private permissions. It never blesses:
@@ -1445,8 +1216,6 @@ def save_profile(e, name=None):
     from what you blessed before, so it is blessed at once. The session goes on as that profile. Returns its path."""
     p, cfg = e.profile, e.cfg
     name = name or (p.name if p else None)
-    if e.offered is not None:
-        raise HoplonError("a profile can't be saved in remote mode", EXIT_USAGE, "profile")
     if not name:
         raise HoplonError("no profile is running: /profile save NAME makes one from this session", EXIT_USAGE,
                           "profile")

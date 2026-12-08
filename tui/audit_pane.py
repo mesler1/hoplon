@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """hoplon-tui audit log tab: a day/hour timeline of hoplon's audit log.
 
-Fetches masked, paginated entries from hoplon via the conversation pane (so it works in remote mode too)
-on the "audit" IPC role, which may only send audit_fetch requests (never approve anything or reach hoplon
-directly). Days and hours expand/collapse in place; an entry expands in place on click/Enter and opens in
+Fetches masked, paginated entries from hoplon via the conversation pane, on the "audit" IPC role, which may only
+send audit_fetch requests (never approve anything or reach hoplon directly). Days and hours expand/collapse in place; an entry expands in place on click/Enter and opens in
 a large modal popup on double-click or v/o. Standard library only; Python 3.10 or newer.
 """
 

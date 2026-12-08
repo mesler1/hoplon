@@ -67,9 +67,6 @@ class Memory(Feature):
             self._edit_after_show = None
             m.send({"type": "memory", "action": "show", "scope": scope, "name": name})
         elif sub == "edit":
-            if m.remote() and scope == "user":
-                m.note("in remote mode, user-scope memories live on your local machine; edit them locally", core.R)
-                return
             rows = self._current_rows(m) or []
             if any(r.get("scope") == scope and r.get("name") == name for r in rows):
                 self._edit_after_show = (scope, name)
@@ -77,9 +74,6 @@ class Memory(Feature):
             else:
                 m.actions.append(("memory_edit", scope, name, f"# {name}\n\n"))
         elif sub == "forget":
-            if m.remote() and scope == "user":
-                m.note("in remote mode, user-scope memories live on your local machine; forget them locally", core.R)
-                return
             m.ask_approval("memory_forget", {"scope": scope, "name": name})
 
     def event(self, m, ev):

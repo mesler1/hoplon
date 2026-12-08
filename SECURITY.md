@@ -192,8 +192,7 @@ whole of what the model and the user's panes can run.
   asks, in the normal approval flow, each time, unless you let it run without asking: blessing asks about each
   one, after you accept the set, and the answer is kept with the blessing, so it lapses when the set changes. The
   model never sets this: it can write a tool set, but not bless one. Tools that run without asking work only
-  where someone can see what runs (not in plain, non-interactive mode), like automatic reads. In remote mode the
-  answers go with the set from your machine.
+  where someone can see what runs (not in plain, non-interactive mode), like automatic reads.
 - **Network.** Each tool must also say `"network"`: `"none"`, a list of where it connects (hosts, or a
   short description such as "the Slurm controller"), or `"any"`; there is no default. A tool with a `host`
   parameter can't say `"none"`, and a list must include every host the parameter allows. Like `read`, it is
@@ -226,12 +225,11 @@ whole of what the model and the user's panes can run.
 
 What remains: a read-only tool's output goes to the endpoint like any file the model reads, and cluster
 data can be sensitive (other users' names, job names, node names, paths in job details). Read the tools
-before you bless them: a broad pattern still lets the model choose freely within it. In remote mode
-(`--config-stdin`), only tool sets blessed on your machine are sent (see Remote hoplon below).
+before you bless them: a broad pattern still lets the model choose freely within it.
 
 A tool set's pane (hoplon-tui) is third-party code too, blessed with the tool set's directory and run as you. It runs
-out of process, in a tmux pane of its own: never inside the conversation pane, which holds the answers to hoplon
-(and, in remote mode, the ssh control socket and the key proxy's token). Its socket role, `tools:NAME`, may only
+out of process, in a tmux pane of its own: never inside the conversation pane, which holds the answers to hoplon.
+Its socket role, `tools:NAME`, may only
 run its own tool set's read-only tools through hoplon (with hoplon's checks, cache and rate limits), put text in
 the input box, where you see it before anything is sent, and offer text that opens in your editor before it can
 go with a message. It can't answer a question or approve anything, and it can't run a write or a tool run as another
@@ -679,71 +677,18 @@ other sections matter. With `--coding-anywhere` in your home directory, everythi
 not hidden is one injected instruction away from the endpoint: reads no longer ask, and a file
 the model reads can tell it what to read next.
 
-#### Remote hoplon
+#### Where hoplon runs
 
-hoplon-tui's remote mode runs hoplon on another host over ssh with `--json --config-stdin`. The API key never
-leaves the user's machine. Over ssh go the endpoint and profile (without any key) and a per-session token.
-hoplon there sends its requests to `http://127.0.0.1:PORT`, which ssh's reverse tunnel carries back to a proxy
-on the user's machine; the proxy requires the token (`X-Hoplon-Token`) and adds the key. hoplon refuses `key_env`,
-`key_file` and `proxy` in this mode, and any `base_url` that is not `http://127.0.0.1:PORT`.
+hoplon and hoplon-tui run on your machine, as you. hoplon-tui once had a remote mode that ran hoplon on another host
+over ssh, with a key proxy and a reverse tunnel back to your machine; it is gone, and with it every way a host or
+user other than you could reach your endpoint through hoplon. A session that mode kept can't be resumed. To run the
+model's proposed commands on another host, `hoplon-ssh` in the shell pane takes them there, each one approved by
+you (see above). To reach a model server on another host, use an ssh tunnel to its port and an endpoint on
+`127.0.0.1` (docs/hoplon-tui.md).
 
-The config is trusted because it arrived over the user's own ssh channel: hoplon-tui checked the user's blessed
-files before sending, and hoplon blesses nothing on the remote host for it. It logs a `remote_config` event with
-the hashes of what it received, never the token.
-
-Skills and tool sets follow the same rule. The ones in use go in the config line with every file of their
-directories, and only if they are blessed on the user's machine. hoplon on the host hashes those bytes again and
-refuses the whole config if a hash differs from the one blessed there. It builds the skill or tool set from those
-bytes in memory and never reads or writes this host's copies. Nothing blessed only on the remote host can be
-turned on, so whoever controls that host's `~/.config/hoplon` can't add a skill to the prompt or a tool
-to the model's tools. A tool set's programs are looked for on the host, with the usual checks (its fixed search
-path, never `PATH`; owned by the user or root, not writable by others), so the Slurm tool set's tools run on the
-cluster. The program that runs is whatever is installed there, and a command whose program is missing there is
-left out. Root on the remote host can use the session's token while the
-tunnel is up, and can read that session's prompts, replies and files, which are on that host anyway. It cannot
-read the key, which was never sent. Saved sessions stay on your machine: hoplon on the host keeps the conversation
-in memory and sends each save back to hoplon-tui, which writes it here, marked with the host and user. A session is
-only sent back to that host as that user, never a local one or another host's, and plain `hoplon -S` won't resume a
-remote session locally. Everything else (coding-mode refusals, the sandbox, the audit log) works for the user hoplon
-runs as. As root, the REPL banner warns that proposed commands would run as root.
-
-How hoplon-tui sets it up (`hoplon-tui --remote`), and what each part is for:
-
-- The launcher runs `hoplon --remote-config` here: the endpoint, profile, skills and tool sets are checked and blessed on your machine,
-  and exported without `key_env`, `key_file`, `proxy`, `headers` or `ca_bundle`, so neither the key nor a secret in a
-  header goes over the connection. Only the remote half of the config lacks them: `tui/keyproxy.py`, here, uses the
-  endpoint's own proxy and headers.
-- ssh runs as a master connection started in your terminal, with `-a -x` (no agent, no X11 forwarding). Its control socket
-  is in hoplon-tui's state directory (mode 0700, in `$XDG_RUNTIME_DIR` or `/tmp`), where only you can reach it: whoever
-  can use that socket can open sessions as you on the host. Use ProxyJump (`-J`) for a bastion rather than `-A`, which
-  would let root on the host use your agent. The master, the key proxy and the state directory go when the launcher
-  exits (also on Ctrl-C and a closed terminal).
-- The key proxy listens on a Unix socket in the same directory and `ssh -O forward -R 127.0.0.1:0:SOCKET` makes a
-  loopback port on the host lead to it. Its token (32 random bytes) is in memory, in the launcher's 0600
-  `remote.json`, on the proxy's stdin and in hoplon's config line; never in a command line. The remote port can be
-  reached by every user of that host, so the token is the only protection: without it the proxy answers 401, and
-  only the two allowed requests are ever forwarded (see `tui/keyproxy.py`).
-- hoplon's source goes to the host on stdin, not as a file: the remote command is a fixed Python bootstrap that reads
-  exactly N bytes and executes them, so the host can't have a different or older hoplon than the one you have here.
-  What is sent is `hoplon --bundle`: the parts in `hoplon_core/` joined into one script, in a fixed order, the same
-  bytes for the same files. It is what runs here too: the `hoplon` script only builds it and runs it. The bootstrap
-  hashes the bytes as it receives them, with Python isolated (`-I`), so no module in the directory it starts in,
-  `PYTHONPATH` or your site packages can run first; hoplon there names that sha256 in its `hello` and in its audit log's `start`,
-  and hoplon-tui ends it unless the hash is that of exactly what it sent. Every `start` record carries `bundle`, the
-  hash of the hoplon that ran, so it can be checked against the source you audited (`hoplon --bundle` prints it).
-  The bootstrap's one other argument is the commit hoplon here runs from, so the version reads the same on both
-  hosts; it is display only, and hoplon keeps it only if it looks like a commit (hex, perhaps `.dirty`).
-- The shell pane is `hoplon-ssh` over the same master, with the same handshake and key as always (see 7); with `--as`,
-  `sudo -n -H -u USER` starts its bash, and `--dir` is where it starts. `--as` takes only a user that `sudo -n`
-  accepts without a password, which the launcher checks first.
-
-Root on the remote host can, while the session is up, use the token to send chat and model-list requests to your
-endpoint (spending your quota, within the proxy's allowlist), read everything that session sends, receives and
-reads on that host. It cannot get the key, other URLs of the endpoint, or the
-proxy once hoplon-tui has exited. A remote root could also change what hoplon does there: it is your hoplon's code,
-but running on a host you don't control, so approvals still happen on your screen and commands still run only
-where you send them, but what the model is *shown* from that host (file contents, hello, the audit log's path) is
-only as honest as the host.
+What runs is `hoplon --bundle`: the parts in `hoplon_core/` joined into one script, in a fixed order, the same bytes
+for the same files; the `hoplon` script only builds it and runs it. Every audit log `start` record carries `bundle`,
+the hash of the hoplon that ran, so it can be checked against the source you audited (`hoplon --bundle` prints it).
 
 ### 8. Supply chain and configuration trust
 

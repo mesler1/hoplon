@@ -154,6 +154,16 @@ class TestL11CodingRefusal(unittest.TestCase):
                 self.assertIsNotNone(G.coding_refusal(os.path.join(self.home, d)), d)
 
 
+class TestL9KeyProxyGone(unittest.TestCase):
+    def test_l9_there_is_no_key_proxy_to_reach(self):
+        """L9 was about the key proxy of hoplon-tui's remote mode, which is gone with it: nothing listens for others."""
+        self.assertFalse(os.path.exists(os.path.join(HERE, "..", "tui", "keyproxy.py")))
+        with open(os.path.join(HERE, "..", "tui", "hoplon-tui"), encoding="utf-8") as f:
+            launcher = f.read()
+        self.assertNotIn("-O forward", launcher)
+        self.assertNotIn("--remote", launcher)
+
+
 class TestFindingsTable(unittest.TestCase):
     """AUDIT.md's table for the 2026-12-04 audit and the markers above agree: a row is `open` exactly when the
     tests it names are marked @open_finding, and every marked test is in the table."""

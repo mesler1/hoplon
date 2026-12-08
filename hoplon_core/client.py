@@ -85,7 +85,6 @@ class Endpoint:
         if type(self.vision) is not bool:
             raise HoplonError(f"{path}: 'vision' must be true or false", EXIT_PROFILE)
         self.proxy = data.get("proxy")
-        self.token = None       # remote mode: the session token the key proxy requires (see remote_config)
         if not isinstance(self.headers, dict) or not all(isinstance(k, str) and isinstance(v, str)
                                                          for k, v in self.headers.items()):
             raise HoplonError(f"{path}: 'headers' must map names to strings", EXIT_PROFILE)
@@ -94,8 +93,7 @@ class Endpoint:
                 raise HoplonError(f"{path}: invalid header name {one_line(k)[0]!r}", EXIT_PROFILE)
             if any(c in "\r\n\x00" or (c != "\t" and not (32 <= ord(c) <= 255)) for c in v):
                 raise HoplonError(f"{path}: invalid value for header '{k}'", EXIT_PROFILE)
-        if any(k.lower() in ("authorization", "proxy-authorization", "cookie", TOKEN_HEADER.lower())
-               for k in self.headers):
+        if any(k.lower() in ("authorization", "proxy-authorization", "cookie") for k in self.headers):
             raise HoplonError(f"{path}: credentials don't belong in an endpoint's headers; use key_env or key_file",
                              EXIT_PROFILE)
         for k in ("model", "messages", "tools"):
@@ -401,8 +399,6 @@ class Client:
         headers.update(self.p.headers)
         if self._key:
             headers["Authorization"] = f"Bearer {self._key}"
-        if self.p.token:
-            headers[TOKEN_HEADER] = self.p.token
         data = json.dumps(body).encode() if body is not None else None
         self._pace()
         attempt = 0
@@ -413,7 +409,7 @@ class Client:
             if trace:
                 self.exchanges += 1
                 shown = {k: "Bearer (your API key, not shown)" if k == "Authorization" else
-                         "(set in the endpoint; not shown)" if k in self.p.headers or (k == TOKEN_HEADER and self.p.token)
+                         "(set in the endpoint; not shown)" if k in self.p.headers
                          else v for k, v in headers.items()}
                 self._ex = {"n": self.exchanges, "time": now(), "method": req.get_method(), "url": req.full_url,
                             "headers": shown, "request": IMAGE_DATA.sub(lambda m: f"{m.group(1)}[{len(m.group(2)) * 3 // 4} "

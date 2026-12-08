@@ -1445,13 +1445,6 @@ class TestSandboxShell(Tmp):
         self.assertIn("on", argv)
         self.assertIn("/tmp/work-copy", argv)
         self.assertIn("/tmp/fx-dir", argv)
-        # Remote mode refuses cleanly
-        m.actions.clear()
-        m.hello["remote"] = True
-        m.submit("/sandbox shell")
-        self.assertEqual(m.actions, [])
-        self.assertIn("not available" if False else "remote mode",
-                      "\n".join(getattr(b, "text", "") for b in m.blocks))
 
 
 if __name__ == "__main__":

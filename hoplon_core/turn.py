@@ -303,7 +303,6 @@ class Session:
         self.resumed = False
         self.held = None     # during a work session: {"coding", "messages"} as they were, saved in place of the
                              # live ones, so a session resumed after a crash is the one from before it
-        self.relay = None    # remote mode: where a save goes instead of a file (to hoplon-tui, which keeps it)
 
     @classmethod
     def open(cls, cfg, sid):
@@ -316,9 +315,8 @@ class Session:
         if data and data.get("remote"):
             where = data["remote"] if isinstance(data["remote"], dict) else {}
             dest = one_line(str(where.get("dest", "?")))[0]
-            raise HoplonError(f"session '{sid}' ran on {dest}, through hoplon-tui: resume it there with "
-                             f"hoplon-tui --remote {dest} -S {sid}. Its conversation never runs here.",
-                             EXIT_USAGE, "remote_session")
+            raise HoplonError(f"session '{sid}' ran on {dest} in hoplon-tui's remote mode, which hoplon no longer has: "
+                             "it can't be resumed. Its conversation never runs here.", EXIT_USAGE, "remote_session")
         if data:
             s.resumed = True
             if "endpoint" in data:
@@ -366,28 +364,13 @@ class Session:
         self.messages.pop()
         self.history.pop()
 
-    def resume_from(self, name, data):
-        """Remote mode: the session hoplon-tui keeps on the user's machine, sent in the config line (data None: a new
-        one). Nothing of it is written on this host; every save goes back through relay."""
-        self.id = name
-        if data is None:
-            return
-        self.resumed = True
-        self.coding, self.cwd, self.skills = data["coding"], data["cwd"], list(data["skills"])
-        self.messages, self.history = data["messages"], data["history"]
-        self.created = data["created"]
-        self.close_dangling()
-
     def save(self):
-        if not self.path and not self.relay:
+        if not self.path:
             return
         held = self.held or {"coding": self.coding, "messages": self.messages}
         data = {"id": self.id, "endpoint": self.endpoint, "profile": self.profile, "coding": held["coding"],
                 "cwd": self.cwd, "destination_id": self.destination_id, "skills": self.skills, "created": self.created,
                 "updated": now(), "messages": held["messages"], "history": self.history}
-        if self.relay:
-            self.relay(data)
-            return
         write_private(self.path, json.dumps(data, ensure_ascii=False) + "\n")
 
 
@@ -451,12 +434,10 @@ class Engine(Gate):
     """The loop: send, turn tool calls into proposals, collect decisions, send again."""
 
     def __init__(self, cfg, endpoint, session, ui, client=None, coding=None, profile=None, anywhere=False,
-                 tool_sets=(), offered=None, sandbox_overrides=None):
+                 tool_sets=(), sandbox_overrides=None):
         """coding: None, or where the request for coding mode came from ("--coding", "profile NAME").
         anywhere: the user passed --coding-anywhere, which allows coding mode where it is normally refused.
-        tool sets: names of the tool sets to enable; one that is missing, unblessed or refused is skipped with a notice.
-        offered: remote mode's {"skills": {...}, "tool_sets": {...}}, what your own machine sent (remote_config): the
-        only skills and tool sets there are, in place of those found on this host."""
+        tool sets: names of the tool sets to enable; one that is missing, unblessed or refused is skipped with a notice."""
         self.cfg, self.endpoint, self.session, self.ui = cfg, endpoint, session, ui
         self.profile = profile
         self.client = client or Client(endpoint, profile.params if profile else None,
@@ -486,7 +467,6 @@ class Engine(Gate):
         self.notifier = None     # the notify hook, set by main() when a person is at the terminal
         self.alerts = cfg.alerts  # False: the notify hook stays quiet (:alerts); it never runs under --json
         self.commands = []       # command proposals shown in this process, newest last
-        self.offered = offered
         self.saved_choices = None   # the profile choices at the start (or the last /profile save): session_choices
         self.merge_ready = None     # the last work session's branch, until :merge merges it: top, branch, head
         self._turn_sources = []     # recent tool/file sources in the current turn, attached to memory proposals
@@ -543,10 +523,6 @@ class Engine(Gate):
         """(Endpoint, Client) for a work session's planning, from the profile's {"endpoint", "model"}, or None to plan
         on the session's own. Raises work_refused for a planner that can't be used."""
         name, model = want["endpoint"], want["model"]
-        if name and name != self.endpoint.name and self.offered is not None:
-            self.ui.notice(f"the profile plans with endpoint '{name}', but in remote mode only "
-                           f"'{self.endpoint.name}' can be reached: it plans too")
-            return None
         try:
             ep = select_endpoint(self.cfg, name) if name and name != self.endpoint.name else self.endpoint
         except HoplonError as e:
@@ -604,12 +580,8 @@ class Engine(Gate):
     # -- setup
 
     def reload_skills(self):
-        if self.offered is not None:
-            self.skills = [self.offered["skills"][n] for n in self.session.skills if n in self.offered["skills"]]
-            found = {n: s for n, s in self.offered["skills"].items()}
-        else:
-            self.skills = load_skills(self.cfg, self.session.skills, self.ui.notice)
-            found = {n: s for n, s in find_skills(self.cfg).items() if skill_status(self.cfg, s) == "blessed"}
+        self.skills = load_skills(self.cfg, self.session.skills, self.ui.notice)
+        found = {n: s for n, s in find_skills(self.cfg).items() if skill_status(self.cfg, s) == "blessed"}
         self.skill_index = [(n, shown_description(s)) for n, s in sorted(found.items())
                             if SKILL_NAME.fullmatch(n)]
         self.blessed_skills = found
@@ -630,24 +602,22 @@ class Engine(Gate):
         return [n for n, _ in self.skill_index if n not in on and n not in self.declined_skills]
 
     def skill_rows(self):
-        found = self.offered["skills"] if self.offered is not None else None
-        return skill_rows(self.cfg, [s.name for s in self.skills], found)
+        return skill_rows(self.cfg, [s.name for s in self.skills])
 
     def tool_set_rows(self):
-        found = self.offered["tool_sets"] if self.offered is not None else None
-        return tool_set_rows(self.cfg, [p.name for p in self.tool_sets], found)
+        return tool_set_rows(self.cfg, [p.name for p in self.tool_sets])
 
     def set_skill(self, name, on, source="user", carry=True):
         """Use a skill from the next request on, or stop using it. Only a blessed skill can be turned on. Once the
         conversation has begun, a skill switched on goes with the next user message (carry), not into the system
         prompt; one switched off has its text taken out of the conversation too."""
         if on:
-            s = (find_skills(self.cfg) if self.offered is None else self.offered["skills"]).get(name)
+            s = find_skills(self.cfg).get(name)
             if not s or not SKILL_NAME.fullmatch(name):
                 raise HoplonError(f"skill '{shown_name(name)}' not found" if not s else
                                  f"skill '{shown_name(name)}' can't be used: its name must be {SKILL_NAME_RULE}",
                                  EXIT_USAGE, "unknown_skill")
-            st = skill_status(self.cfg, s) if self.offered is None else "blessed"
+            st = skill_status(self.cfg, s)
             if st != "blessed":
                 raise HoplonError(f"skill '{name}' is {st}; read it, then: hoplon --bless {s.path}", EXIT_USAGE,
                                  "not_blessed")
@@ -1067,11 +1037,8 @@ class Engine(Gate):
         """Facts about this running hoplon session so the model can answer questions about hoplon without guessing
         or proposing a broken `hoplon` command."""
         ep = self.active()[0]
-        inv = hoplon_invocation(remote=self.offered is not None)
-        if inv["remote"]:
-            reach = ("hoplon is running in remote mode (streamed over ssh); it is not installed on this host, "
-                     "so do not propose running `hoplon` here — the user runs hoplon commands on their own machine.")
-        elif inv["on_path"]:
+        inv = hoplon_invocation()
+        if inv["on_path"]:
             reach = f"hoplon is on PATH as `hoplon` ({one_line(inv['path'])[0]})."
         elif inv["command"]:
             reach = (f"hoplon is NOT on PATH; to propose a hoplon CLI command in the user's shell, use "

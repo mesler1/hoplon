@@ -106,7 +106,7 @@ PROMPT_COMMAND="__hoplon_prompt${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
 # installed there and no key is on the command line: see tui/recorder.py. Only here, in hoplon-tui's shell pane.
 if [ -n "${__hoplon_rc:-}" ]; then
   hoplon-ssh() {
-    local a dest= skip= n=0 at=0 id rc inner via=()
+    local a dest= skip= n=0 at=0 id rc
     for a in "$@"; do                      # the destination: the first argument that isn't an option or its value
       n=$((n + 1))
       if [ -n "$skip" ]; then skip=; continue; fi
@@ -127,28 +127,9 @@ if [ -n "${__hoplon_rc:-}" ]; then
     id=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
     rc=$({ printf '__hoplon_remote=%s\n' "$id"; cat "$__hoplon_rc"; } | base64 -w0)
     printf '\e]6973;%s;X;%s;%s\a' "$__hoplon_nonce" "$id" "$(printf %s "$dest" | base64 -w0)"
-    # hoplon-tui --remote: reuse its ssh connection (no new login), in its directory, as its user. sudo closes
-    # the descriptors a process substitution would use, so bash makes it itself, inside the sudo.
-    inner="bash -c 'exec bash --rcfile <(printf %s \"\$1\" | base64 -d) -i' hoplon-ssh $rc"
-    [ -z "${HOPLON_TUI_SSH_CM:-}" ] || via=(-S "$HOPLON_TUI_SSH_CM" -o ControlMaster=no)
-    [ -z "${HOPLON_TUI_SSH_AS:-}" ] || inner="sudo -n -H -u $(printf %q "$HOPLON_TUI_SSH_AS") -- $inner"
-    inner="exec $inner"
-    [ -z "${HOPLON_TUI_SSH_DIR:-}" ] || inner="cd -- $(printf %q "$HOPLON_TUI_SSH_DIR") && $inner"
-    command ssh -t ${via[@]+"${via[@]}"} "$@" "$inner"
+    # bash makes the rcfile's process substitution itself, on that host.
+    command ssh -t "$@" "exec bash -c 'exec bash --rcfile <(printf %s \"\$1\" | base64 -d) -i' hoplon-ssh $rc"
   }
-  # hoplon-tui --remote starts this at once: the shell pane is a hoplon-ssh session to the host hoplon runs on, and
-  # when it ends (the connection drops, or you type exit there) it says so and offers to reconnect, rather than
-  # leaving a prompt on this machine while hoplon works on the other.
-  if [ -n "${HOPLON_TUI_REMOTE_DEST:-}" ]; then
-    __hoplon_remote_shell() {
-      local _
-      while :; do
-        hoplon-ssh "$HOPLON_TUI_REMOTE_DEST"
-        printf '\ndisconnected from %s — Enter reconnects, Ctrl-D closes this pane\n' "$HOPLON_TUI_REMOTE_DEST"
-        read -r _ || exit 0
-      done
-    }
-  fi
 fi
 
 # hoplon-share: output from here to the conversation, to go with your next message (tui/share.py). Only in this
