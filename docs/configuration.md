@@ -76,7 +76,10 @@ add to it by answering `a` on a read card, with `:not_secret PATH…`, or with `
 pane. `:secrets` (`/secrets`, `hoplon --secrets [--json]`) lists every file a sandboxed run would show
 empty, and why, so you can mark the ones that hold no secrets before anything runs.
 `secrets-offered.json` remembers, per project, which set of such files hoplon last told you about, so
-it says so again only when the set changes.
+it says so again only when the set changes. `secret-scan.json` keeps, by each file's sha256, whether
+it looked like it held secrets, so the next hoplon doesn't check the same text again (a big project's
+first scan can take a minute); it holds no text, counts only for the hoplon version that wrote it,
+and can be deleted at any time.
 
 ## Files
 

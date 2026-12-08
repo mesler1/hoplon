@@ -121,8 +121,14 @@ print the lines that look secret in your own terminal, and hoplon-tui shows a fi
 as `s` always has. None of it goes to the model. In hoplon-tui, `s` on a folder /secrets found such
 files in shows all of them whole in the pager, then asks once; the folder's path is all the files pane
 sends, and the files are those of hoplon's report, each marked by the hash of the text you saw, as one
-by one. A scan remembers, by each text's sha256, whether it looked secret, so a second scan in the
-same hoplon (the run after a report, a work session's copy) checks only texts it hasn't seen.
+by one. A scan remembers, by each text's sha256 (and whether its path is source code), whether it looked
+secret, and keeps that in `secret-scan.json` in hoplon's state directory, so a later scan, in this
+hoplon or the next, checks only texts none has seen. The file holds hashes and true or false, no text;
+it is written private to you and read only if it is yours and no one else can write it, like
+`not-secret.json`, whose trust it shares: whoever can write either can make a secret look like none.
+It counts only for the version of hoplon that wrote it, since another may judge a text differently,
+and a damaged one is read as empty. The endpoint key is looked for in every file on every scan, never
+remembered.
 
 ### 3. Excessive agency and tool misuse
 

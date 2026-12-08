@@ -2594,6 +2594,7 @@ def secrets_command(cfg, args):
     refused = coding_refusal(root)
     if refused:
         raise HoplonError(f"this is {refused[0]}; run it in a project directory", EXIT_USAGE)
+    set_looks_file(os.path.join(cfg.home, "secret-scan.json"))
     rows = secret_report(root, values, cfg.not_secret)
     cfg.audit.log("secrets_report", source="--secrets", hidden=sum(r["why"] != "excused" for r in rows),
                   content=sum(r["why"] == "content" for r in rows))
@@ -2634,6 +2635,7 @@ def run_sandbox_shell_cli(cfg, args):
         if not os.path.isdir(args.sandbox_root):
             raise HoplonError(f"--sandbox-root is not a directory: {args.sandbox_root}", EXIT_USAGE, "sandbox")
         root = args.sandbox_root
+    set_looks_file(os.path.join(cfg.home, "secret-scan.json"))
     box = Sandbox(conf, root, eprint)
     box.display_root = os.path.realpath(os.getcwd())
     if conf.get("modules"):
