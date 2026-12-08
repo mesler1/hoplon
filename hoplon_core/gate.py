@@ -287,10 +287,10 @@ class Gate:
         """Offer a tool set's tools to the model and the user from the next request on, or stop. Only a
         blessed tool set whose programs can be trusted is turned on."""
         if on:
-            pl = (find_tool_sets(self.cfg) if self.offered is None else self.offered["tool_sets"]).get(name)
+            pl = find_tool_sets(self.cfg).get(name)
             if not pl:
                 raise HoplonError(f"tool set '{name}' not found", EXIT_USAGE, "unknown_tool_set")
-            st = tool_set_status(self.cfg, pl) if self.offered is None else "blessed"
+            st = tool_set_status(self.cfg, pl)
             if st != "blessed":
                 raise HoplonError(f"tool set '{name}' is {st}; read it, then: hoplon --bless {pl.path}", EXIT_USAGE,
                                  "not_blessed")
@@ -305,8 +305,7 @@ class Gate:
             if set_clash:
                 raise HoplonError(f"tool set '{name}': another tool set already defines {set_clash[0]}", EXIT_USAGE,
                                  "bad_tool_set")
-            if self.offered is None:
-                pl.allow_auto(self.cfg.blessed().get(pl.path, {}).get("auto", []))
+            pl.allow_auto(self.cfg.blessed().get(pl.path, {}).get("auto", []))
             missing = pl.resolve()
             if missing:
                 self.ui.notice(f"tool set '{name}': {', '.join(missing)} left out, as the program isn't installed here")
@@ -1781,22 +1780,16 @@ class Gate:
         return self.work.home.root if getattr(self, "work", None) else self.wd.root
 
     def memories_found(self):
-        """All discovered memories: in remote mode, user memories come from what the local machine sent."""
-        found = find_memories(self.cfg, self._project_root())
-        if getattr(self, "offered", None) is not None:
-            found = {k: v for k, v in found.items() if k[0] != "user"}
-            for k, v in (self.offered.get("memories") or {}).items():
-                found[k] = v
-        return found
+        """All discovered memories."""
+        return find_memories(self.cfg, self._project_root())
 
     def memory_rows(self):
         found = self.memories_found()
-        remote_user = getattr(self, "offered", None) is not None
         vals = self.secrets()
         root = self._project_root()
         rows = []
         for (scope, name), m in sorted(found.items()):
-            st = ("invalid" if m.error else "blessed") if (remote_user and scope == "user") else memory_status(self.cfg, m)
+            st = memory_status(self.cfg, m)
             sec = bool(m.text and memory_has_secret(m.text, vals))
             stale = memory_stale_paths(m.text, root) if (m.text and scope == "project" and not sec) else []
             rows.append({
@@ -1810,12 +1803,11 @@ class Gate:
     def blessed_memories(self):
         """Blessed, non-secret memories as {(scope, name): (Memory, stale_list)}."""
         found = self.memories_found()
-        remote_user = getattr(self, "offered", None) is not None
         vals = self.secrets()
         root = self._project_root()
         out = {}
         for (scope, name), m in sorted(found.items()):
-            st = ("invalid" if m.error else "blessed") if (remote_user and scope == "user") else memory_status(self.cfg, m)
+            st = memory_status(self.cfg, m)
             if st != "blessed" or m.error:
                 continue
             if memory_has_secret(m.text, vals):
@@ -1899,8 +1891,6 @@ class Gate:
             raise ValueError("content must be non-empty Markdown text")
         if not isinstance(prov, str) or not prov.strip() or "\n" in prov or len(prov) > 200:
             raise ValueError("provenance must be one line stating where this memory came from")
-        if getattr(self, "offered", None) is not None and scope == "user":
-            raise ValueError("in remote mode, user-scope memories live on your local machine; propose a 'project' memory or add user memories locally")
         text = memory_text(title, content)
         if len(text.encode("utf-8")) > MEMORY_MAX_BYTES:
             raise ValueError(f"memory exceeds {MEMORY_MAX_BYTES} bytes; keep it concise")

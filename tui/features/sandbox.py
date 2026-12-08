@@ -57,9 +57,6 @@ class SandboxInfo(Feature):
         if arg:
             note("usage: /sandbox or /sandbox shell", c.R)
             return
-        where = c.hoplon_where(h)
-        if where:
-            note(where[0], where[1])
         sb = h.get("sandbox")
         if sb:
             name = clean(sb.get("name", "?") if isinstance(sb, dict) else sb)
@@ -67,15 +64,13 @@ class SandboxInfo(Feature):
             if isinstance(h.get("unsupported"), str):
                 note("  NOT SUPPORTED: " + clean(h["unsupported"]), c.R)
         else:
-            note("hoplon: not sandboxed: it runs directly on " + ("that host" if m.remote() else "this machine")
-                 + ", as you")
-            if not m.remote():
-                note("  sandbox/run hoplon runs it in a podman sandbox, which is not a supported way to run it "
-                     "(the model's sandboxed runs fail there); sandbox/run shell opens a shell in that one")
+            note("hoplon: not sandboxed: it runs directly on this machine, as you")
+            note("  sandbox/run hoplon runs it in a podman sandbox, which is not a supported way to run it "
+                 "(the model's sandboxed runs fail there); sandbox/run shell opens a shell in that one")
         note("your commands: " + (f"run {clean(m.shell_where)} when you approve them" if m.shell_where
                                   else "shown for you to run in your own shell"))
         if h.get("proc_hidden") is False:
-            note("  other users on " + ("that host" if m.remote() else "this host") + " can see the command lines of "
+            note("  other users on this host can see the command lines of "
                  "what runs there (/proc has no hidepid): keep secrets out of commands", c.W)
         r = m.runner
         if not r:
@@ -102,19 +97,16 @@ class SandboxInfo(Feature):
                     note("  module variables:  " + ", ".join(clean(x) for x in vars_))
                 for p, why in r.get("module_skipped") or []:
                     note(f"  module skipped:    {clean(p)} ({clean(why)})", c.W)
-            note("  /network on|off switches its network for this session; /view sandbox (or Alt+v) watches runs live"
-                 + ("" if m.remote() else "; /sandbox shell opens a shell in it"))
+            note("  /network on|off switches its network for this session; /view sandbox (or Alt+v) watches runs "
+                 "live; /sandbox shell opens a shell in it")
         card = m.running_card()
         if card:
             note(f"RUNNING {clean(card.id)} for {card.elapsed()}s: "
                  + ("Ctrl-C or /stop stops it" if card.stoppable else
-                    "it can't be stopped from here in remote mode yet; it ends at its time limit"), c.W)
+                    "this hoplon can't stop it; it ends at its time limit"), c.W)
 
     def _start_shell(self, m):
         c = self.core
-        if m.remote():
-            m.note("/sandbox shell isn't available in remote mode (hoplon is not installed on that host)", c.W)
-            return
         r = m.runner
         if not r:
             m.note("no sandbox: the profile has no 'sandbox'", c.R)

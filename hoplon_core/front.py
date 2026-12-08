@@ -507,7 +507,6 @@ class JsonUI:
         self.lock = threading.Lock()
         self._write_lock = threading.Lock()
         self.again = []          # messages read while a stop came in, handled next
-        self.remote = False      # run_json sets it: the commands answered while busy need it
 
     def emit(self, ev):
         line = json.dumps(ev, ensure_ascii=False) + "\n"
@@ -779,7 +778,7 @@ class JsonUI:
             if c is None:
                 inspect(self.engine, self, msg)
             else:
-                json_command(c, self.engine, self, msg, self.remote)
+                json_command(c, self.engine, self, msg)
         except Exception as err:        # noqa: BLE001 -- a snapshot taken mid-change; never fatal
             self.error(f"{t} could not be read while hoplon is busy ({type(err).__name__}); "
                        "ask again when the reply ends", "busy")
@@ -923,10 +922,10 @@ def review_output(engine, source, lead, text, title):
 # approving samples), the REPL's `ask` step asks and fills in what the wrapper would have sent.
 
 class Front:
-    """Who is asking: the REPL (source ":NAME") or the wrapper, whether this is remote mode, and the problems an
-    action reported while still replying (error(text, kind)), which the front end shows with the reply."""
-    def __init__(self, repl, name="", remote=False):
-        self.repl, self.remote, self.problems = repl, remote, []
+    """Who is asking: the REPL (source ":NAME") or the wrapper, and the problems an action reported while still
+    replying (error(text, kind)), which the front end shows with the reply."""
+    def __init__(self, repl, name=""):
+        self.repl, self.problems = repl, []
         self.source = f":{name}" if repl else "wrapper"
 
     def error(self, text, kind):
@@ -1308,18 +1307,13 @@ def named_on_off(text):
     return dict(got, name=name) if name and got else None
 
 
-def switch(what, key, sent, turn, rows):
-    """Switch a skill or tool set on or off, and reply with the listing. In remote mode only what the user's own
-    machine sent can be used: anything else is refused here, before the engine."""
+def switch(key, turn, rows):
+    """Switch a skill or tool set on or off, and reply with the listing."""
     def act(e, m, front):
-        if front.remote and m["name"] not in e.offered[key]:
-            front.error(f"{what} '{one_line(m['name'])[0]}' wasn't sent from your machine: in remote mode, only the "
-                        f"{what}s hoplon-tui sent ({sent}) can be used", "remote")
-        else:
-            try:
-                turn(e, m["name"], m["on"])
-            except HoplonError as err:
-                front.error(str(err), err.kind)
+        try:
+            turn(e, m["name"], m["on"])
+        except HoplonError as err:
+            front.error(str(err), err.kind)
         return {key: rows(e)}
     return act
 
@@ -1518,21 +1512,15 @@ def memory_act(e, m, front):
             raise HoplonError(f"no memory '{m['scope']}/{m['name']}' found", EXIT_USAGE, "memory")
         if mem.error:
             raise HoplonError(mem.error, EXIT_USAGE, "memory")
-        st = "blessed" if (getattr(e, "offered", None) is not None and mem.scope == "user") else memory_status(e.cfg, mem)
+        st = memory_status(e.cfg, mem)
         return {"action": "show", "scope": mem.scope, "name": mem.name, "key": mem.key, "path": mem.path,
                 "source": mem.source, "title": mem.title, "text": mem.text, "status": st,
                 "secret": memory_has_secret(mem.text, e.secrets()), "memories": e.memory_rows()}
     if action == "save":
-        if front.remote and m["scope"] == "user":
-            raise HoplonError("in remote mode, user-scope memories live on your local machine; edit them locally",
-                              EXIT_USAGE, "remote")
         path, existed = e.save_user_memory(m["scope"], m["name"], m["text"], front.source)
         return {"action": "save", "scope": m["scope"], "name": m["name"], "path": path, "existed": existed,
                 "memories": e.memory_rows()}
     if action == "forget":
-        if front.remote and m["scope"] == "user":
-            raise HoplonError("in remote mode, user-scope memories live on your local machine; forget them locally",
-                              EXIT_USAGE, "remote")
         path = e.forget_user_memory(m["scope"], m["name"], front.source)
         return {"action": "forget", "scope": m["scope"], "name": m["name"], "path": path,
                 "memories": e.memory_rows()}
@@ -1591,8 +1579,7 @@ FRONT_COMMANDS = {c.name: c for c in [
                  lambda e, m, r: skill_lines(r["skills"], mark=True) or ["no skills found"], ":skills", "",
                  looks=lambda m: True),
     FrontCommand("skill", named_on_off, lambda m: isinstance(m.get("name"), str) and isinstance(m.get("on"), bool),
-                 switch("skill", "skills", "the profile's, default_skills and -k", turn_skill,
-                        lambda e: e.skill_rows()),
+                 switch("skills", turn_skill, lambda e: e.skill_rows()),
                  lambda e, m, r: [f"skill {one_line(m['name'])[0]} is {'on' if m['on'] else 'off'} from your next "
                                   "message"],
                  ":skill NAME on|off", "skill needs 'name' and 'on': true or false", reply="skills"),
@@ -1601,8 +1588,7 @@ FRONT_COMMANDS = {c.name: c for c in [
                  lambda e, m, r: tool_set_lines(r["tool_sets"]), ":tool_sets", "", looks=lambda m: True),
     FrontCommand("tool_set", named_on_off,
                  lambda m: isinstance(m.get("name"), str) and isinstance(m.get("on"), bool),
-                 switch("tool set", "tool_sets", "the profile's and default_tools",
-                        lambda e, name, on: e.set_tool_set(name, on), lambda e: e.tool_set_rows()),
+                 switch("tool_sets", lambda e, name, on: e.set_tool_set(name, on), lambda e: e.tool_set_rows()),
                  lambda e, m, r: [f"tool set {one_line(m['name'])[0]} is {'on' if m['on'] else 'off'} from your "
                                   "next message"],
                  ":tool_set NAME on|off", "tool_set needs 'name' and 'on': true or false",
@@ -1644,12 +1630,12 @@ FRONT_COMMANDS = {c.name: c for c in [
 ]}
 
 
-def json_command(c, engine, ui, msg, remote):
+def json_command(c, engine, ui, msg):
     """One of the shared commands, from the JSON protocol: check it, do it, reply."""
     if not c.check(msg):
         ui.error(c.bad, "bad_message")
         return
-    front = Front(False, remote=remote)
+    front = Front(False)
     try:
         reply = c.act(engine, msg, front)
     except HoplonError as err:
@@ -2323,8 +2309,8 @@ def log_shell_event(engine, ui, msg):
         engine.log_shell_run_exit(pid, rc, note=note, plan=plan, host=host)
 
 
-def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()):
-    ui.engine, ui.remote = engine, remote
+def run_json(engine, ui, first_prompt, attachments, after_hello=()):
+    ui.engine = engine
 
     # SIGINT stops a sandboxed run, as Ctrl-C does in the REPL, and is ignored otherwise: the default would end
     # hoplon, and with it the conversation, wherever it happened to arrive.
@@ -2335,7 +2321,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
     user, uid = whoami()
     ran = running_bundle()
     ui.emit({"type": "hello", "protocol": PROTOCOL, "version": VERSION, "bundle": ran,
-             "host": socket.gethostname(), "user": user, "uid": uid, "remote": remote,
+             "host": socket.gethostname(), "user": user, "uid": uid,
              "features": ["proposals", "decisions", "attach", "register_tools", "compact", "context", "coding",
                           "fixtures", "leftovers", "not_secret", "secrets", "images", "panels",
                           "unregister_tools", "profile", "merge",
@@ -2406,7 +2392,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
             return EXIT_OK
         t = msg.get("type")
         if t in FRONT_COMMANDS:
-            json_command(FRONT_COMMANDS[t], engine, ui, msg, remote)
+            json_command(FRONT_COMMANDS[t], engine, ui, msg)
         elif t == "user":
             text = msg.get("text")
             if not isinstance(text, str):
@@ -2520,8 +2506,7 @@ def run_json(engine, ui, first_prompt, attachments, remote=False, after_hello=()
 # Main
 
 def running_bundle():
-    """The sha256 of the bundle that is running: as the hoplon script made it, or as remote mode's bootstrap received
-    it."""
+    """The sha256 of the bundle that is running, as the hoplon script made it."""
     return BUNDLE_SHA256
 
 
@@ -2550,12 +2535,6 @@ def parse_args(argv):
     ap.add_argument("--sandbox-root", metavar="DIR", help=argparse.SUPPRESS)
     ap.add_argument("--sandbox-fixtures", metavar="DIR", help=argparse.SUPPRESS)
     ap.add_argument("--json", action="store_true", help="JSON Lines over stdio, for wrappers")
-    ap.add_argument("--config-stdin", action="store_true",
-                    help="with --json: read the endpoint, profile and session token from the first line of stdin "
-                         "(for hoplon-tui's remote mode)")
-    ap.add_argument("--remote-config", action="store_true",
-                    help="print the resolved endpoint, profile, skills and tool sets as one JSON line, without any key "
-                         "(for hoplon-tui's remote mode; takes -e, -p, -k and --tools)")
     ap.add_argument("--bless", metavar="PATH",
                     help="review and bless a skill or tool set directory, endpoint, profile, hook or memory file")
     ap.add_argument("--new-endpoint", action="store_true",
@@ -2574,8 +2553,6 @@ def parse_args(argv):
                          "and why, with the lines that look secret (with --json: as JSON, without any text)")
     ap.add_argument("--clean-stale", action="store_true",
                     help="remove the stale leftovers that can be removed safely, after showing them and asking")
-    ap.add_argument("--bundle", action="store_true",
-                    help="write hoplon as the one script remote mode sends to stdout, and its sha256 to stderr")
     ap.add_argument("--version", action="version", version=f"hoplon {VERSION} (protocol {PROTOCOL})")
     return ap.parse_args(argv)
 
@@ -2671,15 +2648,7 @@ def run_sandbox_shell_cli(cfg, args):
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    if args.bundle:
-        eprint("hoplon: --bundle is answered by the hoplon script, alone: hoplon --bundle")
-        return EXIT_USAGE
     try:
-        if args.config_stdin and not args.json:
-            raise HoplonError("--config-stdin needs --json", EXIT_USAGE)
-        if args.config_stdin and (args.endpoint or args.profile or args.session or args.skill):
-            raise HoplonError("--config-stdin takes the endpoint and profile from stdin: not with -e, -p, -S or -k",
-                             EXIT_USAGE)
         cfg = Config()
         cfg.ensure()
         if args.bless:
@@ -2692,11 +2661,6 @@ def main(argv=None):
             return EXIT_OK if new_endpoint(cfg) else EXIT_ERROR
         if args.sandbox_shell:
             return run_sandbox_shell_cli(cfg, args)
-        if args.remote_config:
-            if args.session:
-                raise HoplonError("--remote-config takes only -e, -p, -k and --tools", EXIT_USAGE)
-            print(json.dumps(export_remote(cfg, args.profile, args.endpoint, args.skill, args.tools)))
-            return EXIT_OK
         if args.list_skills:
             rows = skill_rows(cfg)
             if args.json:
@@ -2739,26 +2703,18 @@ def main(argv=None):
                 for r in rows:
                     print(f"{one_line(r['id'])[0]:28} {one_line(r['endpoint'] or '-')[0]:12} "
                           f"{one_line(r['profile'] or '-')[0]:12} {one_line(r['updated'] or '')[0]:26} "
-                          + (f"[on {one_line(r['remote'])[0]}] " if r.get("remote") else "")
+                          + (f"[remote mode, on {one_line(r['remote'])[0]}] " if r.get("remote") else "")
                           + f"{one_line(r['first'])[0]}")
             return EXIT_OK
 
         session = Session.open(cfg, args.session)
         notices = []
         after_hello = []
-        offered = None
-        if args.config_stdin:
-            endpoint, persona, offered = remote_config(sys.stdin.readline(), cfg.audit)
-            if offered["session"]:
-                session.resume_from(offered["session"]["name"], offered["session"]["data"])
-        else:
-            pname = args.profile or (session.profile if session.resumed else cfg.default_profile)
-            persona = select_named(cfg, "profile", pname) if pname else None
-            endpoint = select_endpoint(cfg, args.endpoint or (persona.endpoint if persona else None)
-                                       or session.endpoint or cfg.default_endpoint)
+        pname = args.profile or (session.profile if session.resumed else cfg.default_profile)
+        persona = select_named(cfg, "profile", pname) if pname else None
+        endpoint = select_endpoint(cfg, args.endpoint or (persona.endpoint if persona else None)
+                                   or session.endpoint or cfg.default_endpoint)
         destination_id = endpoint.destination_id()
-        if args.config_stdin:           # hoplon-tui checked the real endpoint against the session, on your machine
-            session.destination_id = destination_id
         if session.messages and session.destination_id != destination_id:
             reason = ("has a different destination" if session.destination_id else
                       "was saved before its destination was recorded")
@@ -2772,9 +2728,7 @@ def main(argv=None):
         if session.resumed and args.profile and session.profile != args.profile:
             notices.append(f"session '{session.id}' was used with profile '{session.profile or '-'}', "
                            f"now '{args.profile}'")
-        if args.config_stdin:
-            base = list(offered["skills"])      # what your machine sent is what it had on
-        elif not session.resumed:
+        if not session.resumed:
             base = persona.skills if persona and persona.skills is not None else cfg.default_skills
         else:
             base = persona.skills if args.profile and persona and persona.skills else []
@@ -2785,19 +2739,12 @@ def main(argv=None):
         for k in base + args.skill:
             if k not in session.skills:
                 session.skills.append(k)
-        if args.config_stdin:
-            tool_sets = list(offered["tool_sets"])
-            if args.tools:
-                notices.append("--tools is ignored in remote mode: the tool sets come from your machine")
-        else:
-            tool_sets = list(dict.fromkeys((persona.tool_sets if persona and persona.tool_sets is not None
-                                          else cfg.default_tools) + args.tools))
+        tool_sets = list(dict.fromkeys((persona.tool_sets if persona and persona.tool_sets is not None
+                                      else cfg.default_tools) + args.tools))
 
         prompt = " ".join(args.prompt) if args.prompt else None
         if args.json:
             ui = JsonUI()
-            if offered and offered["session"]:
-                session.relay = lambda data: ui.emit({"type": "session_save", "session": data})
         elif sys.stdin.isatty() and sys.stdout.isatty():
             ui = TtyUI()
         else:
@@ -2813,7 +2760,7 @@ def main(argv=None):
                 flags = " and ".join(f for f, on in (("--modules", args.modules), ("--same-path", args.same_path)) if on)
                 notices.append(f"{flags} has no effect: this profile has no sandbox")
         engine = Engine(cfg, endpoint, session, ui, coding=coding, profile=persona, anywhere=args.coding_anywhere,
-                        tool_sets=tool_sets, offered=offered, sandbox_overrides=sandbox_overrides)
+                        tool_sets=tool_sets, sandbox_overrides=sandbox_overrides)
         if isinstance(ui, TtyUI):       # hooks only run for a person at the terminal, the UI chosen above
             engine.notifier = Notifier.start(engine)
         for n in notices:
@@ -2825,7 +2772,7 @@ def main(argv=None):
         exit_on_signals()
         if args.json:
             try:
-                return run_json(engine, ui, prompt, attachments, args.config_stdin, after_hello)
+                return run_json(engine, ui, prompt, attachments, after_hello)
             finally:
                 engine.leave_work()
         cfg.audit.log("start", mode="repl" if prompt is None else "oneshot", bundle=running_bundle(),

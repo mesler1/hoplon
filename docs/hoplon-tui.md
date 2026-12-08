@@ -17,12 +17,8 @@ Resume this conversation: hoplon-tui -S tui-k7f3qa
 It prints that only once something was said, so there is a session to resume. `hoplon --list-sessions`
 lists them all.
 
-With `--remote` it works the same way, and the session is kept here, on your machine, not on the host: hoplon
-there gets the saved conversation when it starts and sends every save back, and hoplon-tui writes it here. The
-resume command it prints includes `--remote`. A remote session is marked with the host and user it ran as, and is
-only ever sent back to that host as that user: hoplon-tui refuses to resume a local session on a host, or one host's
-session on another, and plain `hoplon -S` refuses to resume a remote one here, so a conversation never reaches a
-machine it didn't come from. `hoplon --list-sessions` shows where each remote one ran.
+A session kept by hoplon-tui's former remote mode (`hoplon --list-sessions` marks it `[remote mode, on HOST]`) can't
+be resumed: its conversation ran on that host.
 
 `--no-save` keeps nothing of the conversation on disk: no session is written, and nothing is printed
 to resume. `{"save_sessions": false}` in `~/.config/hoplon/tui.json` makes that the default; `-S NAME`
@@ -110,63 +106,21 @@ on, and nothing is installed there. The session has a key of its own that never 
 command line or on screen; see SECURITY.md, section 7. Plain `ssh` still works, but hoplon-tui
 can't follow it, and `/run` refuses while it runs.
 
-## Remote mode
+## A model on another machine
 
+hoplon and hoplon-tui run on your machine. When the model's server runs elsewhere, say vLLM on a GPU host, reach it
+through an ssh tunnel, and point an endpoint at your end of it:
+
+```bash
+ssh -N -L 8000:127.0.0.1:8000 gpuhost       # your port 8000 leads to port 8000 on gpuhost's loopback
 ```
-hoplon-tui --remote me@devbox --dir /srv/project                    # hoplon runs on devbox, in that directory
-hoplon-tui --remote me@devbox --dir /srv/project --as svc           # ... as another user, through sudo -n
-hoplon-tui --remote me@devbox -e work -p coder -- -J me@bastion     # a bastion; more ssh options after --
+
+```json
+{"name": "gpu", "base_url": "http://127.0.0.1:8000/v1", "model": "your-model"}
 ```
 
-The screen, your endpoint's API key and your blessed configuration stay on your machine. hoplon runs on the
-host, in PATH, as you or as `--as USER` (which needs `sudo -n -u USER` to work without a password there; the
-launcher checks). The shell pane is a followed session on the same host, as the same user, in the same directory,
-and says `disconnected from HOST` and offers to reconnect if it drops. Prefer ProxyJump (`-J`, or `ProxyJump` in
-`~/.ssh/config`) to agent forwarding for a bastion: the connection never offers your agent to the host, and hoplon-tui
-passes `-a` to ssh so a config file can't either.
-
-What happens, before tmux starts (so a password or second factor is asked for in your own terminal):
-
-1. `hoplon --remote-config` resolves `-e` and `-p` exactly as a normal start would (default endpoint and profile,
-   blessing checks, a changed file is refused) and prints the endpoint and profile *without* `key_env`, `key_file`,
-   `proxy`, `headers` or `ca_bundle`. The skills and tool sets in use (the profile's, or `default_skills` and
-   `default_tools`, plus `-k`) go with their files, if they are blessed here; one that isn't is left out, with a
-   message. On the host they are checked against the hashes blessed here, the tool sets' programs are looked for there
-   (a command whose program is missing there is left out, as locally), and nothing blessed only on the host can be
-   used. So the Slurm tool set's tools run on the cluster.
-2. An ssh master connection (`ssh -M -S STATE/cm -fN`, then the host's checks: Python 3.10 or newer as the target user,
-   `sudo -n` for `--as`, the directory) whose control socket lives in hoplon-tui's private 0700 state directory.
-3. `tui/keyproxy.py` starts here on a Unix socket, with a random token on its stdin.
-4. `ssh -O forward -R 127.0.0.1:0:STATE/kp.sock` opens a loopback port on the host that leads to that proxy.
-5. The conversation pane runs hoplon there over the same connection: a short Python program reads hoplon's own source
-   from stdin (it is too big for a command line), runs it, and hoplon then reads a config line (the endpoint, whose
-   `base_url` is that loopback port, the profile and the token) and the usual protocol. Nothing is installed or
-   left on the host, and it is always the same hoplon version as yours. What is sent is `hoplon --bundle`; the
-   program hashes it as it arrives, and the conversation ends unless hoplon there names that same sha256.
-
-The proxy accepts only `GET /v1/models` and `POST /v1/chat/completions` with the token, adds the key and the
-endpoint's headers, and sends the request on through the endpoint's own TLS and proxy settings. On exit the proxy,
-the forward and the ssh connection are closed; detaching tmux keeps the launcher running to hold them, so Ctrl-C there
-ends the session.
-
-You can see where it runs: the banner says `hoplon runs ON host AS user in dir` and the info panel's WHERE section
-says `ON host AS user in dir` (both red as root), the header names the host, and the banner gives the audit log's path on the host (`hello`'s `audit`). The sessions,
-audit log and `~/.config/hoplon` that hoplon uses are those of the user it runs as on the host; its endpoint is not
-blessed there, because the blessing happened here. Test it against a SLES container with `tests/remote_sshd.sh test`, or against a real host of yours with
-`HOPLON_TEST_REMOTE_HOST=me@devbox python3 -m unittest tests.test_remote.TestRealHost` (a turn, then a sandboxed run and a
-stopped one if the host has rootless podman and `HOPLON_TEST_REMOTE_IMAGE`, default `docker.io/library/alpine:3`, pulled; it works in a
-`mktemp -d` directory there and removes it).
-
-Limits: the host's login shell must be POSIX-like, its sshd must allow remote TCP forwarding (`AllowTcpForwarding yes`
-or `AllowTcpForwarding remote`, and not `DisableForwarding yes`; the launcher names `AllowTcpForwarding` if the reverse
-forward is refused), and `python3`, `python3.13` ... `python3.10` is searched in that order for 3.10 or newer (SLES:
-`zypper install python311`). With `--as USER`, narrow sudoers rules work without `NOPASSWD: ALL`: the launcher checks
-`sudo -n -H -u USER -- python3*` directly (no `true`, `sh` or `test` needed) and uses that Python to check `--dir`;
-allowing `python3*` and `bash` runs both hoplon and the shell pane as `USER` (if sudoers allows only `python3*`, hoplon
-still runs as `USER` and the launcher prints a note that the shell pane needs `bash`). Password and second-factor (MFA)
-prompts happen once at the ssh master before tmux starts; subsequent commands reuse the master socket with
-`ControlMaster=no` and `BatchMode=yes`.
-Another user of that host can reach the forwarded port, which is why the token matters (SECURITY.md).
+hoplon takes a loopback address for a local server, so it adds no pacing between requests (`min_interval`). To run
+the model's proposed commands on another host, use `hoplon-ssh` in the shell pane (above).
 
 ## Files that look like secrets
 
@@ -206,7 +160,7 @@ The conversation column uses the same tab bar as the right column:
   auto-follow until you return to the bottom). It connects on a receive-only IPC role, so nothing typed there reaches
   the container, hoplon, or the model, and shows a `⏵` badge in the tab strip while a run is going.
 - **Audit timeline tab (`/audit`):** shows hoplon's audit log grouped by day and hour with entry counts and kind
-  breakdowns (works in remote mode too via hoplon's `audit` message). Click or press `Enter` on an hour to expand its
+  breakdowns, from hoplon's `audit` message. Click or press `Enter` on an hour to expand its
   one-line entries, click or press `Enter` on an entry to expand formatted details in place (paired with this session's
   proposal cards for readable commands and output), or double-click / press `v` for a full-screen modal popup. Press `s`
   (or click the top header) to switch between this session and all sessions, `r` to refresh, and `m` to load older pages.
@@ -282,7 +236,7 @@ isn't there. The info panel and what you share show the command itself, without 
 history (the up arrow) keeps the line as it was typed. A command you type in the shell pane yourself, or one a card
 leaves at the prompt for you to edit, is run as you typed it.
 
-On another host (`hoplon-ssh`, or remote mode's shell pane), hoplon-tui can only send Ctrl-C: its processes
+On another host (`hoplon-ssh`), hoplon-tui can only send Ctrl-C: its processes
 aren't here. If the command goes on, a note says so and you stop it in the shell pane yourself. Commands you type
 in the shell pane yourself have no time limit.
 
@@ -300,14 +254,13 @@ You still see the output as it runs. Nothing starts a turn: each share waits, wi
 can collect several and then ask about them all ("what do these have in common?"). `/shared` lists
 what is waiting, `/shared drop N` takes one back and `/shared clear` takes them all back; the info
 panel shows how many are waiting. `-r` opens the output in your editor before it is sent. Long output
-is cut to its start and end, and hoplon masks the secrets it recognises, as for `/share`. Not yet in
-remote mode, where the shell pane is on the other host.
+is cut to its start and end, and hoplon masks the secrets it recognises, as for `/share`. Not in a `hoplon-ssh`
+session on another host, which has no way back to hoplon-tui.
 
 ## Images
 
 `/attach PATH` attaches a PNG or JPEG image to your next message, for an endpoint whose model takes images: one
-whose file has `"vision": true`. The REPL's `:attach PATH` does the same for an image. hoplon reads the file, so in
-remote mode `PATH` is on the remote host.
+whose file has `"vision": true`. The REPL's `:attach PATH` does the same for an image. hoplon reads the file.
 
 - An image goes exactly as the file is, and what goes is your decision: hoplon can't mask what is in it. Look at a
   screenshot before you attach it: a key, a password or a private message in it goes to the endpoint. So does its

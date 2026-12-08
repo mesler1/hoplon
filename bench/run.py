@@ -84,13 +84,20 @@ def make_repo(task_dir, where):
     return root
 
 
-def sandbox_of(profile, endpoint, hoplon, env):
-    """The profile's sandbox, as hoplon itself resolves the profile: (podman, image, memory, pids)."""
-    args = [sys.executable, hoplon, "--remote-config", "-p", profile] + (["-e", endpoint] if endpoint else [])
-    r = subprocess.run(args, capture_output=True, text=True, env=env)
+def sandbox_of(profile, hoplon, env):
+    """The profile's sandbox, from the file hoplon itself finds for that name, blessed: (podman, image, memory, pids)."""
+    r = subprocess.run([sys.executable, hoplon, "--list-profiles", "--json"], capture_output=True, text=True, env=env)
     if r.returncode != 0:
-        raise BenchError(f"hoplon could not use profile {profile!r}: {r.stderr.strip() or r.stdout.strip()}")
-    prof = json.loads(r.stdout).get("profile") or {}
+        raise BenchError(f"hoplon could not list profiles: {r.stderr.strip() or r.stdout.strip()}")
+    row = next((p for p in json.loads(r.stdout).get("profiles", []) if p.get("name") == profile), None)
+    if not row or row.get("status") != "blessed":
+        raise BenchError(f"hoplon could not use profile {profile!r}: "
+                         + (f"it is {row.get('status')} ({row.get('path')})" if row else "there is none"))
+    try:
+        with open(row["path"], encoding="utf-8") as f:
+            prof = json.load(f)
+    except (OSError, ValueError) as e:
+        raise BenchError(f"profile {profile!r}: {e}") from None
     if not prof.get("sandbox"):
         raise BenchError(f"profile {profile!r} needs a \"sandbox\": work sessions test in it")
     sb = prof["sandbox"]
@@ -435,7 +442,7 @@ def main(argv=None):
             return 0 if all(r["passed"] == r["runs"] for r in results) else 1
         tasks = load_tasks(opts.tasks, opts.task)
         env = dict(os.environ)
-        sandbox = sandbox_of(opts.profile, opts.endpoint, opts.hoplon, env)
+        sandbox = sandbox_of(opts.profile, opts.hoplon, env)
         try:
             commit = git(os.path.dirname(os.path.abspath(opts.hoplon)), "rev-parse", "--short", "HEAD").strip()
         except (subprocess.CalledProcessError, OSError):

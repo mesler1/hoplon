@@ -426,19 +426,6 @@ class TestRateLimitPacing(Guard):
         finally:
             srv.close()
 
-    def test_remote_export_preserves_effective_min_interval(self):
-        ep_dir = os.path.join(self.home, "endpoints")
-        os.makedirs(ep_dir, exist_ok=True)
-        ep_path = os.path.join(ep_dir, "remote-api.json")
-        with open(ep_path, "w") as f:
-            json.dump({"name": "remote-api", "base_url": "https://api.example.com/v1", "model": "m"}, f)
-        self.cfg.set_blessed(ep_path, {"kind": "endpoint", "name": "remote-api", "hash": G.hash_file(ep_path)})
-        with open(os.path.join(self.home, "config.json"), "w") as f:
-            json.dump({"min_interval": 1.5}, f)
-        cfg2 = G.Config(self.home)
-        exported = G.export_remote(cfg2, None, "remote-api")
-        self.assertEqual(exported["endpoint"]["min_interval"], 1.5)
-
 
 class TestAuditTimeline(Guard):
     def setUp(self):

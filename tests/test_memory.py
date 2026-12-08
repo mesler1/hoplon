@@ -1,5 +1,5 @@
 """Tests for cross-session memory (#113): blessing, index-only loading, secret refusal, storage permissions,
-work-session deferral, file-tool/sandbox isolation, CLI/JSON/remote commands, and TUI support.
+work-session deferral, file-tool/sandbox isolation, CLI/JSON commands, and TUI support.
 Run: python3 -m unittest discover -s tests"""
 
 import io
@@ -336,7 +336,7 @@ class TestMemoryInterfaces(Guard):
         self.proj = self.mkdir(self.home, "proj2")
         os.mkdir(os.path.join(self.proj, ".git"))
 
-    def test_front_command_and_remote_export_and_cli_list(self):
+    def test_front_command_and_cli_list(self):
         e, _ = self.engine(self.proj, coding="--coding")
         e.client = FakeClient()
         cmd = G.FRONT_COMMANDS["memory"]
@@ -350,23 +350,6 @@ class TestMemoryInterfaces(Guard):
         # Show via JSON command
         r_show = cmd.act(e, {"action": "show", "scope": "user", "name": "env"}, front)
         self.assertIn("Use Python 3.11.", r_show["text"])
-
-        # Export for remote mode carries blessed user memory, and remote_memories validates hash
-        exported = G.export_memories(self.cfg)
-        self.assertEqual(len(exported), 1)
-        loaded = G.remote_memories(exported, lambda msg: G.HoplonError(msg, G.EXIT_USAGE, "bad_config"))
-        self.assertIn(("user", "env"), loaded)
-        self.assertEqual(loaded[("user", "env")].title, "Env")
-
-        # Tampered hash is refused
-        bad = [dict(exported[0], hash="0" * 64)]
-        with self.assertRaises(G.HoplonError):
-            G.remote_memories(bad, lambda msg: G.HoplonError(msg, G.EXIT_USAGE, "bad_config"))
-
-        # Remote mode refuses saving/forgetting user-scope memories
-        r_front = G.Front(False, remote=True)
-        with self.assertRaises(G.HoplonError):
-            cmd.act(e, {"action": "forget", "scope": "user", "name": "env"}, r_front)
 
         # CLI --list-memories --json
         buf = io.StringIO()

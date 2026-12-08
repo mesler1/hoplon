@@ -1,5 +1,5 @@
 """/attach PATH: an image (PNG or JPEG) for your next message, for an endpoint that takes images. hoplon reads the
-file, so in remote mode PATH is on the remote machine."""
+file."""
 
 from . import Feature
 

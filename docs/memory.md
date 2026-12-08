@@ -6,7 +6,7 @@ hoplon supports optional, security-first cross-session memory: plain Markdown fi
 
 Each memory is a single UTF-8 Markdown file (`<slug>.md`, at most 4 KiB) with a `# Title` first line and concise notes below it:
 
-- **`user` scope:** `~/.config/hoplon/memory/<slug>.md` (mode `0600` in a `0700` directory). Follows you across projects. In remote mode (`hoplon-tui --remote`), your blessed user memories are exported over ssh like skills (read-only on the remote host).
+- **`user` scope:** `~/.config/hoplon/memory/<slug>.md` (mode `0600` in a `0700` directory). Follows you across projects.
 - **`project` scope:** `.hoplon/memory/<slug>.md` at the repository root (or working directory outside git). Can be committed and shared with teammates.
 
 ## Trust model and blessing

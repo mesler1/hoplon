@@ -2,7 +2,7 @@
 
 A tool set can declare a "pane": a program in its directory, blessed with the rest of it, that shows something (the
 Slurm console shows nodes and jobs). hoplon-tui runs it out of process, in a tmux pane of its own, never inside the
-conversation pane, which holds the API key's way in (the key proxy's token, in remote mode) and every answer to hoplon.
+conversation pane, which holds every answer to hoplon.
 The pane connects to the private socket as "tools:NAME" (tui/ipc.py) and may only:
 
   run     one of its own tool set's read-only tools, through hoplon, with hoplon's checks, cache and rate limits;
@@ -116,8 +116,6 @@ class ToolSets(Feature):
             m.note(f"switch it on first: /tools {c.clean(name)} on", c.W)
         elif not pane:
             m.note(f"tool set {c.clean(name)} has no pane", c.W)
-        elif (m.hello or {}).get("remote"):
-            m.note("tool set panes don't run in remote mode yet", c.W)
         elif not (isinstance(pane, str) and PANE_NAME.fullmatch(pane) and isinstance(d, str) and os.path.isabs(d)):
             m.note(f"tool set {c.clean(name)}: hoplon gave no usable pane", c.R)
         else:

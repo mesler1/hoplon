@@ -199,8 +199,6 @@ class Panels(Feature):
             words = []
         if len(words) != 1:
             m.note("usage: /panel install DIR (quote it if it has spaces)", c.R)
-        elif m.remote():
-            m.note("panels don't run in remote mode yet, so they can't be installed from it", c.W)
         elif self.home is None:
             self.to_install = os.path.abspath(os.path.expanduser(words[0]))
             m.send({"type": "panels"})
@@ -240,8 +238,6 @@ class Panels(Feature):
             m.note(f"panel {c.clean(name)} is {c.clean(str(row.get('status', 'not blessed')))}: "
                    + (c.clean(str(row["error"])) if row.get("error") else
                       f"bless it first: hoplon --bless {c.clean(shlex.quote(str(row.get('dir', ''))))}"), c.R)
-        elif m.remote():
-            m.note("panels don't run in remote mode yet", c.W)
         elif not (isinstance(row.get("dir"), str) and os.path.isabs(row["dir"]) and isinstance(row.get("program"), str)
                   and PROGRAM.fullmatch(row["program"])):
             m.note(f"panel {c.clean(name)}: hoplon gave no usable program", c.R)

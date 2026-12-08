@@ -83,7 +83,7 @@ To let the model run its own builds and tests in an offline container, on this h
   approved files, command-line use
 - [Configuration](docs/configuration.md): `~/.config/hoplon`, settings, the files in this repository,
   the live test
-- [hoplon-tui](docs/hoplon-tui.md): the terminal UI, another host over ssh, remote mode, the file tree
+- [hoplon-tui](docs/hoplon-tui.md): the terminal UI, another host over ssh, the file tree
 - [Work sessions](docs/work-sessions.md): the model plans, codes, tests and commits on a branch of its own
 - [Benchmark tasks](bench/README.md): fixed work-session tasks, to check a prompt or model change against real runs
 - [Sandbox](docs/sandbox.md): the model's own sandboxed builds and tests, and why running hoplon itself in a container is not supported

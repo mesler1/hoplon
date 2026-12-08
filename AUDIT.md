@@ -181,18 +181,12 @@ touch the system, and each part uses only the parts before it.
 | It asks instead when another command finished too, or the output came from another host | `tui/conversation.py: App.poll_run` | `test_tui.TestPlanShare` |
 | A command skipped after another in the same reply can't be opened by `:run` | `turn.py: Engine.loop` | `test_hoplon.TestEndToEnd.test_a_bare_run_opens_the_command_that_was_shown_not_one_skipped_after_it` |
 
-### Remote hoplon
+### Where hoplon runs
 
 | Claim | Kept by | Shown by |
 | --- | --- | --- |
-| `key_env`, `key_file`, `proxy` and other URLs are refused | `config.py: remote_config` | `test_remote_config.TestRemoteConfigLine.test_refusals` |
-| The export carries no key, headers or proxy | `config.py: export_remote` | `test_remote_config.TestRemoteConfigExport.test_exports_without_key_headers_or_proxy` |
-| Skills and tool sets are built from the bytes sent | `config.py: remote_items` | `test_remote_config.TestRemoteConfigLine.test_items_are_made_from_the_bytes_sent` |
-| A hash that differs refuses the whole config | `config.py: remote_items` | `test_remote.TestToolSetsAndSkills.test_a_changed_file_in_the_config_line_is_refused` |
-| A remote session is not resumed locally | `turn.py: Session.open` | `test_remote_config.TestRemoteConfigLine.test_a_remote_session_is_not_resumed_by_hoplon_here` |
-| `hello` names the bundle that ran | `front.py: running_bundle` | `test_remote.TestBundle.test_hello_names_the_bundle_that_was_sent` |
-| No file in the remote directory runs before the bundle is hashed | `tui/remote.py: bootstrap_command` | `test_remote.TestEndToEnd.test_a_module_in_the_directory_it_starts_in_does_not_run` |
-| The commit the bootstrap passes on is shown only if it looks like one | `hoplon_core/base.py: full_version` | `test_remote.TestVersion.test_the_version_is_the_release_plus_a_well_formed_commit_only` |
+| A session hoplon-tui's former remote mode kept is not resumed | `turn.py: Session.open` | `test_hoplon.TestNoRemoteMode.test_a_session_remote_mode_kept_is_refused` |
+| `hello` names the bundle that ran | `front.py: running_bundle` | `test_hoplon.TestNoRemoteMode.test_hello_names_the_bundle_that_ran` |
 
 ## 8. Supply chain and configuration trust
 
@@ -334,7 +328,7 @@ a fix makes it pass, until the marker comes off and the row says `fixed`. `untes
 | L6 | #164 | open | `gate.py: Gate.run_user` | `test_security_findings.TestL6RunUser.test_l6_the_gate_refuses_a_write_tool_asked_for_by_a_wrapper` |
 | L7 | #164 | untested | tui/shellrc | none |
 | L8 | #164 | untested | `gate.py: Gate.make_proposal` | none |
-| L9 | #164 | untested | tui/keyproxy.py | none |
+| L9 | #164 | fixed | `tui/hoplon-tui` (remote mode and its key proxy removed) | `test_security_findings.TestL9KeyProxyGone.test_l9_there_is_no_key_proxy_to_reach` |
 | L10 | #164 | untested | `base.py: Audit.log` | none |
 | L11 | #164 | open | `sandbox.py: coding_refusal` | `test_security_findings.TestL11CodingRefusal.test_l11_a_directory_holding_hoplons_config_or_state_is_refused` |
 | L12 | #164 | untested | several (see the report) | none |

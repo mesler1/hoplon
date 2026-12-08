@@ -527,11 +527,10 @@ class ToolSet:
     """A tool set, read once like a skill: its hash and manifest come from one snapshot of the directory, so editing
     the files afterwards changes nothing until the next load. error is set when the manifest is refused."""
 
-    def __init__(self, name, path, files=None, source=None):
-        """files: the tool set's bytes as sent by hoplon-tui from your own machine (remote mode); path is then only a
-        label, and nothing is read here. source: where it was found, as shown, when that isn't path (remote mode)."""
+    def __init__(self, name, path, files=None):
+        """files: the directory's bytes, when they were already read (blessing reads it once); else it is read here."""
         self.name, self.path = name, path
-        self.source = source or source_path(path)      # where it was found, as shown
+        self.source = source_path(path)      # where it was found, as shown
         self.hidden = []           # where a set of the same name was found too, as shown: not used (find_tool_sets)
         self.error = self.hash = self.pane = None
         self.description, self.tools, self.files, self.guide = "", {}, {}, ""
@@ -692,7 +691,7 @@ class ToolSet:
 
 def hoplon_dir():
     """The directory hoplon runs from, whose skills/, tools/, profiles/ and panels/ are the copies shipped with it;
-    None when that isn't known (the bundle read from stdin, as in remote mode)."""
+    None when that isn't known."""
     f = globals().get("__file__")
     if not isinstance(f, str):
         return None
@@ -702,7 +701,7 @@ def hoplon_dir():
 
 def bundled_dir(kind):
     """The shipped directory for kind (skills, tools, profiles, panels) under hoplon's own root, or None when
-    hoplon's root isn't known (remote mode) or doesn't have that directory."""
+    hoplon's root isn't known or doesn't have that directory."""
     top = hoplon_dir()
     if not top:
         return None
@@ -790,12 +789,11 @@ def tool_set_status(cfg, tset):
     return "invalid" if tset.hash is None else bless_status(cfg, "tool_set", tset.path, tset.hash)
 
 
-def tool_set_rows(cfg, active=(), found=None):
-    """Every tool set found, for listings and the tool sets message. found: the tool sets your own machine sent (remote
-    mode), which are the only ones there, and blessed by being sent."""
+def tool_set_rows(cfg, active=()):
+    """Every tool set found, for listings and the tool sets message."""
     rows = []
-    for n, pl in sorted((find_tool_sets(cfg) if found is None else found).items()):
-        st = tool_set_status(cfg, pl) if found is None else ("invalid" if pl.error else "blessed")
+    for n, pl in sorted(find_tool_sets(cfg).items()):
+        st = tool_set_status(cfg, pl)
         rows.append({"name": n, "path": pl.path, "dir": pl.path, "source": pl.source, "hidden": pl.hidden,
                      "description": pl.description or pl.error or "",
                      "status": st, "blessed": st == "blessed", "enabled": n in active, "active": n in active,

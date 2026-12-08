@@ -34,8 +34,7 @@ name further along is hidden by it (so home always takes precedence over a proje
 `hoplon --bless` before they can be used.
 Listings say where each set was found, short, with your home as `~`: `from ~/.config/hoplon/tools/slurm`, or
 `from hoplon/tools/slurm` for the copy shipped with hoplon. A hidden copy is named on that line too: `; ~/more/slurm
-has a set of this name too, hidden`. To use the other copy, rename one of them. In remote mode the sets come from
-your machine, and the source says so (`~/.config/hoplon/tools/slurm on your machine`).
+has a set of this name too, hidden`. To use the other copy, rename one of them.
 
 Every call on screen names the tool and where it comes from: `slurm › queue (tool set)` for a tool set's tool,
 `todo › add (panel)` for a panel's function, `read_file (built-in)` for hoplon's own, and `command (open)` for a
@@ -133,8 +132,7 @@ restarts a service on a remote host without a root shell: you allow exactly that
   ```
 
   Write one line per command and value, without wildcards: a `*` in a sudoers rule matches spaces too, so it
-  allows far more than it looks like it does. In remote mode the rule goes on the remote host, where the command
-  runs.
+  allows far more than it looks like it does.
 
 A set may also have a `GUIDE.md` (at most 6000 characters of plain text): when to use which tool, what to
 ask the user first, how to read the output. Whenever the set is on, it goes into the model's instructions, under
@@ -207,7 +205,6 @@ socket in the role `tools:NAME`, and may only send `run` (one of its own set's *
 `tool` and `params`, with its own `id`; hoplon runs it with the usual checks, cache and rate limits, and the
 `ran` answer comes back to that pane alone), `insert` (text for the input box) and `attach` (`text` and a
 `label`, which open in your editor first, like shell context). A set that is off gets `{"type": "refused"}`.
-Panes don't run in remote mode yet.
 
 **The Slurm console** (`tools/slurm/slurm.py`, `/tools slurm pane`) shows nodes by state (down and drained
 ones in red, with their reasons; the healthy ones only as counts), partitions, how many jobs are in each state,

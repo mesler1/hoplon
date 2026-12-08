@@ -77,8 +77,6 @@ class Profile(Feature):
             elif not st.get("own"):
                 m.note(f"profile {c.clean(st['name'])} isn't in ~/.config/hoplon/profiles: /profile save gives you "
                        "your own copy, which you can then edit", c.R)
-            elif (m.hello or {}).get("remote"):
-                m.note("/profile edit works on this machine's profiles only, not in remote mode", c.R)
             else:
                 m.actions.append(("profile_edit", st["path"]))
         else:

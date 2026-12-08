@@ -12,7 +12,6 @@ Standard library only; Python 3.10 or newer.
 
 import argparse
 import curses
-import hashlib
 import json
 import locale
 import os
@@ -34,7 +33,6 @@ from dock import NAME, Dock  # noqa: E402
 from features import disabled_names, load as load_features, shown_model, tui_setting  # noqa: E402
 from ipc import Hub  # noqa: E402
 from recorder import Recorder, ago, fifo_path, label, trim  # noqa: E402
-import remote  # noqa: E402
 
 HOPLON = os.environ.get("HOPLON_BIN") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                                     "hoplon")
@@ -635,15 +633,6 @@ def limit_text(source):
             "default": "limit: a guess (the server gave no size): set context_limit in the endpoint"}[source]
 
 
-def hoplon_where(h):
-    """Where hoplon itself runs, from its hello, when that is another host: (text, role), red for root. Else None."""
-    if not h.get("remote"):
-        return None
-    user, root = clean(str(h.get("user", "?"))), h.get("uid") == 0 or h.get("user") == "root"
-    return (f"hoplon runs ON {clean(str(h.get('host', '?')))} AS {user} in {clean(str(h.get('cwd', '?')))}"
-            + (" (root)" if root else ""), R if root else W)
-
-
 class Banner(Block):
     def __init__(self, hello, shell_where=None):
         super().__init__()
@@ -652,10 +641,6 @@ class Banner(Block):
     def lines(self, w):
         h, ep = self.h, self.h.get("endpoint") or {}
         rows = [(f"{ep.get('name', '?')}: {ep.get('model', '?')} at {ep.get('base_url', '?')}", "")]
-        where = hoplon_where(h)
-        if where:
-            rows.append(where)
-            rows.append((f"it keeps its audit log there: {h.get('audit') or '?'}", ""))
         prof = h.get("profile")
         if prof:
             rows.append((f"profile {prof.get('name')}" + (f": {prof['description']}" if prof.get("description") else ""), ""))
@@ -755,7 +740,7 @@ class Card(Block):
         self.cut = False           # its last drawing left something out: more lines, or a line too wide
         self.seen = False          # you viewed it in full; until then, y on a cut card views it instead of accepting
         self.started = None        # time.monotonic() when a sandboxed run started
-        self.stoppable = True      # /stop can stop it (in remote mode, only a hoplon that takes the stop message)
+        self.stoppable = True      # /stop can stop it (only a hoplon that takes the stop message or a SIGINT)
         self.shown_secs = None     # the elapsed seconds last drawn
         self.limit = None          # a command in the shell pane: the seconds it may run (None: no limit)
 
@@ -854,7 +839,7 @@ class Card(Block):
         if k in RUNS and self.state == "running":
             self.shown_secs = self.elapsed()
             out.append((f"running {self.shown_secs}s · " + ("Ctrl-C (or /stop) stops it" if self.stoppable else
-                        "it can't be stopped from here in remote mode yet"), A))
+                        "this hoplon can't stop it; it ends at its time limit"), A))
         if k in ("edit", "write", "delete") and ev.get("git") == "save":
             out.append(("not in git as it is: approving saves it first (refs/hoplon/saved)", A))
         elif k in ("edit", "write", "delete") and ev.get("git") == "none":
@@ -1230,8 +1215,6 @@ class Model:
         if t == "hello":
             self.hello, self.coding, self.runner = ev, bool(ev.get("coding")), ev.get("runner")
             self.take_context(ev.get("context"))
-            if ev.get("remote") and isinstance(ev.get("host"), str):
-                self.shell_where = remote_where(clean(ev["host"]))   # the shell pane follows hoplon to that host
             self.add(Banner(ev, self.shell_where))
             if "skills" in (ev.get("features") or []):
                 self.send({"type": "skills"})          # for the info panel; not printed
@@ -1422,9 +1405,6 @@ class Model:
         if src in LIMIT_SOURCES:
             self.limit_source = src
 
-    def remote(self):
-        return bool((self.hello or {}).get("remote"))
-
     def running_card(self):
         """The sandboxed run going on now, if any."""
         return next((c for c in reversed(list(self.cards.values()))
@@ -1432,7 +1412,7 @@ class Model:
 
     def can_stop(self):
         features = (self.hello or {}).get("features") or []
-        return "stop" in features or ("interrupt" in features and not self.remote())
+        return "stop" in features or "interrupt" in features
 
     def can_halt(self):
         """hoplon stops a whole turn on the stop message, not only a sandboxed run."""
@@ -1459,8 +1439,6 @@ class Model:
         elif "stop" in ((self.hello or {}).get("features") or []):
             self.note(f"stopping the sandboxed run {clean(card.id)}…", W)
             self.send({"type": "stop"})
-        elif self.remote():
-            self.note("stopping a sandboxed run isn't available in remote mode yet; it ends at its time limit", W)
         elif "interrupt" not in ((self.hello or {}).get("features") or []):
             self.note("this hoplon can't stop a sandboxed run; it ends at its time limit", R)
         else:
@@ -1530,14 +1508,10 @@ class Model:
         where = self.shell_where or ""
         if where.startswith("inside"):
             return f"{palette.tmux('patina', bold=True)}⊡ your shell, {tmux_text(where)}#[default]{hints}"
-        if where.startswith("ON ANOTHER HOST"):
-            host, how = (self.hello or {}).get("host"), ", over ssh"
-        elif where.startswith("OUTSIDE"):
-            host, how = socket.gethostname(), ""
-        else:
+        if not where.startswith("OUTSIDE"):
             return f"your shell, isolation unverified{hints}"
-        host = re.sub(r"[^A-Za-z0-9._@-]", "", str(host or "")) or "?"
-        return f"{palette.tmux('brass', bold=True)}▲ LIVE: your shell on {host}{how}#[default]{hints}"
+        host = re.sub(r"[^A-Za-z0-9._@-]", "", socket.gethostname()) or "?"
+        return f"{palette.tmux('brass', bold=True)}▲ LIVE: your shell on {host}#[default]{hints}"
 
     def sandbox_status(self):
         box = ""
@@ -1836,7 +1810,7 @@ class Model:
         view = {
             "session": {"endpoint": ep.get("name"), "model": ep.get("model"), "profile": (self.profile_state or {}).get("name") or prof.get("name"),
                         "session": h.get("session"), "sandbox": sb.get("name") if sb else None,
-                        "shell_where": self.shell_where, "hoplon_where": hoplon_where(h),
+                        "shell_where": self.shell_where,
                         "hoplon_path": mark(hoplon_path(h)), "hoplon_boxed": BOXED in hoplon_path(h)},
             "coding": self.coding, "busy": self.busy, "doing": self.doing if self.busy else None,
             "unsaved": self.unsaved(),
@@ -2478,67 +2452,16 @@ class Shell:
 # --------------------------------------------------------------------------
 # hoplon as a child process
 
-def bundle():
-    """hoplon as the one script remote mode sends: what `hoplon --bundle` writes."""
-    cmd = [HOPLON] if os.environ.get("HOPLON_BIN") else [sys.executable, HOPLON]
-    return subprocess.run(cmd + ["--bundle"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
-
-
-def local_build():
-    """The commit hoplon here runs from (what follows the + in `hoplon --version`), or None for a release: remote mode
-    passes it on, so hoplon there gives the same version."""
-    cmd = [HOPLON] if os.environ.get("HOPLON_BIN") else [sys.executable, HOPLON]
-    try:
-        out = subprocess.run(cmd + ["--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                             text=True, timeout=30).stdout
-    except (OSError, subprocess.SubprocessError):
-        return None
-    m = re.match(r"hoplon [^\s+]+\+([0-9a-f]{4,40}(?:\.dirty)?) ", out)
-    return m[1] if m else None
-
-
 class Child:
-    def __init__(self, args, remote_info=None, keep=None):
-        """hoplon --json ARGS, here, or (remote_info is remote.json) on the remote host over the ssh master. Remote,
-        what hoplon reads first is its own source, then the config line, then the protocol (see remote.py); a
-        thread writes it all so a slow or dead ssh can't freeze the screen."""
-        self.writes = self.sent = None
-        self.info, self.keep = remote_info, keep      # remote: where its saved session is kept, here
-        if remote_info:
-            source = bundle()
-            self.sent = "sha256:" + hashlib.sha256(source).hexdigest()
-            cmd = remote_info["ssh"] + [remote.bootstrap_command(remote_info, len(source), args, local_build())]
-            args = []
-            self.writes = queue.Queue()
-            self.writes.put(source)
-            self.writes.put(json.dumps(remote_info["config"]).encode() + b"\n")
-        else:
-            cmd = ([HOPLON] if os.environ.get("HOPLON_BIN") else [sys.executable, HOPLON]) + ["--json"]
+    def __init__(self, args):
+        """hoplon --json ARGS, a child process here."""
+        cmd = ([HOPLON] if os.environ.get("HOPLON_BIN") else [sys.executable, HOPLON]) + ["--json"]
         self.p = subprocess.Popen(cmd + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1)
         self.events = queue.Queue()
         self.err = []
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._read_err, daemon=True).start()
-        if self.writes:
-            self.writer = threading.Thread(target=self._write, daemon=True)
-            self.writer.start()
-
-    def _write(self):
-        out = self.p.stdin.buffer
-        while True:
-            data = self.writes.get()
-            if data is None:
-                break
-            try:
-                out.write(data)
-                out.flush()
-            except (OSError, ValueError):
-                break
-        try:
-            self.p.stdin.close()
-        except (OSError, ValueError):
-            pass
 
     def _read(self):
         for line in self.p.stdout:
@@ -2546,18 +2469,6 @@ class Child:
                 ev = json.loads(line)
             except ValueError:
                 ev = {"type": "error", "message": f"not JSON from hoplon: {line.strip()[:200]}"}
-            if isinstance(ev, dict) and ev.get("type") == "session_save":
-                if self.keep:             # remote: the host's save of this conversation, kept here
-                    try:
-                        remote.save_session(self.keep, self.info, ev.get("session"))
-                    except OSError as e:
-                        self.events.put({"type": "error", "message": f"could not save the session here: {e}"})
-                continue
-            if self.sent and isinstance(ev, dict) and ev.get("type") == "hello" and ev.get("bundle") != self.sent:
-                self.events.put({"type": "error", "message": f"hoplon on the remote host says it is running "
-                                 f"{str(ev.get('bundle'))[:80]}, not the bundle sent, {self.sent}: ending it"})
-                self.p.kill()
-                break
             self.events.put(ev)
         self.events.put({"type": "_exit", "code": self.p.wait(), "err": "\n".join(self.err)})
 
@@ -2566,9 +2477,6 @@ class Child:
             self.err.append(line.rstrip("\n"))
 
     def send(self, msg):
-        if self.writes:
-            self.writes.put((json.dumps(msg) + "\n").encode())
-            return
         try:
             self.p.stdin.write(json.dumps(msg) + "\n")
             self.p.stdin.flush()
@@ -2576,9 +2484,8 @@ class Child:
             pass
 
     def interrupt(self):
-        """Ctrl-C for hoplon: a SIGINT, which stops a sandboxed run (hoplon ignores it otherwise). Only when hoplon is
-        our own child here; over ssh there is no way to send it one yet."""
-        if self.writes or self.p.poll() is not None:
+        """Ctrl-C for hoplon: a SIGINT, which stops a sandboxed run (hoplon ignores it otherwise)."""
+        if self.p.poll() is not None:
             return False
         try:
             os.kill(self.p.pid, signal.SIGINT)
@@ -2588,11 +2495,7 @@ class Child:
 
     def close(self):
         try:
-            if self.writes:
-                self.writes.put(None)
-                self.writer.join(5)
-            else:
-                self.p.stdin.close()
+            self.p.stdin.close()
             self.p.wait(5)
         except (OSError, subprocess.TimeoutExpired):
             try:            # still busy: SIGTERM lets hoplon end a work session, committing it, before it exits
@@ -3237,7 +3140,7 @@ class App:
             toggle = os.environ.get("HOPLON_TUI_TOGGLE")
             if toggle:
                 subprocess.run([toggle, "show" if want["shell"] else "hide"], capture_output=True, timeout=5)
-        if (isinstance(layout.get("panels"), list) and self.dock and not self.m.remote()
+        if (isinstance(layout.get("panels"), list) and self.dock
                 and "panel" not in self.chosen and want.get("panel") is not False):
             pf = self.m.feature("panels")
             if pf:
@@ -3529,8 +3432,7 @@ class App:
         self.m.shell_run = card
         self.m.number_commands()
         card.changed()
-        hello = getattr(self.m, "hello", None) or {}
-        run_host = self.rec.remote_host() if remote else (hello.get("host") if hello.get("remote") else None)
+        run_host = self.rec.remote_host() if remote else None
         self.running = {"card": card, "command": command, "done": done, "plan": plan, "serial": serial,
                         "remote": remote, "pid": context[0] if isinstance(context, tuple) else None,
                         "host": run_host, "why": "", "step": None, "at": 0.0}
@@ -4077,42 +3979,24 @@ def parse_args(argv):
                     help="mount the project at its own host path inside sandboxed runs instead of /work")
     ap.add_argument("--no-panel", action="store_true", help="start without the info panel (/panel shows it)")
     ap.add_argument("--files", action="store_true", help="start with the file tree shown (/files shows or hides it)")
-    ap.add_argument("--remote", metavar="[USER@]HOST",
-                    help="run hoplon on that host over ssh, keeping this screen and the API key here. Options for ssh "
-                         "go after a lone --, such as: -- -J bastion")
-    ap.add_argument("--dir", metavar="PATH", help="with --remote: the directory on that host to work in")
-    ap.add_argument("--as", dest="as_user", metavar="USER",
-                    help="with --remote: run hoplon and the shell there as USER, through sudo -n (no password)")
     ap.add_argument("--check", action="store_true", help=argparse.SUPPRESS)
-    argv, ssh_opts = (argv[:argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
     args = ap.parse_args(argv)
-    args.ssh_opts = ssh_opts
-    for name, given in (("--dir", args.dir), ("--as", args.as_user), ("ssh options after --", ssh_opts)):
-        if given and not args.remote:
-            ap.error(f"{name} needs --remote")
     if args.no_save and args.session:
         ap.error("--no-save and -S can't go together: -S keeps the conversation in that session")
     if args.session is not None and not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", args.session):
         ap.error("-S needs a session name: letters, digits, '.', '_' and '-', at most 80")
-    if args.remote:
-        if any(not k or re.search(r"[\x00-\x1f\x7f]", k) for k in args.skill):
-            ap.error("-k needs a skill name without control characters")
-        why = remote.check_destination(args.remote, args.as_user, args.dir)
-        if why:
-            ap.error(why)
     return args
 
 
 def hoplon_args(a):
-    """The options hoplon itself gets; everything else is the TUI's. Remote, the endpoint and profile travel in
-    the config line instead (the launcher resolved them here, with -e and -p)."""
+    """The options hoplon itself gets; everything else is the TUI's."""
     out = []
     for flag, value in (("-p", a.profile), ("-e", a.endpoint), ("-S", a.session)):
-        if value and not a.remote:
+        if value:
             out += [flag, value]
-    for k in a.skill if not a.remote else ():      # remote, the skills travel in the config line too
+    for k in a.skill:
         out += ["-k", k]
-    if a.allow_session_endpoint_change and not a.remote:
+    if a.allow_session_endpoint_change:
         out.append("--allow-session-endpoint-change")
     if a.coding_anywhere:
         out.append("--coding-anywhere")
@@ -4146,45 +4030,16 @@ def main(argv):
     args = parse_args(argv)
     if args.check:
         save = not args.no_save and (args.session or tui_setting("save_sessions", True, bool))
-        if save:                  # the conversation is kept in a session here, so it can be resumed (remote too)
+        if save:                  # the conversation is kept in a session, so it can be resumed
             where = sessions_dir()
             if not args.session:
                 args.session = fresh_session(where)
                 print(f"new_session={args.session}")
-            path = os.path.join(where, args.session + ".json")
-            why = remote.session_problem(path, args.remote, args.as_user) if args.remote else None
-            if why:
-                print(f"hoplon-tui: {why}", file=sys.stderr)
-                return 2
-            print(f"session_file={path}")
-        if args.remote:           # what the launcher needs, one per line (values have no newlines: checked)
-            for k, v in (("dest", args.remote), ("as", args.as_user), ("dir", args.dir), ("profile", args.profile),
-                         ("endpoint", args.endpoint)):
-                print(f"{k}={v or ''}")
-            for k in args.skill:
-                print(f"skill={k}")
-            for o in args.ssh_opts:
-                print(f"ssh={o}")
+            print(f"session_file={os.path.join(where, args.session + '.json')}")
         return 0
     locale.setlocale(locale.LC_ALL, "")
     os.environ.setdefault("ESCDELAY", "25")
-    info = None
-    if args.remote:
-        try:
-            info = remote.load(os.environ.get("HOPLON_TUI_REMOTE", ""))
-        except (OSError, ValueError) as e:
-            print(f"hoplon-tui: --remote needs the launcher (hoplon-tui) to set up the connection first: {e}",
-                  file=sys.stderr)
-            return 2
-    keep = None
-    if info and args.session:     # kept here, never on the host: hoplon there gets it in the config line
-        keep = os.path.join(sessions_dir(), args.session + ".json")
-        sess, why = remote.session_for(keep, info, args.allow_session_endpoint_change)
-        if why:
-            print(f"hoplon-tui: {why}", file=sys.stderr)
-            return 2
-        info["config"]["session"] = sess
-    child = Child(hoplon_args(args), info, keep)
+    child = Child(hoplon_args(args))
     try:
         chosen = ["files"] * args.files + ["panel"] * args.no_panel
         curses.wrapper(lambda scr: App(scr, child, Shell.from_env(), chosen).run())

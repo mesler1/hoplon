@@ -48,14 +48,14 @@ RELEASE = "3.0.0"
 
 def full_version(build):
     """The release, plus the commit when hoplon runs from a checkout (2.0.0+86272a2, or 2.0.0+86272a2.dirty with
-    changes not committed), so a version never claims a release it isn't. build is what the launcher found, or what
-    remote mode's bootstrap was given; anything else is left out."""
+    changes not committed), so a version never claims a release it isn't. build is what the launcher found; anything
+    else is left out."""
     ok = isinstance(build, str) and re.fullmatch(r"[0-9a-f]{4,40}(\.dirty)?", build)
     return f"{RELEASE}+{build}" if ok else RELEASE
 
 
-VERSION = full_version(globals().get("BUILD"))   # the launcher and the remote bootstrap set BUILD
-PROTOCOL = 2                   # --json: goes up when a message or field is renamed, removed or changes meaning
+VERSION = full_version(globals().get("BUILD"))   # the launcher sets BUILD
+PROTOCOL = 3                   # --json: goes up when a message or field is renamed, removed or changes meaning
 STEP_LIMIT = 50                # model steps in a row nobody decides anything in (max_steps)
 READ_CAP = 256 * 1024          # bytes per read_file
 WRITE_CAP = 1024 * 1024        # bytes per write_file / edit result
@@ -159,9 +159,6 @@ DEFAULT_CONTEXT_LIMIT = 64000
 LIMIT_LOOKUP_TIMEOUT = 5          # seconds: the model list request that learns a model's size is never worth a long wait
 TIMEOUT_RANGE = (1, 3600)         # seconds: an endpoint's timeout for one request
 ALIAS_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")   # a name you give one of an endpoint's models
-REMOTE_URL = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})((?:/[A-Za-z0-9._~-]+)*)")
-TOKEN_RE = re.compile(r"[0-9A-Fa-f]{32,128}")
-TOKEN_HEADER = "X-Hoplon-Token"
 PROFILE_KEYS = {"name", "description", "endpoint", "model", "persona", "skills", "tools", "params", "coding", "sandbox",
                 "edits", "work", "layout", "live_timeout", "auto_compact", "read_only"}
 LAYOUT_PANES = ("files", "panel", "shell")   # hoplon-tui's panes a profile's "layout" may show or hide
@@ -1068,11 +1065,9 @@ def _tool(name, desc, props, required):
         "type": "object", "properties": props, "required": required, "additionalProperties": False}}}
 
 
-def hoplon_invocation(remote=False, environ=None, argv0=None, executable=None, file_path=None, which=None):
+def hoplon_invocation(environ=None, argv0=None, executable=None, file_path=None, which=None):
     """How to invoke the running hoplon from the user's shell, for the model's system prompt.
-    Returns {"command": str | None, "on_path": bool, "path": str | None, "remote": bool}."""
-    if remote:
-        return {"command": None, "on_path": False, "path": None, "remote": True}
+    Returns {"command": str | None, "on_path": bool, "path": str | None}."""
     env = os.environ if environ is None else environ
     py = executable or sys.executable or "python3"
     find = which or (lambda name: shutil.which(name, path=env.get("PATH")))
@@ -1083,10 +1078,10 @@ def hoplon_invocation(remote=False, environ=None, argv0=None, executable=None, f
         real = os.path.realpath(cand) if os.path.exists(cand) else cand
         same = bool(on_path_bin and os.path.exists(cand) and os.path.realpath(on_path_bin) == real)
         if same:
-            return {"command": "hoplon", "on_path": True, "path": real, "remote": False}
+            return {"command": "hoplon", "on_path": True, "path": real}
         cmd = shlex.quote(cand) if (os.path.exists(cand) and os.access(cand, os.X_OK)) else (
             f"{shlex.quote(py)} {shlex.quote(cand)}")
-        return {"command": cmd, "on_path": False, "path": real, "remote": False}
+        return {"command": cmd, "on_path": False, "path": real}
     raw = (sys.argv[0] if sys.argv else "") if argv0 is None else argv0
     script = None
     for c in (raw, file_path if file_path is not None else globals().get("__file__")):
@@ -1095,10 +1090,10 @@ def hoplon_invocation(remote=False, environ=None, argv0=None, executable=None, f
             break
     if not script:
         if on_path_bin:
-            return {"command": "hoplon", "on_path": True, "path": os.path.realpath(on_path_bin), "remote": False}
-        return {"command": None, "on_path": False, "path": None, "remote": False}
+            return {"command": "hoplon", "on_path": True, "path": os.path.realpath(on_path_bin)}
+        return {"command": None, "on_path": False, "path": None}
     real = os.path.realpath(script)
     if on_path_bin and os.path.realpath(on_path_bin) == real:
-        return {"command": "hoplon", "on_path": True, "path": real, "remote": False}
+        return {"command": "hoplon", "on_path": True, "path": real}
     cmd = shlex.quote(script) if os.access(script, os.X_OK) else f"{shlex.quote(py)} {shlex.quote(script)}"
-    return {"command": cmd, "on_path": False, "path": real, "remote": False}
+    return {"command": cmd, "on_path": False, "path": real}

@@ -1,7 +1,7 @@
 """/leftovers: what hoplon made for sandboxes and jobs that is still there (samples folders, work session copies,
 hoplon/work-N branches, sandbox containers, temp files, hoplon-tui's own folders and tmux servers), which are likely
 stale and why, and the exact command that removes each. /leftovers clean has the core ask before hoplon removes the
-stale ones it can remove safely (a feature can't build or answer an approval). In remote mode it is that host's."""
+stale ones it can remove safely (a feature can't build or answer an approval)."""
 
 from . import Feature
 

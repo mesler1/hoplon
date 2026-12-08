@@ -49,11 +49,7 @@ class Fixtures(Feature):
         """/fixtures add: the paths are the shell pane's, so they are resolved in its directory."""
         c, m, paths = self.core, app.m, action[1]
         cwd = None
-        if m.remote():
-            if not all(p.startswith("/") for p in paths):
-                m.note("in remote mode, give each file's full path on that host", c.R)
-                return
-        elif app.shell:
+        if app.shell:
             try:
                 (_, cwd), _ = app.shell.context()
             except (c.Busy, OSError, c.subprocess.SubprocessError) as e:

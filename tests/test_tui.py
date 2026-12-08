@@ -743,14 +743,6 @@ class TestModel(unittest.TestCase):
         self.assertEqual(len(picks), 19)
         self.assertTrue(all(re.search(r"model [0-9]+\\?\"$", a) for a in picks), picks[:2])
 
-    def test_remote_banner_says_where_commands_run(self):
-        m = C.Model()
-        m.shell_where = "OUTSIDE any sandbox, directly on this host"
-        self.hello(m, remote=True, host="login1", user="svc")
-        banner = text_of(m.blocks[0], 120)
-        self.assertIn("Commands you approve run ON ANOTHER HOST, login1, over ssh", banner)
-        self.assertNotIn("directly on this host", banner)
-
     def test_a_tool_card_shows_what_ran_and_its_output(self):
         m = C.Model()
         self.hello(m)
@@ -1237,10 +1229,10 @@ class TestSandboxStatus(unittest.TestCase):
     a run."""
     RUNNER = TestSandboxRuns.RUNNER
 
-    def model(self, sandbox=None, runner=RUNNER, features=("interrupt",), remote=False, where=None):
+    def model(self, sandbox=None, runner=RUNNER, features=("interrupt",), where=None):
         m = C.Model()
         m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m", "base_url": "u"},
-                  "sandbox": sandbox, "coding": True, "runner": runner, "features": list(features), "remote": remote,
+                  "sandbox": sandbox, "coding": True, "runner": runner, "features": list(features),
                   "host": "h", "user": "u", "uid": 1000, "cwd": "/w", **({"where": where} if where else {})})
         m.outbox.clear()
         return m
@@ -1291,10 +1283,6 @@ class TestSandboxStatus(unittest.TestCase):
         self.assertIn(f"▲ LIVE: your shell on {socket.gethostname()}#[default] · Ctrl-`", m.shell_title())
         m.shell_where = "inside the podman sandbox"
         self.assertIn("⊡ your shell, inside the podman sandbox", m.shell_title())
-        m = self.model(remote=True)
-        m.hello["host"] = "#[fg=red]evil#{host}"
-        m.shell_where = C.remote_where("x")
-        self.assertIn("▲ LIVE: your shell on fgredevilhost, over ssh", m.shell_title())   # no tmux format gets in
         m.shell_where = "with unverified isolation"
         self.assertTrue(m.shell_title().startswith("your shell, isolation unverified"))
 
@@ -1396,25 +1384,18 @@ class TestSandboxStatus(unittest.TestCase):
         m.submit("/stop")
         self.assertEqual(m.actions, [])
         self.assertIn("can't stop a sandboxed run", text_of(m.blocks[-1], 80))
-        m = self.model(remote=True)
-        card = self.start(m)
-        m.submit("/stop")
-        self.assertEqual(m.actions, [])
-        self.assertIn("isn't available in remote mode yet", text_of(m.blocks[-1], 120))
-        self.assertIn("can't be stopped from here in remote mode", text_of(card, 120))
 
-    def test_stop_message_works_here_and_over_ssh(self):
-        for remote in (False, True):
-            m = self.model(features=("interrupt", "stop"), remote=remote)
-            card = self.start(m)
-            self.assertTrue(card.stoppable)
-            self.assertIn("Ctrl-C (or /stop) stops it", text_of(card, 120))
-            m.submit("/stop")
-            self.assertEqual((m.outbox[-1], m.actions), ({"type": "stop"}, []))
-            self.assertIn("stopping the sandboxed run p3", text_of(m.blocks[-1]))
-            m.handle({"type": "error", "code": "not_running", "message": "nothing is running in the sandbox"})
-            self.assertTrue(m.busy)                           # the run had just ended; the turn goes on
-            self.assertIn("nothing is running in the sandbox now", text_of(m.blocks[-1]))
+    def test_stop_message_stops_a_sandboxed_run(self):
+        m = self.model(features=("interrupt", "stop"))
+        card = self.start(m)
+        self.assertTrue(card.stoppable)
+        self.assertIn("Ctrl-C (or /stop) stops it", text_of(card, 120))
+        m.submit("/stop")
+        self.assertEqual((m.outbox[-1], m.actions), ({"type": "stop"}, []))
+        self.assertIn("stopping the sandboxed run p3", text_of(m.blocks[-1]))
+        m.handle({"type": "error", "code": "not_running", "message": "nothing is running in the sandbox"})
+        self.assertTrue(m.busy)                           # the run had just ended; the turn goes on
+        self.assertIn("nothing is running in the sandbox now", text_of(m.blocks[-1]))
 
     def test_stop_with_nothing_in_the_sandbox_points_at_the_shell_pane(self):
         m = self.model(features=("interrupt", "stop"))
@@ -1962,10 +1943,10 @@ class TestToolsFeature(unittest.TestCase):
             {"name": "off", "description": "not on", "enabled": False, "blessed": True, "pane": None, "dir": "/x",
              "source": "/x", "hidden": [], "tools": [{"name": "x", "access": "read"}]}]
 
-    def model(self, remote=False):
+    def model(self):
         m = C.Model()
         m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m", "base_url": "u"},
-                  "sandbox": None, "features": ["tool_sets"], "remote": remote})
+                  "sandbox": None, "features": ["tool_sets"]})
         m.handle({"type": "tool_sets", "tool_sets": self.ROWS})
         m.outbox.clear()
         return m
@@ -1993,9 +1974,6 @@ class TestToolsFeature(unittest.TestCase):
         self.assertIn("switch it on first", self.notes(m, 1))
         m.submit("/tools nope on")
         self.assertIn("no tool set named nope", self.notes(m, 1))
-        m = self.model(remote=True)
-        m.submit("/tools slurm pane")
-        self.assertIn("don't run in remote mode yet", self.notes(m, 1))
 
     def test_a_pane_runs_its_own_read_only_tools_and_hears_the_answer(self):
         m = self.model()
@@ -2437,8 +2415,6 @@ class TestSessionName(unittest.TestCase):
         given = self.check("-S", "mine", environ={"XDG_CONFIG_HOME": home})
         self.assertNotIn("new_session", given)
         self.assertEqual(given["session_file"], os.path.join(home, "hoplon", "sessions", "mine.json"))
-        remote = self.check("--remote", "host.invalid", environ={"XDG_CONFIG_HOME": home})   # kept here too
-        self.assertEqual(remote["session_file"], os.path.join(home, "hoplon", "sessions", remote["new_session"] + ".json"))
 
     def test_not_saved_with_no_save_or_save_sessions_false(self):
         home = tempfile.mkdtemp(prefix="hoplon-test-")

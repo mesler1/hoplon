@@ -101,8 +101,7 @@ profile's own:
   of the endpoint (`{"model": "high"}`, see [model aliases](endpoints-and-profiles.md#model-aliases))
   is taken as it is, without that check.
 - `"planner": {"endpoint": "other", "model": "big-model"}`: another blessed endpoint (without
-  `model`, its own default). It reads files, so it sees the project too. In remote mode only the
-  profile's endpoint can be reached, so it plans as well, with a notice.
+  `model`, its own default). It reads files, so it sees the project too.
 
 A planner of its own starts from the task alone: the conversation before the session isn't sent to
 it, and comes back when the session ends. A file that looks like it holds secrets asks before it is
