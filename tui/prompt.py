@@ -166,6 +166,9 @@ class Prompt:
         if k in (curses.KEY_PPAGE, curses.KEY_NPAGE):
             self.send({"type": "scroll", "up": k == curses.KEY_PPAGE})
             return
+        if k == curses.KEY_SEND or (k == curses.KEY_END and (asking or not ed.text)):
+            self.send({"type": "scroll", "bottom": True})       # back to the bottom of the conversation, following
+            return
         if asking and k == "\x03" and self.view.get("halt"):
             self.send({"type": "stop"})             # the turn stops; what waits for an answer is declined
             return
