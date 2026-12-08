@@ -112,7 +112,7 @@ audit record (`sandbox_exit`, or `work_test`) names them.
 To decide before a run rather than after a test fails on an empty fixture, `:secrets` (`/secrets` in
 hoplon-tui, `hoplon --secrets` from the shell) lists what a sandboxed run would show empty, and why,
 from the sandbox's own scan: files that look like secrets (which you can mark), files holding the
-endpoint key, a `.git/config` with a credential, secret names and directories (never markable), and
+endpoint key, `.git` directories, secret names and directories (never markable), and
 what you marked. Before the first sandboxed run of a session, and when a work session starts, hoplon
 says how many files you could mark and names a few; it says so once for each set of them
 (`secrets-offered.json` keeps a hash of the set per project), and nothing waits on it. The report a
@@ -353,6 +353,9 @@ in between.
     checks each of them is empty before the command starts, and the run is refused if one
     isn't, so a mount that silently failed doesn't expose it. (A `tmpfs` over a path inside the
     overlay was found not to hide it, which is why the guard exists.)
+  - Every `.git` directory is hidden the same way, whole: its objects hold every file ever
+    committed, the ones hidden as secrets too, and `git show HEAD:.env | rev` would read one
+    back past any masking. So git in a sandboxed run finds no repository.
   - hoplon `--json` ignores SIGINT, except during a sandboxed run, which it stops (the container is
     killed and the turn ends `stopped`). The JSON `stop` message does the same, from whoever
     holds hoplon's stdin (hoplon-tui, here or over ssh, for Ctrl-C or `/stop`): it can only stop a

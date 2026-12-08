@@ -210,11 +210,14 @@ class TestMasks(FakePodman):
         files, dirs = G.Sandbox(conf(), root, print).masks()
         self.assertEqual(sorted(files), [".env", ".env.local", "conf/settings.ini", "deploy/server.key",
                                          "tests/fixture.txt"])
-        self.assertEqual(dirs, [".aws"])
+        self.assertEqual(sorted(dirs), [".aws", ".git"])
 
-    def test_git_config_with_a_credential_is_hidden(self):
-        root = self.project({".git/config": '[remote "o"]\n\turl = https://me:ghp_abcdefghijklmnopqrstuvwxyz0123456789@x/r\n'})
-        self.assertEqual(G.Sandbox(conf(), root, print).masks(), ([".git/config"], []))
+    def test_every_git_directory_is_hidden_whole(self):
+        """Its history holds every committed file, the ones hidden as secrets too (H1)."""
+        root = self.project({".git/config": "[core]\n", "vendor/lib/.git/HEAD": "ref: x\n", "vendor/lib/a.c": "x\n"})
+        box = G.Sandbox(conf(), root, print)
+        self.assertEqual(box.masks(), ([], [".git", "vendor/lib/.git"]))
+        self.assertEqual(box.git_dirs, [".git", "vendor/lib/.git"])
 
     def test_contents_you_said_hold_no_secrets_are_not_hidden(self):
         text = "password = hunter2hunter2\n"

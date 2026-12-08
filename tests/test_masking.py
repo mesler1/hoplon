@@ -76,7 +76,27 @@ class TestRealisticPatterns(unittest.TestCase):
         ("secret assignment", "GITHUB_TOKEN = ghx", "GITHUB_TOKEN = ghx"),            # under 4 characters: kept
         ("secret assignment", "x_token_value=abcdef", "x_token_value=[REDACTED]"),
         ("secret assignment", "passwd:abcd", "passwd:[REDACTED]"),
+        ("secret assignment", '{"api_key": "sk_live_abcdefghijkl1234"}', '{"api_key": "[REDACTED]"}'),   # a JSON key
+        ("secret assignment", "DB_PASS=hunter2hunter2", "DB_PASS=[REDACTED]"),
+        ("secret assignment", 'client_secret = "abc def ghi jkl"', 'client_secret = "[REDACTED]"'),
+        ("basic auth", "Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==", "Authorization: Basic [REDACTED]"),
+        ("url password", "postgres://user:pa/ssw0rd99@db.example/x", "postgres://user:[REDACTED]@db.example/x"),
     ]
+
+    def test_words_that_only_look_like_the_new_forms_are_kept(self):
+        """pass only as a word of the name, Basic only before base64, and a port isn't a URL password."""
+        for text in ("bypass: enabled", "passthrough=enabled", "compass_heading: north", "passenger=someone",
+                     '"gpu_compute_pass_ns": 550752.0', "One propagation pass: `out`", "Pass: `request_scope` called.",
+                     '"js-tokens": "^4.0.0",', "a.pass ? 'wc-try-pass' : 'wc-try-fail'", '`"secret": true`',
+                     '"image_token_id": "image_token_index",', '"eot_token": "<|im_end|>",', '"not_secret": "a.txt"',
+                     'seg("  Input tokens:  ", CYAN), seg("2,847", TEXT, True)',
+                     "Use basic internationalization here", "the basic attributes/methods of a Table",
+                     "https://host.example:8080/a@b",
+                     "https://registry.example:443/@scope/pkg", '"tokens": 1200, "seconds": 61.0',
+                     'password_hint = "Enter your password"', '"not_secret": "they hold none"', '"api_key": "sk-..."',
+                     '"token_classification_class": "ForTokenClassification",', '"ggml.tokens": "tokens",',
+                     '"token-classification": "Token Classification",', "'token_str': 'problem'"):
+            self.assertEqual(G.redact(text), (text, {}), text)
 
     def test_each_kind_still_masks(self):
         for kind, text, want in self.CASES:
@@ -164,8 +184,21 @@ class TestRealisticPatterns(unittest.TestCase):
                            ("const promptTokens = Number(arg('prompt-tokens', '6000'))", "a.mjs"),
                            ("tokens: Number(flags.has('window') ? 1 : 2) ?? 'unknown'", "a.ts"),
                            ("token = crypto.randomBytes(32).toString('hex')", "a.ts"),
+                           ('"tokenizer": kwargs.pop("tokenizer", None),', "a.py"),
+                           ("{'score': 0.042, 'token': 3291, 'token_str': 'problem'}", "a.py"),
                            ("/** `x-api-key: abc…`, `api_key=abc…`: the value goes */", "a.ts")):
             self.assertFalse(G.looks_secret(text, path), (path, text))
+
+    def test_a_keys_value_ends_at_the_next_key(self):
+        """A name written as a key ("tokens": 3250) has a value of its own: the literals of the keys after it, in a
+        JSON log's line, are no fallback. One in the key's own value still is."""
+        line = ('{"usage": {"input_tokens": 3250, "output_tokens": null}, "id": "34b4e9cd-6f29-9e0a", '
+                '"tags": ["a", "[web:citation_id]", "[post:citation_id]"], "text": "}]}], "}')
+        self.assertFalse(G.looks_secret(line, "log.jsonl"), line)
+        for text, path in (('{"token": os.environ.get("TOKEN") or "hunter22", "next": "x"}', "a.py"),
+                           ("{'secret': process.env.S || 'supersecret', 'n': 1}", "a.ts"),
+                           ('"token": kwargs.pop("token", "hunter22"),', "a.py"), ('"auth_token": "tokenvalue9"', "a.py")):
+            self.assertTrue(G.looks_secret(text, path), (path, text))
 
     def test_a_tokens_name_excuses_only_a_number_or_a_short_plain_word(self):
         for text in ("export SLACK_TOKENS=abcd1234efgh5678", "api_tokens: abcd1234efgh5678", "access_tokens = ya29_abcdefgh",

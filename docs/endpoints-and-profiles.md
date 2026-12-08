@@ -173,8 +173,9 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 endpoint or profile (none, unblessed, chan
 
 `search_files` is hoplon's built-in read-only grep tool, offered alongside `read_file` and `list_dir`: it
 asks for your approval outside coding mode and runs automatically in coding mode. It searches one file or a
-directory for a literal string (default) or a regular expression (`regex: true`, with ReDoS guards against
-backreferences and nested quantifiers), optionally filtered by a filename `glob` such as `*.py`,
+directory for a literal string (default) or a regular expression (`regex: true`; backreferences are refused, and so
+is a repeated group that holds a repetition, a `?` or a `|`, such as `(a+)+` or `(a|aa)+`, which can take
+exponential time; the match itself runs in a separate process that is stopped at the time limit), optionally filtered by a filename `glob` such as `*.py`,
 case-insensitive (`ignore_case: true`), with context lines (`context: 0..5`, like `grep -C`), or file paths
 only (`files_only: true`, like `grep -l`). It looks only where an automatic read would: hidden files and
 directories and symlinks are skipped, and so are binary files, files over the read limit and files that look

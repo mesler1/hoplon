@@ -14,7 +14,8 @@ GROUPS = (
     ("content", "look as if they hold secrets", "in the file tree, Enter shows one, s marks one that holds none, "
                                                 "s on a folder shows all of its, then asks once"),
     ("endpoint_key", "hold the endpoint's key", "always hidden"),
-    ("git_config", "are a .git/config with a credential in it", "always hidden"),
+    ("git", "are git folders: their history holds every file ever committed", "always hidden, so git finds no "
+                                                                            "repository in a sandboxed run"),
     ("name", "are secrets by their name (.env, id_rsa, *.key, .ssh/ …)", "always hidden"),
     ("unlisted", "are folders hoplon can't list, so can't check", "always hidden; chmod u+r one to have it checked"),
     ("excused", "you marked as holding none, so the sandbox shows them", "remove an entry from not-secret.json to be "

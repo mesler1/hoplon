@@ -51,7 +51,8 @@ for Apptainer. Use that when the project needs tools or a system the host doesn'
   where Apptainer is installed).
 - **Without your secrets.** Files that look like secrets are hidden: `.env*`, `.netrc`, `.npmrc`,
   `.pypirc`, `.git-credentials`, private keys and keystores, directories such as `.aws` and `.ssh`,
-  a `.git/config` holding a credential, and any file whose contents look like a secret (including
+  every `.git` directory (its history holds every file ever committed, the hidden ones too, so git in a
+  sandboxed run finds no repository), and any file whose contents look like a secret (including
   the endpoint's key; only a file's first 256 KiB are looked at). Before the command runs, hoplon checks inside the container that each
   of them really is empty, and refuses to run it if one isn't. Virtual environments (directories
   with a `pyvenv.cfg`) and `node_modules` aren't scanned. A folder hoplon can't list (one you can enter but

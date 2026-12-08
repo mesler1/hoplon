@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -41,7 +42,6 @@ class TestH1GitHistory(unittest.TestCase):
             subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=self.root, check=True,
                            env=env, stdout=subprocess.DEVNULL)
 
-    @open_finding
     def test_h1_a_projects_git_directory_is_hidden_from_sandboxed_runs(self):
         box = G.Sandbox(G.parse_sandbox({}, "profile"), self.root, print)
         box.excused = dict
@@ -68,27 +68,21 @@ class TestM1SecretForms(unittest.TestCase):
         self.assertTrue(G.looks_secret(text), text)
         self.assertNotEqual(G.redact(text, [])[0], text)
 
-    @open_finding
     def test_m1_json_api_key(self):
         self.check("json_api_key")
 
-    @open_finding
     def test_m1_json_password(self):
         self.check("json_password")
 
-    @open_finding
     def test_m1_db_pass(self):
         self.check("db_pass")
 
-    @open_finding
     def test_m1_basic_auth(self):
         self.check("basic_auth")
 
-    @open_finding
     def test_m1_url_password_with_slash(self):
         self.check("url_password_with_slash")
 
-    @open_finding
     def test_m1_quoted_secret_with_spaces(self):
         self.check("quoted_secret_with_spaces")
 
@@ -100,19 +94,41 @@ class TestM1SecretForms(unittest.TestCase):
 
 
 class TestM2SearchRegex(unittest.TestCase):
-    """M2 (#163): patterns the search_files guard lets through that backtrack exponentially. Only compiled here,
-    never run."""
+    """M2 (#163): patterns the search_files guard let through that backtrack exponentially. Only compiled here,
+    never run; and the match itself runs in a child process stopped at the time limit."""
 
-    @open_finding
     def test_m2_exponential_patterns_are_refused(self):
         for pattern in ("(a|a)*$", "(a|aa)+$", "(a?){26}a{26}"):
             with self.subTest(pattern=pattern), self.assertRaises(ValueError):
                 G._compile_search_regex(pattern)
 
     def test_the_patterns_already_refused_stay_refused(self):
-        for pattern in ("(a*)*$", "(.*a){12}", "(a+)+b"):
+        for pattern in ("(a*)*$", "(.*a){12}", "(a+)+b", "((ab)?c)+", "(?:x|y)*z"):
             with self.subTest(pattern=pattern), self.assertRaises(ValueError):
                 G._compile_search_regex(pattern)
+
+    def test_ordinary_patterns_still_compile(self):
+        for pattern in (r"def\s+foo_\d+", "(?:foo|bar)baz", "(?P<n>ab)+", "colou?r",
+                        "(?i)token", "[(|?]+x", "(ab){2}"):
+            with self.subTest(pattern=pattern):
+                G._compile_search_regex(pattern)
+
+    def test_a_match_the_guard_lets_through_is_stopped_at_the_time_limit(self):
+        """No guard is complete: \\w*\\w*\\w*\\w*\\w*x has no group, and is O(n^5) on a long line of a."""
+        m = G.RegexMatcher(r"\w*\w*\w*\w*\w*x", False)
+        self.addCleanup(m.close)
+        start = time.monotonic()
+        with self.assertRaises(G.RegexMatcher.TooSlow):
+            m.find(["a" * 16000], False, time.monotonic() + 1)
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertIsNotNone(m.proc.poll())          # the child was stopped
+
+    def test_the_child_finds_what_re_finds(self):
+        m = G.RegexMatcher("b+", True)
+        self.addCleanup(m.close)
+        deadline = time.monotonic() + 10
+        self.assertEqual(m.find(["abc", "x", "aBBb", "\u00e9b"], False, deadline), [(0, 1), (2, 1), (3, 1)])
+        self.assertEqual(m.find(["x", "b", "b"], True, deadline), [(1, 0)])
 
 
 class TestL6RunUser(unittest.TestCase):

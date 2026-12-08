@@ -49,6 +49,7 @@ touch the system, and each part uses only the parts before it.
 | --- | --- | --- |
 | `run_in_sandbox` is offered only in coding mode with a sandbox | `turn.py: Engine.tools`<br>`gate.py: Gate.can_run` | `test_sandbox_runner.TestSandboxLoop.test_not_offered_outside_coding_mode` |
 | `search_files` asks outside coding mode (like `read_file`) and guards regexes against ReDoS | `gate.py: Gate.standing`<br>`gate.py: _compile_search_regex` | `test_hoplon.TestEndToEnd.test_search_files_asks_outside_coding_mode`<br>`test_hoplon.TestEndToEnd.test_search_files_grep_features` |
+| A regex search's match runs in a child process, stopped at the time limit, so no pattern can hang hoplon | `files.py: RegexMatcher`<br>`gate.py: Gate.search` | `test_security_findings.TestM2SearchRegex.test_a_match_the_guard_lets_through_is_stopped_at_the_time_limit`<br>`test_security_findings.TestM2SearchRegex.test_the_child_finds_what_re_finds` |
 | `..` and absolute paths are refused | `files.py: split_rel` | `test_hoplon.TestWorkdir.test_rejects_dotdot_and_absolute` |
 | A symlinked directory in a path is refused | `files.py: Workdir._open_dir` | `test_hoplon.TestWorkdir.test_rejects_symlinked_directory_component` |
 | Reads refuse FIFOs and binary files, and are capped | `files.py: Workdir.read` | `test_hoplon.TestWorkdir.test_binary_fifo_and_caps` |
@@ -127,6 +128,8 @@ touch the system, and each part uses only the parts before it.
 | Apptainer uses a throwaway copy without secret bytes, never mounting the real project | `sandbox.py: _copy_throwaway` | `test_sandbox_runner.TestApptainer.test_throwaway_copy_hides_secrets_and_protects_project` |
 | Opt-in module mounts are read-only and refuse home, kernel/session, and world-writable trees | `sandbox.py: detect_modules` | `test_sandbox_runner.TestModulesAndSamePath.test_detect_modules_enforces_security_boundaries` |
 | Secret names and contents are covered | `sandbox.py: Sandbox.masks` | `test_sandbox_runner.TestMasks.test_secret_names_and_contents_are_hidden` |
+| Every `.git` directory is hidden whole from sandboxed runs, since its history holds the files hidden as secrets, and `:secrets` says so | `sandbox.py: Sandbox.masks`<br>`sandbox.py: secret_report` | `test_sandbox_runner.TestMasks.test_every_git_directory_is_hidden_whole`<br>`test_secrets_report.TestReport.test_each_hidden_file_says_why_and_the_lines_but_never_the_text` |
+| Secret detection catches quoted JSON keys, `_PASS=`, Basic auth, URL passwords with `/` and quoted values with spaces, but not token counts, versions, special tokens or quoted sentences | `base.py: redact`<br>`base.py: _code_not_secret` | `test_masking.TestRealisticPatterns.test_each_kind_still_masks`<br>`test_masking.TestRealisticPatterns.test_words_that_only_look_like_the_new_forms_are_kept` |
 | A folder the scan can't list is hidden whole (its files may still open by name), and `:secrets` says so; a project folder it can't list refuses the run | `sandbox.py: Sandbox.masks`<br>`sandbox.py: secret_report` | `test_sandbox_runner.TestMasks.test_a_folder_that_cant_be_listed_is_hidden_whole` |
 | The guard refuses a run if a secret is still there | `sandbox.py: Sandbox.run` | `test_sandbox_runner.TestRun.test_guard_refuses_when_a_secret_is_still_there` |
 | Live sandbox output is masked before leaving the core, and capped | `sandbox.py: Sandbox.run` | `test_sandbox_runner.TestRun.test_live_output_is_masked_and_rate_limited` |
@@ -321,9 +324,9 @@ a fix makes it pass, until the marker comes off and the row says `fixed`. `untes
 
 | Finding | Issue | State | Kept by | Shown by |
 | --- | --- | --- | --- | --- |
-| H1 | #161 | open | `sandbox.py: Sandbox.masks` | `test_security_findings.TestH1GitHistory.test_h1_a_projects_git_directory_is_hidden_from_sandboxed_runs` |
-| M1 | #162 | open | `base.py: looks_secret`<br>`base.py: redact` | `test_security_findings.TestM1SecretForms.test_m1_json_api_key`<br>`test_security_findings.TestM1SecretForms.test_m1_json_password`<br>`test_security_findings.TestM1SecretForms.test_m1_db_pass`<br>`test_security_findings.TestM1SecretForms.test_m1_basic_auth`<br>`test_security_findings.TestM1SecretForms.test_m1_url_password_with_slash`<br>`test_security_findings.TestM1SecretForms.test_m1_quoted_secret_with_spaces` |
-| M2 | #163 | open | `gate.py: _compile_search_regex` | `test_security_findings.TestM2SearchRegex.test_m2_exponential_patterns_are_refused` |
+| H1 | #161 | fixed | `sandbox.py: Sandbox.masks` | `test_security_findings.TestH1GitHistory.test_h1_a_projects_git_directory_is_hidden_from_sandboxed_runs` |
+| M1 | #162 | fixed | `base.py: looks_secret`<br>`base.py: redact` | `test_security_findings.TestM1SecretForms.test_m1_json_api_key`<br>`test_security_findings.TestM1SecretForms.test_m1_json_password`<br>`test_security_findings.TestM1SecretForms.test_m1_db_pass`<br>`test_security_findings.TestM1SecretForms.test_m1_basic_auth`<br>`test_security_findings.TestM1SecretForms.test_m1_url_password_with_slash`<br>`test_security_findings.TestM1SecretForms.test_m1_quoted_secret_with_spaces` |
+| M2 | #163 | fixed | `gate.py: _compile_search_regex`<br>`files.py: RegexMatcher` | `test_security_findings.TestM2SearchRegex.test_m2_exponential_patterns_are_refused` |
 | L1 | #164 | untested | `gate.py: Gate.decide` | none |
 | L2 | #164 | untested | `tools.py: find_tool_sets` | none |
 | L3 | #164 | untested | sandbox/run (hook_name_ok) | none |
