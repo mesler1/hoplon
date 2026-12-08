@@ -120,7 +120,7 @@ class PlainUI:
 def place(kind, fields):
     """Where a proposal acts, as hoplon-tui's cards say it (▲ live, ⊡ isolated, → crossing to your side), a run with
     hoplon's whole path (📦 a sandboxed step, 🌐 one with network)."""
-    if kind in ("edit", "write"):
+    if kind in ("edit", "write", "delete"):
         return "⊡ the copy" if fields.get("work") or fields.get("in_copy") else "⊡→▲ your files"
     run = {"command": "cmd", "sandbox": run_step(fields.get("network"), fields.get("in_copy"))}.get(kind)
     return f"{where_path(sandbox_info())}/{run}" if run else {"tool": "▲ runs live"}.get(kind, "")
@@ -286,8 +286,7 @@ class TtyUI(PlainUI):
         elif p.kind == "retry":
             eprint(f"  [{p.id}] try item {p.fields['n']} again: {one_line(p.fields['hint'])[0]}")
         elif p.fields.get("work"):
-            what = "edit" if p.kind == "edit" else "write"
-            eprint(f"  [{p.id}] {tagged(p.kind, p.fields)}(work session) {what} {one_line(p.fields['path'])[0]}")
+            eprint(f"  [{p.id}] {tagged(p.kind, p.fields)}(work session) {p.kind} {one_line(p.fields['path'])[0]}")
         elif p.fields.get("approved_file"):
             what = "Edit" if p.kind == "edit" else "Overwrite"
             self.out.write(f"\n\033[1m[{p.id}] {tagged(p.kind, p.fields)}{p.kind}\033[0m — "
@@ -322,6 +321,9 @@ class TtyUI(PlainUI):
                     head = f"New file {path}, {f['lines']} lines:\n{margin(f['content'])}"
             elif p.kind == "edit":
                 head = f"Edit {path}:\n{margin(f['diff'])}"
+            elif p.kind == "delete":
+                head = (f"Delete {path} ({f['size']} bytes):\n  it can't be shown: {one_line(f['undiffable'])[0]}"
+                        if f.get("undiffable") else f"Delete {path}:\n{margin(f['diff'] or '(an empty file)')}")
             elif p.kind == "sandbox":
                 head = (f"Run in the sandbox, with the network ON:\n    $ {show_exact(f['command'])}\n"
                         "It works on a throwaway copy of the project, but it could send what it reads anywhere.")
@@ -372,7 +374,7 @@ class TtyUI(PlainUI):
                 continue
             else:
                 head = f"Call {p.kind}?"
-            if p.kind in ("edit", "write") and git_card(f):      # above the diff, where it can't be missed
+            if p.kind in ("edit", "write", "delete") and git_card(f):      # above the diff, where it can't be missed
                 first, _, rest = head.partition("\n")
                 head = first + git_card(f) + ("\n" + rest if rest else "")
             self.out.write(f"\n\033[1m[{p.id}] {tagged(p.kind, f)}{p.kind}\033[0m — {one_line(f.get('reason', ''))[0]}\n"

@@ -25,7 +25,7 @@ and merge what you want, with git.
    the item, which starts in a fresh context, needn't read it all again. You see them with the
    plan: in full in plain hoplon, and folded under each item in hoplon-tui, where `v` shows them.
    Until a plan is approved, every edit and write asks.
-3. **It works through the items without asking.** Reads, searches, edits and writes in the copy
+3. **It works through the items without asking.** Reads, searches, edits, writes and deletes in the copy
    apply at once (you see each one), except to hidden or secret-looking files and `pyvenv.cfg`,
    which still ask. A large file (up to the 1 MB an edit can change) is checked like any other. If
    you decline one of these, the model is told why it asked, unless the reason is a secret. While

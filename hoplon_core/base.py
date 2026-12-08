@@ -140,7 +140,7 @@ def parse_min_interval(value, where, code=EXIT_PROFILE):
         return float(value)
     raise HoplonError(f"{where}: 'min_interval' must be a number of seconds from 0 to {MIN_INTERVAL_MAX}", code)
 
-INTRINSICS = ("propose_command", "read_file", "list_dir", "write_file", "edit_file", "propose_plan", "run_in_sandbox",
+INTRINSICS = ("propose_command", "read_file", "list_dir", "write_file", "edit_file", "delete_file", "propose_plan", "run_in_sandbox",
               "search_files", "propose_work_plan", "finish_item", "retry_item", "request_samples",
               "suggest_skills", "hoplon_log", "read_memory", "propose_memory", "hoplon_state")
 MEMORY_SCOPES = ("user", "project")

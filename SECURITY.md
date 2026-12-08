@@ -320,11 +320,11 @@ in between.
   anyone else, and they are never mounted into the sandbox.
 
 - **Read-only files.** Patterns in the project's `.hoplon/read-only` and the profile's `read_only`
-  (as in `.gitignore`) mark files the model may not change. Its edits and writes to them are refused
+  (as in `.gitignore`) mark files the model may not change. Its edits, writes and deletes of them are refused
   outright, never asked about, so no hasty approval undoes it; sandboxed runs mount them read-only;
   and a work session whose branch changed one is not merged. The list file itself is always
   read-only to the model; only you add to it (`:readonly add`, `/readonly add`, or your editor).
-- **Your version is kept before an edit.** When you approve an edit or write to a file whose current
+- **Your version is kept before an edit.** When you approve an edit, write or delete of a file whose current
   version git doesn't have (uncommitted changes, or untracked), hoplon first saves that version as a
   commit on `refs/hoplon/saved`, off every branch: your branch, index and other files are untouched,
   no hook or signing runs, and a notice gives the `git restore --source=…` command that brings it
@@ -411,7 +411,8 @@ in between.
     on a throwaway overlay of the copy, so a test can't leave anything behind. The copy's git
     directory is beside its files, not among them, and the sandbox mounts only the files: the
     git directory holds every file of the commit, the ones the sandbox hides as secrets too.
-  - Edits and writes apply without asking only while an item of an approved plan is worked on, or
+  - Edits, writes and deletes (`delete_file`, one regular file, never a directory or a symlink) apply
+    without asking only while an item of an approved plan is worked on, or
     the planner reviews a stuck item (held to the same step budget and time limit); before
     approval they ask, whatever the edits mode:
     files you approved with `approved-files` count only outside the session. Hidden and
@@ -559,7 +560,7 @@ safe and prompts are rare enough to be read.
   shown in the banner with where it came from.
 - `"edits": "approved-files"` (opt-in, off by default) is the one exception to "writes always
   ask". After you approve an edit or write to a file, further ones to that same path apply
-  without asking. The trade-off: text the model reads (a prompt injection in a file, a web page
+  without asking. A delete always asks: approving an edit to a file never lets a delete of it through. The trade-off: text the model reads (a prompt injection in a file, a web page
   you shared, a tool's output) could then rewrite a file you approved once, without a question.
   What limits it:
   - It covers only files you approved by hand in this process. The set is in memory only, never

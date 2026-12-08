@@ -305,6 +305,39 @@ class WorkTest(FakePodman):
         self.assertIn("declined by the user. (This change asked them rather than applying on its own: it is a "
                       "hidden file", api.requests[3]["body"]["messages"][-1]["content"])
 
+    def test_a_probe_and_a_file_the_item_removes_are_deleted_without_asking(self):
+        turns = [call("propose_work_plan", goal="g", items=["replace old.txt with b.txt"]),
+                 call("write_file", path="probe.test.txt", content="try\n", reason="r"),
+                 call("write_file", path="b.txt", content="b\n", reason="r"),
+                 call("delete_file", path="probe.test.txt", reason="a probe"),
+                 call("delete_file", path="old.txt", reason="replaced"),
+                 call("delete_file", path=".env", reason="r"),
+                 call("finish_item", n=1, summary="replace old.txt"),
+                 reply("done")]
+        root = self.repo({"a.txt": "hi\n", "old.txt": "old\n", ".env": "X=1\n"})
+        with FakeAPI(turns) as api:
+            g = self.start(api)
+            g.send({"type": "work", "task": "t"})
+            self.approve(g)
+            p = g.until("proposal")
+            seen = []
+            while not (p["kind"] == "delete" and p["path"] == ".env"):
+                seen.append((p["kind"], p.get("path"), p.get("auto")))
+                p = g.until("proposal")
+            self.assertIsNone(p.get("auto"))                    # a hidden file asks, as for an edit
+            self.assertTrue(p.get("in_copy"))
+            g.send({"type": "decision", "id": p["id"], "digest": p["digest"], "decision": "decline"})
+            ended = self.ended(g)
+            g.close()
+        self.assertIn(("delete", "probe.test.txt", True), seen)
+        self.assertIn(("delete", "old.txt", True), seen)
+        self.assertEqual(ended["why"], "done")
+        self.assertEqual(ended["problems"], [])                 # a deleted file isn't reported missing from the commits
+        files = git(root, "ls-tree", "-r", "--name-only", "hoplon/work-1").split()
+        self.assertEqual(sorted(files), [".env", "a.txt", "b.txt"])
+        self.assertTrue(os.path.exists(os.path.join(root, "old.txt")))     # your own checkout is untouched
+        self.assertIn("deleted old.txt", self.tool_replies(api))
+
     def test_a_hook_in_the_repository_never_runs(self):
         turns = [call("propose_work_plan", goal="g", items=["one"]),
                  call("write_file", path="b.txt", content="x\n", reason="r"),

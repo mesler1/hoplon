@@ -98,7 +98,7 @@ changes, marked ⊡ (green) where it is isolated and ▲ where it is live:
 
 The shell pane's title says the same about your shell: `▲ LIVE: your shell on HOST` (`, over ssh`
 in remote mode), or `⊡ your shell, inside the podman sandbox`.
-A card names where approving it acts: `⊡→▲ your files` for an edit or write (`⊡ the copy` in a work
+A card names where approving it acts: `⊡→▲ your files` for an edit, write or delete (`⊡ the copy` in a work
 session) and `▲ runs live` for a tool from a tool set; the arrow marks a crossing from what the model sees
 to your side. A command or a sandboxed run shows its run-location path below hoplon: `cmd` for a
 command for your shell, `📦run` for the model's sandboxed run, `📦🌐run` for one with network, and
