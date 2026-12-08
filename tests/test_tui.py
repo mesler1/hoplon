@@ -1423,6 +1423,46 @@ class TestSandboxStatus(unittest.TestCase):
         self.assertEqual(sent, [{"type": "stop"}, {"type": "stop"}])   # never a quit while a run is going
         self.assertIn("stop", IPC.ROLES["prompt"])
 
+    def test_prompt_pane_end_goes_back_to_the_bottom_unless_typing(self):
+        p = C_PROMPT.Prompt.__new__(C_PROMPT.Prompt)
+        sent = []
+        p.send = lambda msg: sent.append(msg) or True
+        p.view, p.ctrl_c, p.paste = {}, 0.0, None
+        p.ed = C.Editor()
+        p.key(C.curses.KEY_END)
+        p.key(C.curses.KEY_SEND)
+        p.ed.insert("draft")
+        p.ed.home()
+        p.key(C.curses.KEY_END)                          # with text typed, End moves the cursor
+        self.assertEqual(p.ed.pos, len("draft"))
+        p.key(C.curses.KEY_SEND)                         # Shift-End still goes to the bottom
+        p.view = {"mode": "approval"}
+        p.key(C.curses.KEY_END)                          # nothing is typed while a card waits
+        self.assertEqual(sent, [{"type": "scroll", "bottom": True}] * 4)
+
+    def test_the_conversation_goes_back_to_the_bottom_and_follows(self):
+        class Scr:
+            def getmaxyx(self):
+                return 40, 100
+        app = C.App.__new__(C.App)
+        app.m, app.scr, app.shell, app.rows, app.rule_row = C.Model(), Scr(), None, [], None
+        app.scroll = 30
+        self.assertTrue(app.from_prompt({"type": "scroll", "bottom": True}))
+        self.assertEqual(app.scroll, 0)
+        app.scroll = 30
+        self.assertFalse(app.scroll_key(C.curses.KEY_END, "draft"))   # typing: the editor's End
+        self.assertEqual(app.scroll, 30)
+        self.assertTrue(app.scroll_key(C.curses.KEY_END, ""))
+        self.assertEqual(app.scroll, 0)
+        app.scroll = 30
+        self.assertTrue(app.scroll_key(C.curses.KEY_SEND, "draft"))
+        self.assertEqual(app.scroll, 0)
+        app.scroll, app.rule_row = 30, 12
+        for y, after in ((11, 30), (12, 0)):               # only a click on the rule follows
+            with mock.patch.object(C.curses, "getmouse", return_value=(0, 5, y, 0, C.curses.BUTTON1_RELEASED)):
+                app.click()
+            self.assertEqual(app.scroll, after)
+
     def test_a_containered_hoplon_is_called_unsupported_in_the_banner_once_and_in_sandbox(self):
         note = "hoplon is running inside a podman container, which is not a supported way to run it: it won't work here"
         m = C.Model()

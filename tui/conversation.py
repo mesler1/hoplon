@@ -1652,7 +1652,8 @@ class Model:
             for c, d in self.commands().items():
                 self.note(f"{c:9} {d}")
             self.note("Enter sends · Alt+Enter or \\ then Enter adds a line · ↑↓ move by row, then through earlier messages · "
-                      "PgUp/PgDn scroll · // starts a message with /")
+                      "PgUp/PgDn scroll · End with nothing typed (or Shift-End), or a click on the "
+                      "\"more lines below\" line, goes back to the bottom and follows again · // starts a message with /")
             self.note("In the shell pane, hoplon-ssh [ssh options] HOST connects so commands on that host can be "
                       "followed and /run can send them there (plain ssh can't be)")
             self.note("Alt+1 … Alt+9 open the menu of a command proposal, Alt+1 the newest (as its card says); "
@@ -2561,6 +2562,7 @@ class App:
         curses.mousemask(self.mouse)
         curses.mouseinterval(0)
         self.scroll = 0            # lines up from the bottom; 0 follows new output
+        self.rule_row = None       # where the "more lines below" rule is drawn while scrolled up
         self.cache = {}
         self.last_total = 0
         self.ctrl_c = 0.0
@@ -2758,8 +2760,9 @@ class App:
         for i, segs in enumerate(body[start:end]):
             self.put(i, 0, segs, w)
         rule = "─" * w
+        self.rule_row = area if self.scroll else None      # a click here follows again (click)
         if self.scroll:
-            rule = fit(f"── ↓ {self.scroll} more lines below (PgDn) ", w) + "─" * w
+            rule = fit(f"── ↓ {self.scroll} more lines below · End or a click here: back to the bottom ", w) + "─" * w
         if not self.prompt or self.scroll:
             self.put(area, 0, [(rule[:w], Q)], w)
         if self.prompt:
@@ -2829,8 +2832,8 @@ class App:
                 m.decide(False)
             elif k in ("v", "V"):
                 self.view(m.pending[0])
-            elif k in (curses.KEY_PPAGE, curses.KEY_NPAGE):
-                self.page(k)
+            else:
+                self.scroll_key(k)
             return
         if m.pending:
             if k in ("y", "Y"):
@@ -2845,8 +2848,8 @@ class App:
                 m.decide(False)
             elif k in ("v", "V"):
                 self.view(m.pending[0])
-            elif k in (curses.KEY_PPAGE, curses.KEY_NPAGE):
-                self.page(k)
+            else:
+                self.scroll_key(k)
             return
         if k in ("\n", "\r", curses.KEY_ENTER):
             if ed.text.endswith("\\") and ed.pos == len(ed.text):
@@ -2879,8 +2882,8 @@ class App:
             ed.pos = len(ed.text)
         elif k == "\x0c":
             self.scr.clear()
-        elif k in (curses.KEY_PPAGE, curses.KEY_NPAGE):
-            self.page(k)
+        elif self.scroll_key(k, ed.text):
+            pass
         else:
             edit_key(ed, k)
 
@@ -2969,6 +2972,8 @@ class App:
                     self.answer("n")
             elif self.m.pending or self.m.ask:
                 self.key(k)
+        elif t == "scroll" and msg.get("bottom") is True:
+            self.follow()
         elif t == "scroll":
             self.page(curses.KEY_PPAGE if msg.get("up") else curses.KEY_NPAGE)
         elif t == "quit":
@@ -3160,6 +3165,9 @@ class App:
             self.scroll = max(self.scroll - 3, 0)
         elif not b & (curses.BUTTON1_RELEASED | curses.BUTTON1_CLICKED | curses.BUTTON3_RELEASED | curses.BUTTON3_CLICKED):
             return                                  # a press, or a move: only the release opens the menu
+        elif b & (curses.BUTTON1_RELEASED | curses.BUTTON1_CLICKED) and self.scroll and \
+                y == getattr(self, "rule_row", None):
+            self.follow()                           # the "more lines below" rule
         elif b & (curses.BUTTON3_RELEASED | curses.BUTTON3_CLICKED) and self.shell:
             block = self.rows[y] if 0 <= y < len(self.rows) else None
             tag = self.row_tags[y] if 0 <= y < len(getattr(self, "row_tags", ())) else None
@@ -3757,6 +3765,21 @@ class App:
         cmd = shlex.join(argv).replace("#", "##")        # a popup's command is a tmux format
         size = ["-w", "100%", "-h", "100%"] if full else ["-w", "90%", "-h", "85%"]
         return subprocess.call(["tmux", "display-popup", "-E", *size, cmd])
+
+    def follow(self):
+        """Back to the bottom of the conversation, following new output again."""
+        self.scroll = 0
+
+    def scroll_key(self, k, typing=""):
+        """PgUp and PgDn page; Shift-End, and End with nothing typed, go back to the bottom and follow. True if k
+        was one of those."""
+        if k in (curses.KEY_PPAGE, curses.KEY_NPAGE):
+            self.page(k)
+        elif k == curses.KEY_SEND or (k == curses.KEY_END and not typing):
+            self.follow()
+        else:
+            return False
+        return True
 
     def page(self, k):
         h, _ = self.scr.getmaxyx()

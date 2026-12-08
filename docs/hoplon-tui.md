@@ -4,6 +4,10 @@ hoplon-tui runs hoplon in tmux panes beside your own shell: the conversation, an
 
 ![The conversation on the left, with a read and an edit the model asked for, the info panel on the right, and the prompt pane below](images/tui-done.png)
 
+The conversation follows new output while you are at its bottom. Scroll up (`PgUp`, the mouse wheel) and it stays
+where you are, with a line saying how many lines are below. To go back to the bottom and follow again: `End` with
+nothing typed, `Shift-End`, a click on that line, `PgDn` or the wheel down to the end, or sending a message.
+
 ## Sessions
 
 Every conversation is kept in a saved session, so it can be picked up again. `-S NAME` starts or
