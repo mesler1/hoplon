@@ -16,6 +16,7 @@ GROUPS = (
     ("endpoint_key", "hold the endpoint's key", "always hidden"),
     ("git_config", "are a .git/config with a credential in it", "always hidden"),
     ("name", "are secrets by their name (.env, id_rsa, *.key, .ssh/ …)", "always hidden"),
+    ("unlisted", "are folders hoplon can't list, so can't check", "always hidden; chmod u+r one to have it checked"),
     ("excused", "you marked as holding none, so the sandbox shows them", "remove an entry from not-secret.json to be "
                                                                          "asked again"),
 )

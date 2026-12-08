@@ -576,6 +576,21 @@ class TestBlessing(ToolSetBase):
         open(os.path.join(self.dir, "extra.txt"), "w").write("x")          # any file of the directory counts
         self.assertIn("changed", self.engine()[1][0])
 
+    def test_a_set_changed_after_it_was_turned_on_is_refused(self):
+        """The blessing covers every file of the set, a script its argv names included: one changed after the set
+        was turned on doesn't run, and the program isn't started."""
+        bless_set(self.home, self.dir)
+        eng, _ = self.engine()
+        self.assertIsNone(eng.run_user("fake", "job", {"id": 1})["error"])
+        ran = len(self.calls())
+        with open(os.path.join(self.dir, "helper.py"), "w") as f:
+            f.write("print('not what was blessed')\n")
+        for tool, params in (("job", {"id": 2}), ("cached", {})):
+            r = eng.run_user("fake", tool, params)
+            self.assertIn("the tool set's files changed since it was turned on", r["error"])
+            self.assertIn("hoplon --bless", r["error"])
+        self.assertEqual(len(self.calls()), ran)
+
     def test_nothing_enabled_no_tools_no_prompt(self):
         bless_set(self.home, self.dir)
         eng, _ = self.engine(())

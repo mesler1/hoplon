@@ -54,7 +54,8 @@ for Apptainer. Use that when the project needs tools or a system the host doesn'
   a `.git/config` holding a credential, and any file whose contents look like a secret (including
   the endpoint's key; only a file's first 256 KiB are looked at). Before the command runs, hoplon checks inside the container that each
   of them really is empty, and refuses to run it if one isn't. Virtual environments (directories
-  with a `pyvenv.cfg`) and `node_modules` aren't scanned. Your home directory, `/tmp` and `/run`
+  with a `pyvenv.cfg`) and `node_modules` aren't scanned. A folder hoplon can't list (one you can enter but
+  not read, such as `chmod 111`) is hidden whole, since what is in it can't be checked. Your home directory, `/tmp` and `/run`
   are not in the sandbox at all; its `HOME` is its own `/tmp`. `:secrets` (`/secrets` in hoplon-tui,
   `hoplon --secrets` from the shell) lists what this scan hides, and why, so you can mark test
   fixtures that hold no real secrets before a run; the first sandboxed run of a session says how many

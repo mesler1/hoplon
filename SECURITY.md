@@ -384,7 +384,7 @@ in between.
     `~/.local/state/hoplon/scratch/` without the files you leave out, secret-looking files or
     `.git` folders, and without following symlinks; the model's edits to anything you didn't mark
     writable are refused. Your folder is written only by `:merge`, which copies back only writable
-    files not on your read-only list, and only one you haven't changed since the snapshot (compared byte for byte), whose
+    files not on your read-only list, and only one you haven't changed since the snapshot (compared byte for byte, again just before each is written), whose
     new version doesn't look secret, with no symlink on its way; each file is written to a
     temporary name beside it and renamed into place. Git here writes `.gitignore` (appending to
     yours) and makes one commit, refusing, and removing the new repository, if git would commit a
@@ -890,7 +890,7 @@ A full-codebase audit of v3.0.0 confirmed 20 findings (1 High, 11 Medium, 8 Low)
 | 1 | High | **Sandbox output could spoof a podman cgroup failure** (`echo cgroup; exit 125`), permanently disabling `--memory` and `--pids-limit` and re-running unconfined. | Fixed. `_GUARD` emits a per-run random token before `exec`; cgroup fallback runs only when the container never started and output begins with `Error:`. |
 | 2 | Medium | **Truncated card headers did not set `Card.cut`**, allowing `y` to accept long edit/write paths cut off unseen. | Fixed. `Card.lines` includes header truncation in `Card.cut`. |
 | 3 | Medium | **Stale `Panels.rows` cache opened modified panels without re-hashing**, and mid-turn panel `functions` mutations bypassed `asks` and desynced `hoplon`. | Fixed. `/panel NAME` always re-checks blessing through `hoplon`; mid-turn updates are deferred and full definitions re-synced after the turn. |
-| 4 | Medium | **`Endpoint.key()` followed symlinks and omitted `S_ISREG`/`O_NOFOLLOW`**, `Notifier.fire()` leaked a work planner's `key_env`, and `Endpoint.headers` allowed trailing-space `Authorization ` and hidden obs-fold values. | Fixed. `key_file` uses `O_NOFOLLOW | O_NONBLOCK` + `fstat`; planner `key_env` is scrubbed; headers require RFC 9110 names and forbid obs-fold and `X-Hoplon-Token`. |
+| 4 | Medium | **`Endpoint.key()` followed symlinks and omitted `S_ISREG`/`O_NOFOLLOW`**, `Notifier.fire()` leaked a work planner's `key_env`, and `Endpoint.headers` allowed trailing-space `Authorization ` and hidden obs-fold values. | Fixed. `key_file` uses `O_NOFOLLOW | O_NONBLOCK` + `fstat`; planner `key_env` is scrubbed; headers require RFC 9110 names and forbid obs-fold (they also forbade `X-Hoplon-Token`, the key proxy's header, until remote mode was retired). |
 | 5 | Medium | **Queued images leaked to a third-party `work.planner`**, unquoted secrets with `()[]{}` bypassed `_code_not_secret()`, NUL bytes in `run_in_sandbox` crashed `Popen`, `sandbox/run` `ro_check` checked characters before `realpath` and allowed `:`, and `clean_leftovers` omitted `extra_projects`. | Fixed. |
 | 6 | Low | Plaintext `work_plan` checks in `audit.log`, raw `$EDITOR` in `edit_plan`, literal `\n` in single-row curses UI, `remote_config` accepting `headers`/`ca_bundle`, tool-set name collisions, malformed-reply crashes, `external` `_bulk` compaction, `trusted_binary` symlink ancestors, `hoplon-share` byte cap, and `leftover_lines` grouped fixture commands. | Fixed. |
 

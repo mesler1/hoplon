@@ -296,6 +296,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
                          "followed. Nothing more was sent.", EXIT_API, "api")
 
 
+def _arguments(value):
+    """A tool call's arguments as the JSON text the API specifies. A server that sends an object instead gets it
+    encoded, so the session keeps text; anything but an object is then refused as a proposal (Gate.make_proposal)."""
+    if value is None or value == "":
+        return "{}"
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
 def too_big():
     err = HoplonError(f"the endpoint's reply exceeded the {REPLY_CAP // (1024 * 1024)} MB limit; "
                       "nothing was performed", EXIT_API, "api")
@@ -683,8 +691,11 @@ class Client:
                 for tc in tcs if isinstance(tcs, list) else ():
                     if not isinstance(tc, dict):
                         continue
-                    slot = calls.setdefault(tc.get("index", 0), {"id": None, "name": "", "args": []})
-                    if tc.get("id"):
+                    index = tc.get("index", 0)
+                    if type(index) is not int:      # a list here can't be a key, a string can't be sorted with ints
+                        index = 0
+                    slot = calls.setdefault(index, {"id": None, "name": "", "args": []})
+                    if isinstance(tc.get("id"), str) and tc["id"]:
                         slot["id"] = tc["id"]
                     fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
                     if isinstance(fn.get("name"), str) and fn["name"]:
@@ -726,8 +737,9 @@ class Client:
                        if isinstance(tc, dict) and isinstance(tc.get("function"), dict)
                        and isinstance(tc["function"].get("name"), str)]
         if clean_calls:
-            msg["tool_calls"] = [{"id": tc.get("id") or f"call_{i}", "type": "function",
+            msg["tool_calls"] = [{"id": tc["id"] if isinstance(tc.get("id"), str) and tc["id"] else f"call_{i}",
+                                  "type": "function",
                                   "function": {"name": tc["function"]["name"],
-                                               "arguments": tc["function"].get("arguments") or "{}"}}
+                                               "arguments": _arguments(tc["function"].get("arguments"))}}
                                  for i, tc in enumerate(clean_calls)]
         return msg

@@ -255,6 +255,24 @@ class TestMasks(FakePodman):
         self.assertEqual(box.masks(), ([], []))
         self.assertEqual(box.masks(["abcdef0123456789xyz"]), (["notes.txt"], []))
 
+    @unittest.skipIf(os.geteuid() == 0, "root lists any folder")
+    def test_a_folder_that_cant_be_listed_is_hidden_whole(self):
+        """Entered but not listed (chmod 111), a folder's files still open by name in the sandbox: it is hidden whole,
+        and :secrets says why."""
+        root = self.project({"private/.env": "TOKEN=abcdefghijklmnop1234\n", "src/app.py": "print(1)\n"})
+        os.chmod(os.path.join(root, "private"), 0o111)
+        self.addCleanup(os.chmod, os.path.join(root, "private"), 0o755)
+        box = G.Sandbox(conf(), root, print)
+        self.assertEqual(box.masks(), ([], ["private"]))
+        self.assertEqual(box.unlisted, ["private"])
+        self.assertEqual(G.secret_report(root, (), lambda: {}),
+                         [{"path": "private", "why": "unlisted", "dir": True}])
+        os.chmod(root, 0o311)
+        self.addCleanup(os.chmod, root, 0o755)
+        with self.assertRaises(G.HoplonError) as cm:
+            G.Sandbox(conf(), root, print).masks()
+        self.assertIn("can't be listed", str(cm.exception))
+
     def test_too_big_to_check_refuses(self):
         root = self.project({f"f{i}": "" for i in range(5)})
         with mock.patch.object(G, "SANDBOX_SCAN", 3), self.assertRaises(G.HoplonError):
