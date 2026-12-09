@@ -1023,6 +1023,37 @@ class TestModel(unittest.TestCase):
                                                       "(blessed, so without asking; /skills switches one off)")
         self.assertNotIn(m.cards["p1"], m.pending)
 
+    def test_a_sub_agent_shows_its_progress_and_its_reads(self):
+        m = C.Model()
+        m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m"}, "features": ["agents"]})
+        m.handle({"type": "proposal", "id": "p1", "kind": "agent", "task": "Where is X handled?", "endpoint": "e",
+                  "base_url": "http://e/v1", "model": "high (big)", "same_server": True, "reason": "research",
+                  "auto": True, "origin": "builtin", "tool": "delegate"})
+        card = m.cards["p1"]
+        self.assertEqual(card.state, "running")
+        self.assertNotIn(card, m.pending)
+        m.handle({"type": "agent", "id": "p1", "state": "running", "step": 2, "tokens": 12345, "max_steps": 12,
+                  "model": "high (big)", "endpoint": "e"})
+        text = text_of(card, 100)
+        self.assertIn("delegate (built-in) · high (big) on e", text)
+        self.assertIn("Where is X handled?", text)
+        self.assertIn("step 2/12 · 12,345 tokens", text)
+        m.handle({"type": "proposal", "id": "p2", "kind": "read", "path": "x.py", "auto": True, "agent": "p1",
+                  "origin": "builtin", "tool": "read_file"})
+        self.assertEqual(text_of(m.cards["p2"], 100), "  ↳ read_file (built-in) · x.py  (sub-agent p1)")
+        m.handle({"type": "agent", "id": "p1", "state": "done", "step": 3, "tokens": 20000, "max_steps": 12,
+                  "seconds": 9, "model": "high (big)", "endpoint": "e"})
+        self.assertIn("reported: 3 steps, 20,000 tokens, 9 s", text_of(card, 100))
+
+    def test_a_sub_agent_on_another_server_asks_and_says_where(self):
+        m = C.Model()
+        m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m"}, "features": ["agents"]})
+        m.handle({"type": "proposal", "id": "p1", "kind": "agent", "task": "t", "endpoint": "big",
+                  "base_url": "https://big.example/v1", "model": "big-model", "same_server": False, "reason": "r",
+                  "origin": "builtin", "tool": "delegate", "digest": "d"})
+        self.assertIn(m.cards["p1"], m.pending)
+        self.assertIn("▲ what it reads goes to https://big.example/v1", text_of(m.cards["p1"], 100))
+
     def test_panel_snapshot_and_requests(self):
         m = C.Model()
         m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m"}, "sandbox": {"name": "podman"},

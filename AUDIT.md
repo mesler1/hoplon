@@ -28,6 +28,8 @@ touch the system, and each part uses only the parts before it.
 | A model switch stays on the same server | `turn.py: Engine.set_model` | `test_hoplon.TestEndToEnd.test_models_listed_and_switched_on_the_same_server` |
 | Odd model names are left out, the list is capped | `client.py: Client.model_list`<br>`client.py: Client.models` | `test_audit_claims.TestAuditClaims.test_odd_model_names_are_left_out_and_list_is_capped` |
 | A sandboxed run with the network on asks each time | `gate.py: Gate.standing` | `test_sandbox_runner.TestSandboxLoop.test_network_switch_makes_each_run_ask` |
+| A sub-agent on another endpoint asks first, unless the profile names it | `gate.py: Gate.standing` | `test_agents.TestChoosingTheModel.test_another_endpoint_asks_first`<br>`test_agents.TestChoosingTheModel.test_the_profile_can_allow_another_endpoint` |
+| A sub-agent can only use a blessed endpoint | `turn.py: Engine.agent_target` | `test_agents.TestChoosingTheModel.test_an_endpoint_not_blessed_cant_be_named` |
 | In coding mode a hidden file still asks | `gate.py: Gate.read_allowed` | `test_hoplon.TestEndToEnd.test_coding_mode_auto_reads_but_hidden_asks` |
 | A file that looks secret is not read automatically | `gate.py: Gate.read_now` | `test_coding_guard.TestSecrets.test_secret_looking_file_needs_approval` |
 | "No secrets" is kept by sha256 and lapses on change | `gate.py: Gate.secret_text`<br>`config.py: Config.set_not_secret` | `test_hoplon.TestEndToEnd.test_a_file_you_say_holds_no_secrets_reads_without_asking_until_it_changes` |
@@ -48,6 +50,9 @@ touch the system, and each part uses only the parts before it.
 | Claim | Kept by | Shown by |
 | --- | --- | --- |
 | `run_in_sandbox` is offered only in coding mode with a sandbox | `turn.py: Engine.tools`<br>`gate.py: Gate.can_run` | `test_sandbox_runner.TestSandboxLoop.test_not_offered_outside_coding_mode` |
+| `delegate` is offered only in coding mode, and never to a sub-agent | `turn.py: Engine.can_delegate` | `test_agents.TestDelegate.test_not_offered_outside_coding_mode`<br>`test_agents.TestDelegate.test_it_can_only_read_and_what_would_ask_is_refused` |
+| A sub-agent only reads, searches and runs offline; what would ask is refused | `turn.py: Engine.tools`<br>`turn.py: Engine.run_agent` | `test_agents.TestDelegate.test_it_can_only_read_and_what_would_ask_is_refused` |
+| A sub-agent's report is masked, capped and framed as its own text | `turn.py: Engine.run_agent` | `test_agents.TestDelegate.test_the_report_is_masked_and_cut` |
 | `search_files` asks outside coding mode (like `read_file`) and guards regexes against ReDoS | `gate.py: Gate.standing`<br>`gate.py: _compile_search_regex` | `test_hoplon.TestEndToEnd.test_search_files_asks_outside_coding_mode`<br>`test_hoplon.TestEndToEnd.test_search_files_grep_features` |
 | A regex search's match runs in a child process, stopped at the time limit, so no pattern can hang hoplon | `files.py: RegexMatcher`<br>`gate.py: Gate.search` | `test_security_findings.TestM2SearchRegex.test_a_match_the_guard_lets_through_is_stopped_at_the_time_limit`<br>`test_security_findings.TestM2SearchRegex.test_the_child_finds_what_re_finds` |
 | `..` and absolute paths are refused | `files.py: split_rel` | `test_hoplon.TestWorkdir.test_rejects_dotdot_and_absolute` |
@@ -249,6 +254,7 @@ touch the system, and each part uses only the parts before it.
 
 | Claim | Kept by | Shown by |
 | --- | --- | --- |
+| A sub-agent stops at its step limit, and a turn starts at most four | `turn.py: Engine.run_agent`<br>`gate.py: Gate.build_agent` | `test_agents.TestDelegate.test_at_its_step_limit_it_is_asked_for_its_report`<br>`test_agents.TestDelegate.test_a_turn_starts_at_most_so_many` |
 | At the context limit nothing is sent | `turn.py: Engine.check_budget` | `test_hoplon.TestEndToEnd.test_context_limit_refuses_and_compact_prunes` |
 | A whole reply is capped | `client.py: Client._chat` | `test_masking.TestReplyCap.test_oversized_non_streaming_reply` |
 | A streamed reply is capped | `client.py: Client._stream` | `test_masking.TestReplyCap.test_oversized_streamed_reply` |

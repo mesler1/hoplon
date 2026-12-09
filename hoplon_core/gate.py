@@ -128,6 +128,9 @@ AUTO_RULES = {
     "work_defer": "deferring a proposed memory until the work session ends (nothing written yet)",
     "blessed_skill": "switching on skills the model suggested, each one you blessed (shown, and switched off again "
                      "with :skill NAME off)",
+    "agent_same_server": "a sub-agent on the session's own server (another of its models needs no consent), which "
+                         "only reads, searches and runs offline what would run without asking",
+    "agent_endpoint": "a sub-agent on an endpoint your profile's agents.endpoints names",
 }
 
 
@@ -173,6 +176,8 @@ PROPOSAL_KINDS = {k.name: k for k in (       # every kind of proposal there is; 
     Kind("state", "hoplon_state", "build_state", "perform_state", "model", ("state_read",), bulk=True),
     Kind("memory_read", "read_memory", "build_memory_read", "perform_memory_read", "model", ("memory_read",), bulk=True),
     Kind("memory", "propose_memory", "build_memory", "perform_memory", "edit", ("work_defer",)),
+    Kind("agent", "delegate", "build_agent", "perform_agent", "model", ("agent_same_server", "agent_endpoint"),
+         bulk=True),
     Kind("external", None, "build_external", "perform_external", bulk=True, answered=True, origin=None),
     Kind("tool", None, "build_tool", "perform_tool", "tool", ("plain_tool", "blessed_auto"), bulk=True,
          origin="tool_set"),
@@ -188,6 +193,8 @@ UNOFFERED = {"propose_work_plan": "is only available in a work session",
              "hoplon_log": "is locked; the user can unlock it for this session with :log unlock or /log unlock",
              "read_memory": "no blessed memories are available to read",
              "propose_memory": "is not available in non-interactive mode",
+             "delegate": "is not available now: it needs coding mode and someone there, outside a work session, "
+                         f"and a turn starts at most {AGENTS_PER_TURN} sub-agents; a sub-agent can't start one",
              "suggest_skills": "is not available now: no skill is left to suggest (each one is on, or the user "
                                "declined it), or nobody is there to answer"}
 
@@ -623,6 +630,17 @@ class Gate:
             if n in self.declined_skills:
                 raise ValueError(f"the user declined or switched off skill {n}; don't suggest it again unless they ask")
         return Proposal(pid, "skills", call_id, names=names, about=[index[n] for n in names], reason=reason)
+
+    def build_agent(self, pid, call_id, args, reason, name):
+        task = args.get("task")
+        if not isinstance(task, str) or not task.strip():
+            raise ValueError("task is required: everything the sub-agent needs to know, as it sees nothing else")
+        if len(task) > AGENT_TASK_MAX:
+            raise ValueError(f"task is {len(task)} characters; at most {AGENT_TASK_MAX}")
+        ep, client, same = self.agent_target(args.get("endpoint"), args.get("model"))
+        self.agents_this_turn += 1      # counted when asked for, so one reply can't ask for more than a turn allows
+        return Proposal(pid, "agent", call_id, task=task, endpoint=ep.name, base_url=ep.base_url,
+                        model=ep.shown_model(), same_server=same, reason=reason, _target=(ep, client))
 
     def build_sandbox(self, pid, call_id, args, reason, name):
         cmd = args.get("command")
@@ -1263,7 +1281,8 @@ class Gate:
         tool its set, or your blessing, lets run. work_copy: an edit in a work session's copy.
         approved_file: with edits approved-files, a further edit to a file you approved one for. work_step: a work
         session's own finish or retry. blessed_skill: skills the model suggested, which are all blessed (suggest_skills
-        names no other). A read is read now, so a file that looks secret asks even so."""
+        names no other). agent_same_server and agent_endpoint: a sub-agent where it may go without asking (each of
+        its own requests passes through here again). A read is read now, so a file that looks secret asks even so."""
         k, f = p.kind, p.fields
         if k == "sandbox":
             return None if f["network"] else "offline_run"
@@ -1275,6 +1294,10 @@ class Gate:
             return "state_read"
         if k == "skills":
             return "blessed_skill"      # only blessed skills can be suggested, and switching one on checks again
+        if k == "agent":
+            agents = self.profile.agents if self.profile else {"ask": False, "endpoints": []}
+            return (None if agents["ask"] else "agent_same_server" if f["same_server"] else
+                    "agent_endpoint" if f["endpoint"] in agents["endpoints"] else None)
         if k == "memory":
             return "work_defer" if self.work else None
         if k == "search":
@@ -1594,6 +1617,10 @@ class Gate:
         head = (f"switched on: {', '.join(p.carry)}." if p.carry else "none was switched on.") + \
             (f" Not switched on: {'; '.join(failed)}." if failed else "")
         return head + "".join(p.carry.values())
+
+    def perform_agent(self, p):
+        """Run the sub-agent (Engine.run_agent): its report is what the model is told."""
+        return self.run_agent(p)
 
     def perform_samples(self, p):
         return ("shown to the user, not run: nothing runs for a sample request. Wait for them: once they have put the samples in the folder and approved them, "

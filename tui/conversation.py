@@ -744,6 +744,7 @@ class Card(Block):
         self.stoppable = True      # /stop can stop it (only a hoplon that takes the stop message or a SIGINT)
         self.shown_secs = None     # the elapsed seconds last drawn
         self.limit = None          # a command in the shell pane: the seconds it may run (None: no limit)
+        self.agent_progress = ""   # a sub-agent's card: its steps and tokens so far ("agent" events)
 
     def start(self, stoppable=True):
         self.state, self.started, self.stoppable = "running", time.monotonic(), stoppable
@@ -775,6 +776,7 @@ class Card(Block):
                 "skills": "switch on " + ", ".join(row(n) for n in (ev.get("names") or [])[:5]
                                                    if isinstance(ev.get("names"), list)),
                 "tool": "read-only" if ev.get("access") == "read" else "",
+                "agent": f"{row(ev.get('model', '?'))} on {row(ev.get('endpoint', '?'))}",
                 "plan": f"{count(ev.get('steps'))} steps",
                 "work_plan": f"{count(ev.get('items'))} items",
                 "finish": f"item {row(ev.get('n', '?'))}: {row(ev.get('summary', ''))}",
@@ -833,6 +835,13 @@ class Card(Block):
                 out.append((f"▲ runs AS {one_row(str(ev['as_user'])).upper()}, with its rights", R))
             if ev.get("network"):                       # where its set says it connects: data leaves this machine
                 out.append((f"▲ connects to {one_row(str(ev['network']))}", R))
+        if k == "agent":
+            out += [(ln, "") for ln in clean(str(ev.get("task", ""))).split("\n")[:12]]
+            if self.state == "waiting":
+                out.append((f"▲ what it reads goes to {one_row(str(ev.get('base_url', '?')))}", R))
+            out.append(("it reads, searches and runs offline only; what would ask you is refused", Q))
+            if self.agent_progress:
+                out.append((self.agent_progress, A if self.state == "running" else Q))
         if k == "command" and self.state == "running" and self.started is not None:
             self.shown_secs = self.elapsed()
             out.append((f"running {self.shown_secs}s · " + (f"stopped at {self.limit}s (/limit off lifts it)"
@@ -973,6 +982,8 @@ class Card(Block):
                 why = "blessed, so without asking; /skills switches one off"
             elif self.ev.get("work") or k in ("finish", "retry"):
                 why = "work session"
+            elif self.ev.get("agent"):
+                why = f"sub-agent {one_row(str(self.ev['agent']))}"
             else:
                 why = "coding mode: no approval needed"
             return [[("  ↳ ", Q), (fit(f"{self.title()}  ({why})", w - 4), Q)]]
@@ -1231,7 +1242,7 @@ class Model:
             if ev.get("auto") and (ev.get("kind") == "sandbox" or
                                    (ev.get("kind") == "finish" and (ev.get("test") or ev.get("check")))):
                 card.start(self.can_stop())
-            elif ev.get("auto") and ev.get("kind") == "tool":
+            elif ev.get("auto") and ev.get("kind") in ("tool", "agent"):
                 card.state = "running"
             elif ev.get("auto") and ev.get("approved_file"):
                 card.state = "accepted"                 # shown in full: an edit that didn't ask
@@ -1252,6 +1263,16 @@ class Model:
                 card.detail = f"the model asked for a tool that does not exist: {ev.get('tool', '?')}"
             else:
                 self.pending.append(card)
+        elif t == "agent":
+            card = self.cards.get(ev.get("id"))
+            if card:
+                num = lambda k: ev[k] if isinstance(ev.get(k), int) else 0      # noqa: E731
+                done = {"done": "reported", "limit": "reported at its limit", "stopped": "stopped",
+                        "error": "failed"}.get(ev.get("state"))
+                card.agent_progress = (f"step {num('step')}/{num('max_steps')} · {num('tokens'):,} tokens"
+                                       if not done else
+                                       f"{done}: {num('step')} steps, {num('tokens'):,} tokens, {num('seconds')} s")
+                card.changed()
         elif t == "result":
             card = self.cards.get(ev.get("id"))
             if card:

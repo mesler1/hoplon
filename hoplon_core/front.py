@@ -8,6 +8,9 @@
 # --------------------------------------------------------------------------
 # Front ends
 
+AGENT_ENDS = {"done": "reported", "limit": "reported at its limit", "stopped": "was stopped", "error": "failed"}
+
+
 class PlainUI:
     """No terminal, not JSON: print text and command proposals; perform nothing."""
     performs = False
@@ -49,6 +52,14 @@ class PlainUI:
 
     def generated(self, stats):
         pass
+
+    def agent(self, ev):
+        """A sub-agent's progress (Engine.run_agent): its start and its end; hoplon-tui shows each step."""
+        if ev["state"] == "running" and not ev["step"]:
+            self.notice(f"sub-agent {ev['id']} started: {ev['model']} on endpoint {ev['endpoint']}")
+        elif ev["state"] != "running":
+            self.notice(f"sub-agent {ev['id']} {AGENT_ENDS.get(ev['state'], ev['state'])}: {ev['step']} steps, "
+                        f"{ev['tokens']} tokens, {ev.get('seconds', 0)} s")
 
     def skills_changed(self, rows):
         on = [one_line(r["name"])[0] for r in rows if r.get("active")]
@@ -269,9 +280,12 @@ class TtyUI(PlainUI):
             eprint(f"  \u21b3 [{p.id}] {tagged(p.kind, f)}{tool_label(p.event())}{' ' + show_exact(args) if args else ''}{who}: "
                    f"{show_exact(f['argv'])}\n    from {one_line(f['source'])[0]}")
         elif p.kind == "sandbox":
-            eprint(f"  [{p.id}] {tagged(p.kind, p.fields)}sandbox, offline: {one_line(p.fields['reason'])[0]}\n    $ {show_exact(p.fields['command'])}")
+            eprint(f"  [{p.id}] {tagged(p.kind, p.fields)}{f"(sub-agent {one_line(str(p.fields['agent']))[0]}) " if p.fields.get("agent") else ""}sandbox, offline: {one_line(p.fields['reason'])[0]}\n    $ {show_exact(p.fields['command'])}")
         elif p.kind == "search":
-            eprint(f"  (coding mode) search {_search_label(p.fields)}")
+            eprint(f"  {_auto_why(p)} search {_search_label(p.fields)}")
+        elif p.kind == "agent":
+            eprint(f"  [{p.id}] sub-agent, {one_line(p.fields['model'])[0]} on endpoint "
+                   f"{one_line(p.fields['endpoint'])[0]}: {one_line(p.fields['task'])[0][:120]}")
         elif p.kind == "log":
             eprint(f"  (log unlocked) hoplon_log {one_line(str(p.fields.get('mode', 'summary')))[0]}")
         elif p.kind == "state":
@@ -298,7 +312,7 @@ class TtyUI(PlainUI):
                            f"earlier; :edits ask stops that):\n{margin(p.fields.get('diff') or '(no changes)')}\n")
             self.out.flush()
         else:
-            eprint(f"  (coding mode) {tool_label(p.event())} {one_line(p.fields['path'])[0]}")
+            eprint(f"  {_auto_why(p)} {tool_label(p.event())} {one_line(p.fields['path'])[0]}")
 
     def decide(self, pending):
         for p in pending:
@@ -355,6 +369,11 @@ class TtyUI(PlainUI):
                 self.out.flush()
                 p.decision = "accept" if ask_yes(f"Approve {p.id} and start?") else "decline"
                 continue
+            elif p.kind == "agent":
+                head = (f"Start a sub-agent on endpoint {one_line(f['endpoint'])[0]} ({one_line(f['base_url'])[0]}), "
+                        f"model {one_line(f['model'])[0]}?\n  It reads, lists and searches the project and runs offline "
+                        "in the sandbox, and what it reads goes to that server.\n  The task:\n"
+                        f"{margin(f['task'])}")
             elif p.kind == "skills":
                 rows = "\n".join(f"{one_line(n)[0]}: {one_line(d)[0]}" if d else one_line(n)[0]
                                  for n, d in zip(f["names"], f["about"]))
@@ -441,6 +460,12 @@ class TtyUI(PlainUI):
                 eprint(f"    | ... {len(lines) - TTY_OUTPUT_LINES} earlier lines (the model sees them)")
             eprint(margin("\n".join(lines[-TTY_OUTPUT_LINES:])))
         eprint(f"  [{p.id}] {status}: {one_line(note)[0]}")
+
+
+def _auto_why(p):
+    """Why a read or search didn't ask, as the REPL's line says: coding mode, or a sub-agent's (which only does
+    what coding mode does)."""
+    return f"(sub-agent {one_line(str(p.fields['agent']))[0]})" if p.fields.get("agent") else "(coding mode)"
 
 
 def plan_steps(steps):
@@ -548,6 +573,9 @@ class JsonUI:
 
     def skills_changed(self, rows):
         self.emit({"type": "skills", "skills": rows})
+
+    def agent(self, ev):
+        self.emit({"type": "agent", **ev})
 
     def generated(self, stats):
         self.emit({"type": "generated", "tokens": stats["tokens"], "estimated": stats["estimated"],
@@ -2332,7 +2360,7 @@ def run_json(engine, ui, first_prompt, attachments, after_hello=()):
              "host": socket.gethostname(), "user": user, "uid": uid,
              "features": ["proposals", "decisions", "attach", "register_tools", "compact", "context", "coding",
                           "fixtures", "leftovers", "not_secret", "secrets", "images", "panels",
-                          "unregister_tools", "profile", "merge",
+                          "unregister_tools", "profile", "merge", "agents",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
                           "models", "tool_sets", "interrupt", "edits", "readonly", "stop", "digest", "work", "halt", "progress",
                           "shell_run", "auto_compact", "log", "run_output", "audit_log", "memory", "work_setup", "busy_reads"],

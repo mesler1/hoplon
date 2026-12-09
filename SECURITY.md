@@ -143,6 +143,16 @@ much permission and too much autonomy.
   the model can answer questions about your setup; it runs without asking (rule `state_read`) because
   none of that is secret: no key, no file contents. It is masked for the endpoint keys even so, and
   it changes nothing.
+- **Sub-agents.** In coding mode, `delegate` hands a task to a sub-agent: a second conversation that
+  is offered only `read_file`, `list_dir`, `search_files` and, with a sandbox, `run_in_sandbox`. Every
+  call it makes goes through the same gate as the main model's, so it runs only what would run there
+  without asking; anything that would ask is refused (it never waits for you), and a tool it wasn't
+  offered is invalid. It can't start sub-agents of its own. One on the session's own server starts
+  without asking (rule `agent_same_server`); one on another blessed endpoint asks first, showing where
+  its reads will go, unless your profile's `agents.endpoints` names that endpoint (rule
+  `agent_endpoint`, flagged when you bless the profile), and `agents.ask` makes every one ask. Its
+  report is masked, capped and framed as the sub-agent's own text. Each has at most 12 steps,
+  10 minutes and 200,000 tokens, and a turn at most four.
 - **Permission.** File tools take relative paths only. `..`, absolute paths and `~` are
   rejected, and each path is walked one component at a time with `O_NOFOLLOW`, so a symlink
   anywhere in it is refused. Reads refuse FIFOs, devices and binary files. New files are

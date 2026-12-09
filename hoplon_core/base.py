@@ -57,6 +57,12 @@ def full_version(build):
 VERSION = full_version(globals().get("BUILD"))   # the launcher sets BUILD
 PROTOCOL = 3                   # --json: goes up when a message or field is renamed, removed or changes meaning
 STEP_LIMIT = 50                # model steps in a row nobody decides anything in (max_steps)
+AGENT_STEPS = 12               # model steps one sub-agent may take (delegate)
+AGENT_SECONDS = 600            # seconds one sub-agent may run
+AGENT_TOKENS = 200_000         # tokens one sub-agent may use: its requests' totals, summed
+AGENTS_PER_TURN = 4            # sub-agents one turn of yours may start
+AGENT_REPORT_CAP = 12 * 1024   # characters of a sub-agent's report that reach the conversation
+AGENT_TASK_MAX = 8000          # characters of the task handed to a sub-agent
 READ_CAP = 256 * 1024          # bytes per read_file
 WRITE_CAP = 1024 * 1024        # bytes per write_file / edit result
 SNAPSHOT_CAP = 8 * WRITE_CAP   # maximum existing file size for an approved overwrite
@@ -142,7 +148,7 @@ def parse_min_interval(value, where, code=EXIT_PROFILE):
 
 INTRINSICS = ("propose_command", "read_file", "list_dir", "write_file", "edit_file", "delete_file", "propose_plan", "run_in_sandbox",
               "search_files", "propose_work_plan", "finish_item", "retry_item", "request_samples",
-              "suggest_skills", "hoplon_log", "read_memory", "propose_memory", "hoplon_state")
+              "suggest_skills", "hoplon_log", "read_memory", "propose_memory", "hoplon_state", "delegate")
 MEMORY_SCOPES = ("user", "project")
 MEMORY_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 MEMORY_MAX_BYTES = 4096        # max bytes of one memory file
@@ -160,7 +166,7 @@ LIMIT_LOOKUP_TIMEOUT = 5          # seconds: the model list request that learns 
 TIMEOUT_RANGE = (1, 3600)         # seconds: an endpoint's timeout for one request
 ALIAS_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")   # a name you give one of an endpoint's models
 PROFILE_KEYS = {"name", "description", "endpoint", "model", "persona", "skills", "tools", "params", "coding", "sandbox",
-                "edits", "work", "layout", "live_timeout", "auto_compact", "read_only"}
+                "edits", "work", "layout", "live_timeout", "auto_compact", "read_only", "agents"}
 LAYOUT_PANES = ("files", "panel", "shell")   # hoplon-tui's panes a profile's "layout" may show or hide
 LAYOUT_PANELS_MAX = 8
 EDITS_MODES = ("ask", "approved-files")   # "approved-files": a further edit to a file you approved applies
