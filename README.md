@@ -81,7 +81,7 @@ To let the model run its own builds and tests in an offline container, on this h
 ## Documentation
 
 - [Endpoints and profiles](docs/endpoints-and-profiles.md): where prompts go, personas, coding mode,
-  approved files, command-line use
+  approved files, sub-agents on another model, command-line use
 - [Configuration](docs/configuration.md): `~/.config/hoplon`, settings, the files in this repository,
   the live test
 - [hoplon-tui](docs/hoplon-tui.md): the terminal UI, another host over ssh, the file tree

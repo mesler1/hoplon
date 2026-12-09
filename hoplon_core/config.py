@@ -336,6 +336,7 @@ class Profile:
         self.auto_compact_set = "auto_compact" in data
         self.auto_compact = parse_auto_compact(data["auto_compact"], path) if self.auto_compact_set else None
         self.work = parse_work(data["work"], path) if "work" in data else None
+        self.agents = parse_agents(data["agents"], path) if "agents" in data else {"ask": False, "endpoints": []}
         if self.work and not self.sandbox:
             raise HoplonError(f"{path}: 'work' needs a 'sandbox': a work session tests in it", EXIT_PROFILE)
         self.layout = data.get("layout", {})       # for hoplon-tui: which of its panes start shown, and which panels
@@ -424,12 +425,30 @@ class Profile:
                              + (f", model {one(pl['model'])}" if pl["model"] else "") + ", which also sees the project")
             elif pl:
                 lines.append(f"            plans with model {one(pl['model'])}, on the same endpoint")
+        if self.agents["ask"]:
+            lines.append("  agents:   every sub-agent the model starts asks you first")
+        if self.agents["endpoints"]:
+            lines.append(f"  [!] agents: a sub-agent may use endpoint {', '.join(one(k) for k in self.agents['endpoints'])} "
+                         "without asking: what it reads of the project goes there")
         if self.persona:
             lines.append("  persona (sent to the model with every request):")
             lines += ["    | " + ln for ln in show_exact(self.persona).splitlines()]
         else:
             lines.append("  persona:  (none)")
         return "\n".join(lines), any(flags)
+
+
+def parse_agents(data, path):
+    """A profile's "agents" object: ask (every sub-agent asks you first, even on the session's own server) and
+    endpoints (other blessed endpoints a sub-agent may use without asking)."""
+    if not isinstance(data, dict) or set(data) - {"ask", "endpoints"}:
+        raise HoplonError(f"{path}: 'agents' must be an object with 'ask', 'endpoints' or both", EXIT_PROFILE)
+    ask, endpoints = data.get("ask", False), data.get("endpoints", [])
+    if not isinstance(ask, bool):
+        raise HoplonError(f"{path}: agents 'ask' must be true or false", EXIT_PROFILE)
+    if not isinstance(endpoints, list) or not all(isinstance(e, str) and NAME_RE.fullmatch(e) for e in endpoints):
+        raise HoplonError(f"{path}: agents 'endpoints' must be a list of endpoint names", EXIT_PROFILE)
+    return {"ask": ask, "endpoints": list(dict.fromkeys(endpoints))}
 
 
 KINDS = {"endpoint": Endpoint, "profile": Profile}

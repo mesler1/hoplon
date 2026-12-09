@@ -51,6 +51,11 @@ model, default skills, sampling settings and coding mode:
   read-only, and a work session that changed one isn't merged. The list file itself is always
   read-only to the model. `:readonly` (or `/readonly` in hoplon-tui) shows the patterns and where
   each comes from; `:readonly add PATTERN` adds one to the project's list.
+- `"agents"`: how [sub-agents](#sub-agents) may start, as `{"ask": false, "endpoints": ["big"]}`.
+  `"endpoints"` names other blessed endpoints a sub-agent may use without asking (it still asks for any
+  other); `"ask": true` makes every sub-agent ask first, even on the same server. Leave it out and a
+  sub-agent on the session's own server starts at once, and one on another endpoint asks. Blessing flags
+  an endpoint named here, because what a sub-agent reads goes to it.
 - `"layout"`: which of hoplon-tui's panes start shown, as `{"files": "shown", "panel": "hidden",
   "shell": "shown"}` (any of the three, each `"shown"` or `"hidden"`). Panes it leaves out start as
   they always do. `--files` and `--no-panel` on the command line win over it; `/files`, `/panel` and
@@ -168,6 +173,31 @@ server's name.
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 endpoint or profile (none, unblessed, changed, key missing),
 4 endpoint request failed, 5 context full, 130 interrupted.
+
+## Sub-agents
+
+In coding mode the model can hand a task to a sub-agent: another conversation, with a model of its
+choosing, that only reads, lists and searches the project (and runs offline in the sandbox, when the
+profile has one), and then reports back. It is for research that would fill the main conversation, such
+as "find every place that parses the config, and say how each handles a missing key", or for a task a
+bigger or cheaper model suits. You can ask for one in plain words ("ask a sub-agent on high to check…").
+
+- **Which model.** The model's `delegate` tool lists the endpoint's [aliases](#model-aliases) and the
+  other blessed endpoints. A model on the session's own server (the same address, proxy, CA and headers:
+  the same place your prompts already go) starts at once. Another endpoint asks first, on a card that
+  names the server its reads will go to, unless the profile's `agents.endpoints` names it.
+- **What it can do.** Only what coding mode does without asking: read, list and search, and offline
+  sandboxed runs. Anything that would ask you, such as a file that looks like a secret, is refused, and
+  the sub-agent is told to say in its report what it needed. It can't write, delete, run anything live,
+  suggest skills or start sub-agents of its own.
+- **Limits.** 12 steps, 10 minutes and 200,000 tokens; near a limit it is asked for its report. Its
+  report is masked like everything else and cut at 12 KiB, and the main model is told it is the
+  sub-agent's own text, to check before relying on it. A turn starts at most four. A stop (Ctrl-C, or
+  `/stop` in hoplon-tui) stops the sub-agent and the turn.
+- **What you see.** The REPL prints a line when one starts and when it reports, and each read it makes
+  as `(sub-agent pN)`. hoplon-tui shows a card with the task, the model and its steps and tokens as it
+  works, and its reads below it. The audit log has `agent_start` and `agent_end`, and every request and
+  proposal it made has `agent` set to its id.
 
 ## Searching files
 
