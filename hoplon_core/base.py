@@ -43,7 +43,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-RELEASE = "4.0.0"
+RELEASE = "4.0.1"
 
 
 def full_version(build):
