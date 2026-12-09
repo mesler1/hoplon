@@ -281,6 +281,9 @@ class TtyUI(PlainUI):
         elif p.kind == "memory" and p.rule == "work_defer":
             eprint(f"  [{p.id}] (work session) memory {one_line(p.fields['scope'])[0]}/{one_line(p.fields['name'])[0]} "
                    "deferred until session ends")
+        elif p.kind == "skills":
+            eprint(f"  [{p.id}] skills on: {', '.join(shown_name(n) for n in p.fields['names'])} (blessed, so without "
+                   "asking; :skill NAME off switches one off)")
         elif p.kind == "finish":
             eprint(f"  [{p.id}] finish item {p.fields['n']}: {one_line(p.fields['summary'])[0]}")
         elif p.kind == "retry":

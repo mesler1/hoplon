@@ -83,9 +83,10 @@ SAMPLES_TOOL = _tool("request_samples", "Ask the user for real samples your test
                                   "them, such as tail -n 200 /var/log/app.log > app.log."},
                       "reason": _REASON}, ["what", "files", "reason"])
 
-SKILLS_TOOL = _tool("suggest_skills", "Ask the user to switch on skills from the list under 'Skills you can "
-                    "suggest'. They answer yes or no; on yes, each skill's text comes back in this call's result. "
-                    "You can't switch a skill off, and you can't switch one on without asking.",
+SKILLS_TOOL = _tool("suggest_skills", "Switch on skills from the list under 'Skills you can suggest'. The user "
+                    "blessed each one, so it is switched on at once and they are shown that it was; each skill's "
+                    "text comes back in this call's result. You can't switch a skill off, and one the user switched "
+                    "off or declined can't be switched on this way.",
                     {"names": {"type": "array", "items": {"type": "string"},
                                "description": "The skills to switch on, by name, from the list."},
                      "reason": _REASON}, ["names", "reason"])
@@ -226,7 +227,7 @@ SKILL_RULES = """
 Skills are instructions the user wrote or chose and blessed: house rules and know-how for a tool, a language or a site. A skill that is on appears in full under a "# Skill: NAME" heading, in this prompt or later in the conversation. These are the blessed skills; some may be on already:
 {index}
 
-Before you propose a plan or a work plan, and when a request clearly needs one, check this list against the request. If a skill that is not on looks needed, call suggest_skills first and wait for the answer; then plan. Don't ask when the skills that are on already look right, and never suggest a skill the user declined unless they ask for it."""
+Before you propose a plan or a work plan, and when a request clearly needs one, check this list against the request. If a skill that is not on looks needed, call suggest_skills first; then plan. Don't call it when the skills that are on already look right, and never suggest a skill the user declined or switched off unless they ask for it."""
 
 # Added to the system prompt while a tool set's tools are offered.
 TOOL_SET_RULES = """
@@ -475,7 +476,7 @@ class Engine(Gate):
         self.skill_index = []    # [(name, description)] of every blessed skill, for the model's list
         self.images = []         # images you attached, waiting for your next message (attach_image)
         self.queued_skills = []  # switched on mid-conversation: their text goes with the next user message
-        self.declined_skills = set()     # suggestions the user said no to; the model may not ask again
+        self.declined_skills = set()     # suggestions the user said no to, or skills switched off: the model may not ask again
         self.reload_skills()
         self.tool_sets = []        # enabled tool sets; never saved with the session
         self.set_tools = {}        # tool name -> SetTool, for the enabled tool sets
@@ -628,6 +629,7 @@ class Engine(Gate):
         else:
             if name in self.session.skills:
                 self.session.skills.remove(name)
+            self.declined_skills.add(name)      # switched off by you: the model may not switch it on again by suggesting it
             if name in self.queued_skills:
                 self.queued_skills.remove(name)
             for m in self.session.messages:

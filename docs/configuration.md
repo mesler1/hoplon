@@ -61,9 +61,10 @@ and add them to `default_skills`. hoplon doesn't switch any skill on by itself.
 
 The model sees one line for each blessed skill: its name and description (the first line of its
 `SKILL.md`). Unblessed skills are never named to it. Before it plans, or when a request clearly needs a
-skill that is off, it may ask to switch some on (`suggest_skills`); you answer yes or no, as with any
-proposal. Only you switch skills on, and the model can't switch one off. If you decline, it may not
-suggest those skills again in that run unless you ask.
+skill that is off, it may switch some on (`suggest_skills`). Blessing a skill was your approval, so this
+doesn't ask: it shows which skills came on (`skills on: …` in the REPL, a ↳ line in hoplon-tui) and logs
+it. Switch one off again with `:skill NAME off` (`/skills` in hoplon-tui); the model may not suggest it
+again in that run unless you ask, and it can't switch a skill off itself.
 
 A skill switched on after the conversation has begun, at the model's suggestion or with `:skill NAME
 on` (`/skills` in hoplon-tui), comes into the conversation where it was switched on: with the

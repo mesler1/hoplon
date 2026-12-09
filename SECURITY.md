@@ -722,6 +722,10 @@ descriptions that changed after approval.
   `messages` or `tools`.
 - A skill is prompt text only. It cannot add a tool or turn on coding mode. Extra tools can be
   registered only by a wrapper over JSON, never from a file.
+- A skill the model suggests (`suggest_skills`) is switched on without asking (rule `blessed_skill`):
+  blessing it was your approval. The model is only ever offered blessed skills, switching one on checks
+  its blessing again, the switch is shown to you and logged, and a skill you switch off can't be
+  suggested again in that run.
 - hoplon is the `hoplon` launcher and the parts in `hoplon_core/`, with no dependencies outside the Python standard
   library. `hoplon_core/gate.py` alone decides whether anything happens; [AUDIT.md](AUDIT.md) maps each claim here
   to the code that keeps it and the test that shows it.

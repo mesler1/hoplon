@@ -1014,6 +1014,15 @@ class TestModel(unittest.TestCase):
         m.handle({"type": "result", "id": "p1", "status": "ok", "detail": "3 bytes"})
         self.assertIn("─ p1 · read_file (built-in) · notes.txt ─", text_of(m.cards["p1"], 100))
 
+    def test_a_blessed_skill_switched_on_without_asking_is_shown(self):
+        m = C.Model()
+        m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m"}, "features": []})
+        m.handle({"type": "proposal", "id": "p1", "kind": "skills", "names": ["slurm"], "about": ["Generic Slurm"],
+                  "reason": "a batch job", "auto": True, "origin": "builtin", "tool": "suggest_skills"})
+        self.assertEqual(text_of(m.cards["p1"], 120), "  ↳ suggest_skills (built-in) · switch on slurm  "
+                                                      "(blessed, so without asking; /skills switches one off)")
+        self.assertNotIn(m.cards["p1"], m.pending)
+
     def test_panel_snapshot_and_requests(self):
         m = C.Model()
         m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m"}, "sandbox": {"name": "podman"},
