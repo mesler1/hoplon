@@ -668,7 +668,8 @@ class Banner(Block):
         if h.get("skills"):
             rows.append((f"skills: {', '.join(h['skills'])}", ""))
         rows.append(("Type a message and press Enter. /help lists commands.", Q))
-        out = [[("  ", "")] + row for row in palette.logo(f"hoplon {clean(str(h.get('version', '?')))}")] + [[]]
+        # One row down and four columns in, so the shield sits under the chat tab's name.
+        out = [[]] + [[("    ", "")] + row for row in palette.logo(f"hoplon {clean(str(h.get('version', '?')))}")] + [[]]
         for text, role in rows:
             out += para(clean(text), role, w, "  ", "  ")
         return out
