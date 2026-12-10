@@ -10,6 +10,7 @@
 
 LEFTOVER_TEMP_AGE = 3600        # a temp file whose maker can't be known is likely stale after this many seconds
 SOCKET_PATH_MAX = 107           # bytes in a socket address's path (Linux)
+SYSTEM_TMP = "/tmp"
 CONTAINER_NAME = re.compile(r"hoplon-(\d+)-\d+-[0-9a-f]{12}\Z")
 GUARD_NAME = re.compile(r"hoplon-guard-[0-9a-f]{12}\Z")
 
@@ -269,18 +270,51 @@ def leftover_temp(tmp):
     return out
 
 
+def nobody_else_can_replace(path):
+    """As tui/hoplon-tui's trusted: path, resolved, and every folder above it belong to you or root, and no other user
+    can write to one unless it is sticky (like /tmp), so nobody else can rename or replace what is yours in it."""
+    p = os.path.realpath(path)
+    while True:
+        try:
+            st = os.stat(p)
+        except OSError:
+            return False
+        if st.st_uid not in (0, os.getuid()):
+            return False
+        if others_can_write(st) and not (stat.S_ISDIR(st.st_mode) and st.st_mode & stat.S_ISVTX):
+            return False
+        if os.path.dirname(p) == p:
+            return True
+        p = os.path.dirname(p)
+
+
 def tui_dirs(environ=None):
     """Where hoplon-tui makes its private folder, by its rule (tui/hoplon-tui: runtime_base): $XDG_RUNTIME_DIR, else
-    $TMPDIR, each only if it is an absolute, writable folder short enough for the socket in it, else /tmp. Both are
-    searched, as an earlier run may not have had the first."""
+    $TMPDIR, each only if it is a full path to a folder you can write to and enter, that nobody else can replace what
+    is in, short enough for the socket in it; else SYSTEM_TMP. Each is searched, as an earlier run may not have had
+    the first; and SYSTEM_TMP too unless $XDG_RUNTIME_DIR will do, as that was where hoplon-tui went before it
+    followed $TMPDIR."""
     env = os.environ if environ is None else environ
     out = []
     for d in (env.get("XDG_RUNTIME_DIR") or "", env.get("TMPDIR") or ""):
-        d = d.rstrip("/") or d
-        if (os.path.isabs(d) and os.path.isdir(d) and os.access(d, os.W_OK) and d not in out
-                and len(d.encode()) + len("/hoplon-tui.XXXXXX/sock") <= SOCKET_PATH_MAX):
+        d = d.rstrip("/") or d[:1]
+        if (os.path.isabs(d) and os.path.isdir(d) and os.access(d, os.W_OK | os.X_OK) and d not in out
+                and len(os.fsencode(d)) + len("/hoplon-tui.XXXXXX/sock") <= SOCKET_PATH_MAX
+                and nobody_else_can_replace(d)):
             out.append(d)
-    return out or ["/tmp"]
+    xdg = (env.get("XDG_RUNTIME_DIR") or "").rstrip("/") or None
+    if (not out or out[0] != xdg) and SYSTEM_TMP not in out:
+        out.append(SYSTEM_TMP)
+    return out
+
+
+def made_on(path):
+    """The host a hoplon-tui folder names as where it was made (tui/hoplon-tui writes it), or None."""
+    try:
+        with open(os.path.join(path, "host"), encoding="utf-8", errors="replace") as f:
+            return f.read(256).strip() or None
+    except OSError:
+        return None
 
 
 def leftover_tui(runtimes, tmux_dir):
@@ -297,6 +331,11 @@ def leftover_tui(runtimes, tmux_dir):
             if os.lstat(path).st_uid != os.getuid():
                 continue
             live = socket_live(os.path.join(path, "sock"))
+            host = None if live else made_on(path)
+            if host and host != os.uname().nodename:      # its socket can only be reached from there
+                out.append(leftover("tui", f"{what}, made on {host}: see to it there", path, mtime_age(path), None,
+                                    sh("rm", "-rf", "--", path)))
+                continue
             out.append(leftover("tui", what + (", in use" if live else ""), path, mtime_age(path),
                                 None if live else "no hoplon-tui is listening in it", sh("rm", "-rf", "--", path)))
     try:
