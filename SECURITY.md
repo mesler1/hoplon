@@ -570,6 +570,11 @@ safe and prompts are rare enough to be read.
   get. `tests/test_invariants.py` checks all of this, and the audit and end-of-input rules above,
   over every row, and that nothing else in hoplon makes a proposal automatic.
 - An edit that cannot be previewed is not applied.
+- A change is written only if the file is still as it was when the change was made. The one
+  exception: an edit made against a file that an earlier change in the same reply has since
+  changed (and nothing else has) is the same replacement made on top of that change, if its
+  `old_text` is still there exactly once. Otherwise it isn't written, and the message says which
+  changed the file: an earlier change of hoplon's, or something else.
 - An overwrite that cannot be shown as a diff (the existing file is binary or too large) shows
   the whole new content instead, says the file is replaced entirely, and says when it will stay
   executable.

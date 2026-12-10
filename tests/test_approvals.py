@@ -1,5 +1,6 @@
 """Offline tests for how file proposals are approved and applied. Run: python3 -m unittest discover -s tests"""
 
+import io
 import os
 import sys
 import unittest
@@ -105,11 +106,60 @@ class TestStaleApprovals(Approvals):
             self.assertEqual(self.get("x.txt"), "first\n")
             first, second = self.tool_results(api)
             self.assertIn("wrote x.txt", first)
-            self.assertEqual(second, "not applied: x.txt changed since the user reviewed your proposal; "
-                                     "propose the change again")
+            self.assertEqual(second, "not applied: your earlier change in this reply changed x.txt after this one "
+                                     "was made; read it, then propose this change again against what is there now")
             results = [e for e in g.events if e["type"] == "result"]
             self.assertEqual([r["status"] for r in results], ["ok", "error"])
-            self.assertIn("changed after you reviewed it", results[1]["detail"])
+            self.assertEqual(results[1]["detail"], "an earlier change in this reply changed x.txt, so nothing was "
+                                                   "written")      # not you: the message mustn't say you did
+
+    def two_edits(self, first, second, text="one\ntwo\n"):
+        """Two edits to x.txt in one reply, both accepted: (x.txt after, the two results the model got, the two
+        result events)."""
+        turns = [calls(("edit_file", {"path": "x.txt", "old_text": first[0], "new_text": first[1], "reason": "r"}),
+                       ("edit_file", {"path": "x.txt", "old_text": second[0], "new_text": second[1], "reason": "r"})),
+                 reply("ok")]
+        with FakeAPI(turns) as api:
+            g = self.start(api)
+            self.put("x.txt", text)
+            g.send({"type": "user", "text": "go"})
+            p1, p2 = g.until("proposal"), g.until("proposal")
+            for p in (p1, p2):
+                g.send({"type": "decision", "id": p["id"], "digest": p["digest"], "decision": "accept"})
+            g.until("done")
+            g.close()
+            return self.get("x.txt"), self.tool_results(api), [e for e in g.events if e["type"] == "result"]
+
+    def test_two_edits_to_one_file_in_one_reply_both_apply(self):
+        text, (first, second), results = self.two_edits(("one", "ONE"), ("two", "TWO"))
+        self.assertEqual(text, "ONE\nTWO\n")
+        self.assertEqual((first, second), ("edited x.txt", "edited x.txt"))
+        self.assertEqual([r["status"] for r in results], ["ok", "ok"])
+        self.assertEqual(results[1]["detail"], "edited x.txt, on top of the change before it")
+
+    def test_an_edit_the_one_before_it_spoiled_is_refused_and_says_why(self):
+        text, (first, second), results = self.two_edits(("one", "two"), ("two", "three"))
+        self.assertEqual(text, "two\ntwo\n")             # the second would now be ambiguous: nothing written
+        self.assertIn("an earlier change in this reply changed x.txt, and old_text now appears 2 times", second)
+        self.assertEqual([r["status"] for r in results], ["ok", "error"])
+
+    def test_an_edit_after_a_change_of_yours_still_says_you_changed_it(self):
+        self.wd = self.path("wd")
+        os.makedirs(self.wd)
+        self.put("x.txt", "one\ntwo\n")
+        cfg = T.G.Config(os.path.join(self.tmp, "home", "hoplon"))
+        cfg.ensure()
+        ep = T.G.Endpoint({"name": "t", "base_url": "https://llm.invalid/v1", "model": "m"}, "t.json")
+        here = os.getcwd()
+        os.chdir(self.wd)
+        self.addCleanup(os.chdir, here)
+        eng = T.G.Engine(cfg, ep, T.G.Session(cfg), T.G.PlainUI(io.StringIO()))
+        p1, p2 = (T.G.Gate.build_edit(eng, f"p{n}", f"c{n}", {"path": "x.txt", "old_text": a, "new_text": b},
+                                      "r", "edit_file") for n, a, b in ((1, "one", "ONE"), (2, "two", "TWO")))
+        self.assertEqual(eng.perform_file(p1), "edited x.txt")
+        self.put("x.txt", "ONE\ntwo\nmine\n")          # you change it after hoplon's first edit
+        self.assertIn("changed since the user reviewed", eng.perform_file(p2))
+        self.assertEqual(self.get("x.txt"), "ONE\ntwo\nmine\n")
 
     def test_write_to_file_modified_after_preview_is_refused(self):
         with FakeAPI([call("write_file", path="x.txt", content="mine\n", reason="r"), reply("ok")]) as api:

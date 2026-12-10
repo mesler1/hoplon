@@ -722,6 +722,43 @@ class Gate:
         return (f"{path}'s previous version is saved in git ({SAVED_REF}); to get it back: "
                 f"git -C {shlex.quote(top)} restore --source={commit[:12]} -- {shlex.quote(rel)}")
 
+    def left(self, path):
+        """Note the state hoplon's own change left a file in, so a later change in the same reply that finds it
+        changed knows the change was hoplon's (left_as)."""
+        if hasattr(self, "left_as"):
+            try:
+                self.left_as[(self.wd.root, Gate.file_key(path))] = self.wd.snapshot(path)[0]
+            except (ValueError, OSError):
+                self.left_as.pop((self.wd.root, Gate.file_key(path)), None)
+
+    def changed_by_us(self, path):
+        """Is the file as hoplon's own last change left it? Then what changed it since a proposal was made was an
+        earlier change in the same reply, not you."""
+        key = (self.wd.root, Gate.file_key(path))
+        if key not in getattr(self, "left_as", {}):
+            return False
+        try:
+            return self.wd.snapshot(path)[0] == self.left_as[key]
+        except (ValueError, OSError):
+            return False
+
+    def edit_on_top(self, p):
+        """An edit made against the file as it was before an earlier change in the same reply: the same replacement,
+        made in the file as that change left it, when old_text is still there exactly once. True if it was written."""
+        path, old, new = p.fields["path"], p.fields.get("_old"), p.fields.get("_new")
+        if old is None or not Gate.changed_by_us(self, path):
+            return False
+        state, data = self.wd.snapshot(path)
+        current = self.wd.decode(data, WRITE_CAP)
+        n = current.count(old)
+        if n != 1:
+            raise ValueError(f"an earlier change in this reply changed {path}, and old_text now appears {n} times "
+                             f"in it, so nothing was written")
+        self.wd.write(path, current.replace(old, new, 1), expected=state)
+        p.fields["_content"] = current.replace(old, new, 1)
+        p.fields["_on_top"] = True
+        return True
+
     def own_write(self, path, content):
         """Note what hoplon wrote, so the next edit to it needn't save that version again (it never was the user's)."""
         key = Gate.file_key(path)
@@ -858,7 +895,7 @@ class Gate:
         fields = {}
         Gate.git_note(self, path, state, previous, fields)
         return Proposal(pid, "edit", call_id, path=path, diff=unified_diff(current, updated, path),
-                        reason=reason, _content=updated, _state=state, **fields)
+                        reason=reason, _content=updated, _state=state, _old=old, _new=new, **fields)
 
     def build_plan(self, pid, call_id, args, reason, name):
         return Proposal(pid, "plan", call_id, **parse_plan(args))
@@ -2043,15 +2080,32 @@ class Gate:
                 self.wd.remove(p.fields["path"], expected=p.fields["_state"])
                 result = note = f"deleted {p.fields['path']}"
             else:
-                saved = Gate.save_old(self, p)
-                self.wd.write(p.fields["path"], p.fields["_content"], expected=p.fields["_state"])
+                try:
+                    saved = Gate.save_old(self, p)
+                    self.wd.write(p.fields["path"], p.fields["_content"], expected=p.fields["_state"])
+                except StaleApproval:
+                    # Made against the file before an earlier change in this reply: the change it was is applied
+                    # on top of that one, if it still can be (the version saved in git, if any, was saved then).
+                    if not Gate.edit_on_top(self, p):
+                        raise
+                    saved = None
                 Gate.own_write(self, p.fields["path"], p.fields["_content"])
                 result = note = f"edited {p.fields['path']}"
-            if p.kind in ("write", "edit", "delete") and saved:
-                self.ui.notice(saved)
+                if p.fields.get("_on_top"):
+                    note = f"edited {p.fields['path']}, on top of the change before it"
+            if p.kind in ("write", "edit", "delete"):
+                Gate.left(self, p.fields["path"])
+                if saved:
+                    self.ui.notice(saved)
         except StaleApproval:
-            self.audit.log("file_op", id=p.id, kind=p.kind, path=p.fields["path"], status="stale")
+            ours = Gate.changed_by_us(self, p.fields["path"])
+            self.audit.log("file_op", id=p.id, kind=p.kind, path=p.fields["path"], status="stale",
+                           **({"by": "an earlier change in this reply"} if ours else {}))
             what = "it was not deleted" if p.kind == "delete" else "nothing was written"
+            if ours:
+                self.ui.result(p, "error", f"an earlier change in this reply changed {p.fields['path']}, so {what}")
+                return (f"not applied: your earlier change in this reply changed {p.fields['path']} after this one "
+                        "was made; read it, then propose this change again against what is there now")
             self.ui.result(p, "error", f"{p.fields['path']} changed after you reviewed it, so {what}")
             return (f"not applied: {p.fields['path']} changed since the user reviewed your proposal; "
                     "propose the change again")
@@ -2060,7 +2114,8 @@ class Gate:
             self.ui.result(p, "error", str(e))
             return f"error: {e}"
         self.audit.log("file_op", id=p.id, kind=p.kind, path=p.fields.get("path"), status="ok", auto=p.auto,
-                       **({"approved_file": True} if p.fields.get("approved_file") else {}))
+                       **({"approved_file": True} if p.fields.get("approved_file") else {}),
+                       **({"on_top": True} if p.fields.get("_on_top") else {}))
         key = self.file_key(p.fields["path"]) if self.work and p.kind in ("write", "edit", "delete") else None
         if key:
             sub = self.work.tree.sub
