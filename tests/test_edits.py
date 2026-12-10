@@ -9,7 +9,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import test_hoplon as T  # noqa: E402
-from fakeapi import FakeAPI, call, reply  # noqa: E402
+from fakeapi import FakeAPI, call, calls, reply  # noqa: E402
 from test_approvals import Approvals  # noqa: E402
 
 SECRET = "id AKIAIOSFODNN7EXAMPLE end"
@@ -48,6 +48,23 @@ class Edits(Approvals):
 
 
 class TestApprovedFiles(Edits):
+    def test_two_edits_to_it_in_one_reply_both_apply_without_asking(self):
+        turns = [edit("a.txt", "one", "ONE"), reply("ok"),
+                 calls(("edit_file", {"path": "a.txt", "old_text": "two", "new_text": "TWO", "reason": "r"}),
+                       ("edit_file", {"path": "a.txt", "old_text": "three", "new_text": "THREE", "reason": "r"})),
+                 reply("ok")]
+        with FakeAPI(turns) as api:
+            g = self.start(api, "--coding")
+            self.put("a.txt", "one\ntwo\nthree\n")
+            self.turn(g, ["accept"])
+            props = self.turn(g)
+            self.assertEqual([p.get("auto") for p in props], [True, True])
+            g.close()
+            self.assertEqual(self.get("a.txt"), "ONE\nTWO\nTHREE\n")
+            self.assertEqual([r for r in self.tool_results(api)[-2:]], ["edited a.txt", "edited a.txt"])
+        ops = [e for e in self.audit() if e["event"] == "file_op"]
+        self.assertTrue(ops[-1].get("on_top"))
+
     def test_second_edit_to_the_same_file_applies_without_asking(self):
         turns = [edit("a.txt", "one", "two"), reply("ok"),
                  edit("a.txt", "two", "three"), reply("ok"),
