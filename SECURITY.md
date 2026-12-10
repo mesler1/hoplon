@@ -571,10 +571,12 @@ safe and prompts are rare enough to be read.
   over every row, and that nothing else in hoplon makes a proposal automatic.
 - An edit that cannot be previewed is not applied.
 - A change is written only if the file is still as it was when the change was made. The one
-  exception: an edit made against a file that an earlier change in the same reply has since
-  changed (and nothing else has) is the same replacement made on top of that change, if its
-  `old_text` is still there exactly once. Otherwise it isn't written, and the message says which
-  changed the file: an earlier change of hoplon's, or something else.
+  exception: an edit made against a file that earlier edits in the same reply have since changed
+  (and nothing else has: the file must hold exactly what hoplon wrote) is the same replacement, at
+  the same place, made on top of them, if they replaced none of the text it replaces. Only for a
+  file the model may read (coding mode, not hidden) that doesn't look secret, so where it went
+  can't tell the model about one it may not. Otherwise it isn't written, and the message says which changed the file: an
+  earlier change of hoplon's, or something else.
 - An overwrite that cannot be shown as a diff (the existing file is binary or too large) shows
   the whole new content instead, says the file is replaced entirely, and says when it will stay
   executable.

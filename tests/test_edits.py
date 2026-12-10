@@ -54,7 +54,7 @@ class TestApprovedFiles(Edits):
                        ("edit_file", {"path": "a.txt", "old_text": "three", "new_text": "THREE", "reason": "r"})),
                  reply("ok")]
         with FakeAPI(turns) as api:
-            g = self.start(api)
+            g = self.start(api, "--coding")
             self.put("a.txt", "one\ntwo\nthree\n")
             self.turn(g, ["accept"])
             props = self.turn(g)

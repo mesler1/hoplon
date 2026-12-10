@@ -722,41 +722,62 @@ class Gate:
         return (f"{path}'s previous version is saved in git ({SAVED_REF}); to get it back: "
                 f"git -C {shlex.quote(top)} restore --source={commit[:12]} -- {shlex.quote(rel)}")
 
-    def left(self, path):
-        """Note the state hoplon's own change left a file in, so a later change in the same reply that finds it
-        changed knows the change was hoplon's (left_as)."""
-        if hasattr(self, "left_as"):
-            try:
-                self.left_as[(self.wd.root, Gate.file_key(path))] = self.wd.snapshot(path)[0]
-            except (ValueError, OSError):
-                self.left_as.pop((self.wd.root, Gate.file_key(path)), None)
+    def left(self, path, written, base=None, spans=()):
+        """Note the state hoplon's own change left a file in (left_as), so a later change in the same reply that finds
+        it changed knows the change was hoplon's. written: the text hoplon wrote, or None for a delete; noted only if
+        the file holds exactly that, so a save of yours that came in just after isn't taken for hoplon's. base: the
+        text an edit was made against, spans: the parts of it hoplon's edits to it have replaced, as (start, end,
+        length of the new text)."""
+        if not hasattr(self, "left_as"):
+            return
+        key = (self.wd.root, Gate.file_key(path))
+        try:
+            state, data = self.wd.snapshot(path)
+        except (ValueError, OSError):
+            state, data = False, None
+        if (state is None) if written is None else (data is not None and data == written.encode("utf-8")):
+            self.left_as[key] = (state, base, tuple(spans))
+        else:
+            self.left_as.pop(key, None)
 
     def changed_by_us(self, path):
         """Is the file as hoplon's own last change left it? Then what changed it since a proposal was made was an
         earlier change in the same reply, not you."""
-        key = (self.wd.root, Gate.file_key(path))
-        if key not in getattr(self, "left_as", {}):
+        entry = getattr(self, "left_as", {}).get((self.wd.root, Gate.file_key(path)))
+        if entry is None:
             return False
         try:
-            return self.wd.snapshot(path)[0] == self.left_as[key]
+            return self.wd.snapshot(path)[0] == entry[0]
         except (ValueError, OSError):
             return False
 
     def edit_on_top(self, p):
-        """An edit made against the file as it was before an earlier change in the same reply: the same replacement,
-        made in the file as that change left it, when old_text is still there exactly once. True if it was written."""
-        path, old, new = p.fields["path"], p.fields.get("_old"), p.fields.get("_new")
-        if old is None or not Gate.changed_by_us(self, path):
+        """An edit made against the file as it was before earlier edits in the same reply: the same replacement, made
+        at the same place in the file as those edits left it, if they replaced none of the text it replaces and
+        nothing else has changed the file. Only for a file the model may read that doesn't look secret: where it
+        may not, it learns no more than that an earlier change got in the way. True if it was written."""
+        path, before, span = p.fields["path"], p.fields.get("_before"), p.fields.get("_span")
+        entry = getattr(self, "left_as", {}).get((self.wd.root, Gate.file_key(path)))
+        if entry is None or before is None or span is None:
             return False
-        state, data = self.wd.snapshot(path)
+        left_state, base, spans = entry
+        state, data = self.wd.snapshot(path)            # the one snapshot both checked and written against
+        if state is None or state != left_state or base != before:
+            return False
         current = self.wd.decode(data, WRITE_CAP)
-        n = current.count(old)
-        if n != 1:
-            raise ValueError(f"an earlier change in this reply changed {path}, and old_text now appears {n} times "
-                             f"in it, so nothing was written")
-        self.wd.write(path, current.replace(old, new, 1), expected=state)
-        p.fields["_content"] = current.replace(old, new, 1)
-        p.fields["_on_top"] = True
+        if not self.read_allowed(split_rel(path)) or self.secret_text(current, path=path):
+            return False
+        start, end, _ = span
+        if any(start < e and s < end for s, e, _ in spans):
+            raise ValueError(f"an earlier change in this reply replaced part of the text this edit replaces in {path}, "
+                             "so nothing was written; read it, then propose this change again")
+        at = start + sum(n - (e - s) for s, e, n in spans if e <= start)
+        old, new = p.fields["_old"], p.fields["_new"]
+        if current[at:at + len(old)] != old:
+            return False
+        updated = current[:at] + new + current[at + len(old):]
+        self.wd.write(path, updated, expected=state)
+        p.fields.update(_content=updated, _spans=spans + (span,), _on_top=True)
         return True
 
     def own_write(self, path, content):
@@ -892,7 +913,8 @@ class Gate:
             p.reply = "declined by the user"
             return p
         updated = current.replace(old, new, 1)
-        fields = {}
+        at = current.index(old)
+        fields = {"_before": current, "_span": (at, at + len(old), len(new))}
         Gate.git_note(self, path, state, previous, fields)
         return Proposal(pid, "edit", call_id, path=path, diff=unified_diff(current, updated, path),
                         reason=reason, _content=updated, _state=state, _old=old, _new=new, **fields)
@@ -2094,7 +2116,10 @@ class Gate:
                 if p.fields.get("_on_top"):
                     note = f"edited {p.fields['path']}, on top of the change before it"
             if p.kind in ("write", "edit", "delete"):
-                Gate.left(self, p.fields["path"])
+                Gate.left(self, p.fields["path"], None if p.kind == "delete" else
+                          p.fields["content"] if p.kind == "write" else p.fields["_content"],
+                          base=p.fields.get("_before"),
+                          spans=p.fields.get("_spans") or ((p.fields["_span"],) if p.kind == "edit" else ()))
                 if saved:
                     self.ui.notice(saved)
         except StaleApproval:
