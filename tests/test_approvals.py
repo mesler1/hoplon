@@ -4,6 +4,7 @@ import io
 import os
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -195,6 +196,9 @@ class TestStaleApprovals(Approvals):
         self.assertFalse(T.G.Gate.changed_by_us(eng, "x.txt"))
         T.G.Gate.left(eng, "x.txt", "yours\n")
         self.assertTrue(T.G.Gate.changed_by_us(eng, "x.txt"))
+        with mock.patch.object(T.G.os, "getuid", return_value=os.getuid() + 1):   # the same bytes, another's file
+            T.G.Gate.left(eng, "x.txt", "yours\n")
+        self.assertFalse(T.G.Gate.changed_by_us(eng, "x.txt"))
 
     def test_an_edit_after_a_change_of_yours_still_says_you_changed_it(self):
         eng = self.engine()

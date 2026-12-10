@@ -735,7 +735,9 @@ class Gate:
             state, data = self.wd.snapshot(path)
         except (ValueError, OSError):
             state, data = False, None
-        if (state is None) if written is None else (data is not None and data == written.encode("utf-8")):
+        # Yours, holding exactly what hoplon wrote: another user's copy of it, where they can write, is not hoplon's.
+        if (state is None) if written is None else (data is not None and data == written.encode("utf-8")
+                                                    and state[0][3] == os.getuid()):
             self.left_as[key] = (state, base, tuple(spans))
         else:
             self.left_as.pop(key, None)
@@ -761,11 +763,16 @@ class Gate:
         if entry is None or before is None or span is None:
             return False
         left_state, base, spans = entry
-        state, data = self.wd.snapshot(path)            # the one snapshot both checked and written against
-        if state is None or state != left_state or base != before:
+        if base != before or not self.read_allowed(split_rel(path)):
             return False
-        current = self.wd.decode(data, WRITE_CAP)
-        if not self.read_allowed(split_rel(path)) or self.secret_text(current, path=path):
+        try:                                            # what goes wrong here is the model's to know only as "stale"
+            state, data = self.wd.snapshot(path)        # the one snapshot both checked and written against
+            if state is None or state != left_state:
+                return False
+            current = self.wd.decode(data, WRITE_CAP)
+        except (ValueError, OSError):
+            return False
+        if self.secret_text(current, path=path):
             return False
         start, end, _ = span
         if any(start < e and s < end for s, e, _ in spans):
