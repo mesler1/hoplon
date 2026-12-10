@@ -6,6 +6,7 @@ podman on PATH), so the tests never see, or touch, the real ones."""
 import io
 import json
 import os
+import re
 import socket
 import stat
 import subprocess
@@ -16,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fakeapi import FakeAPI  # noqa: E402
-from test_hoplon import G, Proc, Tmp, bless_path, make_home  # noqa: E402
+from test_hoplon import HERE, G, Proc, Tmp, bless_path, make_home  # noqa: E402
 
 FAKE_PODMAN = """#!/bin/sh
 case "$1 $2" in
@@ -255,6 +256,85 @@ class TestCopyRecord(Places):
         self.assertEqual((rec["project"], rec["branch"], rec["pid"]), (proj, copy.branch, os.getpid()))
         self.assertEqual(json.load(open(G.projects_file())), [proj])
         self.assertFalse(os.path.exists(os.path.join(copy.path, "hoplon.json")))   # not where the model looks
+
+
+class TestTuiDirs(Places):
+    """hoplon-tui's private folder goes in $XDG_RUNTIME_DIR, else $TMPDIR, else /tmp; leftovers look where it would
+    have gone, by the same rule as tui/hoplon-tui's runtime_base."""
+
+    def setUp(self):
+        super().setUp()
+        self.system_tmp = self.path("systmp")       # stands in for /tmp, so the tests never list the real one
+        os.makedirs(self.system_tmp)
+        patcher = mock.patch.object(G, "SYSTEM_TMP", self.system_tmp)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def runtime_base(self, env):
+        with open(os.path.join(os.path.dirname(HERE), "tui", "hoplon-tui"), encoding="utf-8") as f:
+            script = f.read()
+        fns = "".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.S | re.M).group(0)
+                      for name in ("trusted", "runtime_base"))
+        r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + fns + "state_name=hoplon-tui.XXXXXX\nruntime_base"],
+                           env=env, text=True, capture_output=True, check=True)
+        return r.stdout.strip()
+
+    def folder(self, name, mode):
+        d = self.path(name)
+        os.makedirs(d)
+        os.chmod(d, mode)
+        self.addCleanup(os.chmod, d, 0o700)
+        return d
+
+    def link(self, name, target):
+        os.symlink(target, self.path(name))
+        return self.path(name)
+
+    def test_the_launcher_and_the_listing_agree(self):
+        long = self.path("x" * (G.SOCKET_PATH_MAX - len(self.tmp)))
+        os.makedirs(long)
+        base = {"PATH": os.environ["PATH"]}
+        cases = [({"XDG_RUNTIME_DIR": self.runtime, "TMPDIR": self.tmpdir}, self.runtime),
+                 ({"TMPDIR": self.tmpdir}, self.tmpdir),
+                 ({"XDG_RUNTIME_DIR": self.path("missing"), "TMPDIR": self.tmpdir + "//"}, self.tmpdir),
+                 ({"TMPDIR": "relative"}, "/tmp"),
+                 ({"TMPDIR": long}, "/tmp"),                                      # too long for the socket in it
+                 ({"TMPDIR": self.folder("shut", 0o600)}, "/tmp"),               # writable, but can't be entered
+                 ({"TMPDIR": self.folder("open", 0o777)}, "/tmp"),               # others could rename what's in it
+                 ({"TMPDIR": self.folder("sticky", 0o1777)}, self.path("sticky")),   # like /tmp: they can't
+                 ({"TMPDIR": self.link("link", self.tmpdir)}, self.tmpdir),          # the folder, not the link
+                 ({}, "/tmp")]
+        for env, want in cases:
+            with self.subTest(env=env):
+                self.assertEqual(self.runtime_base(dict(base, **env)), want)
+                self.assertEqual(G.tui_dirs(env)[0], self.system_tmp if want == "/tmp" else want)
+
+    def test_every_place_an_earlier_run_could_have_used_is_listed(self):
+        both = {"XDG_RUNTIME_DIR": self.runtime, "TMPDIR": self.tmpdir}
+        self.assertEqual(G.tui_dirs(both), [self.runtime, self.tmpdir])   # one run may have had no XDG_RUNTIME_DIR
+        # Without XDG_RUNTIME_DIR, hoplon-tui used /tmp before it followed TMPDIR.
+        self.assertEqual(G.tui_dirs({"TMPDIR": self.tmpdir}), [self.tmpdir, self.system_tmp])
+        odd = os.fsdecode(os.fsencode(self.tmp) + b"/\xff")             # a name that isn't UTF-8: no crash
+        os.makedirs(odd)
+        self.assertEqual(G.tui_dirs({"TMPDIR": odd}), [odd, self.system_tmp])
+
+    def test_folders_in_tmpdir_and_the_old_place_are_listed(self):
+        os.environ.pop("XDG_RUNTIME_DIR")
+        os.makedirs(os.path.join(self.tmpdir, "hoplon-tui.CCCC"))
+        os.makedirs(os.path.join(self.system_tmp, "hoplon-tui.DDDD"))
+        tui = {os.path.basename(i["path"]): i for i in G.leftovers(self.cfg) if i["kind"] == "tui"}
+        self.assertEqual(sorted(tui), ["hoplon-tui.CCCC", "hoplon-tui.DDDD"])
+        self.assertEqual(tui["hoplon-tui.CCCC"]["stale"], "no hoplon-tui is listening in it")
+
+    def test_one_made_on_another_host_is_never_called_stale(self):
+        # A shared TMPDIR on a cluster: its socket can't be reached from here, live or not.
+        os.environ.pop("XDG_RUNTIME_DIR")
+        for name, host in (("hoplon-tui.EEEE", "node-elsewhere"), ("hoplon-tui.FFFF", os.uname().nodename)):
+            self.write(os.path.join(self.tmpdir, name, "host"), host + "\n")
+        tui = {os.path.basename(i["path"]): i for i in G.leftovers(self.cfg) if i["kind"] == "tui"}
+        self.assertIsNone(tui["hoplon-tui.EEEE"]["stale"])
+        self.assertIn("made on node-elsewhere", tui["hoplon-tui.EEEE"]["what"])
+        self.assertEqual(tui["hoplon-tui.FFFF"]["stale"], "no hoplon-tui is listening in it")
 
 
 class TestCommands(Places):

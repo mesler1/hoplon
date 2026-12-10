@@ -45,8 +45,9 @@ def untrusted(path):
             return "%s: %s" % (p, e.strerror)
         if st.st_uid not in (0, uid):
             return "%s belongs to another user" % p
-        try:
-            own_group = grp.getgrgid(st.st_gid).gr_name == me
+        try:                # your own group: named after you, your primary one, with no other members
+            g = grp.getgrgid(st.st_gid)
+            own_group = g.gr_name == me and st.st_gid == os.getgid() and not g.gr_mem
         except KeyError:
             own_group = False
         shared = st.st_mode & stat.S_IWOTH or (st.st_mode & stat.S_IWGRP and not own_group)

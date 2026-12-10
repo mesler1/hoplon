@@ -40,6 +40,7 @@ ELSEWHERE = {
     ("leftovers", "leftovers"): ({"open"}, "reads the list of projects"),
     ("leftovers", "remove_leftover"): ({"os.rmdir", "os.unlink", "shutil.rmtree", "subprocess.run"},
                                        "removes what hoplon left, when the user asks"),
+    ("leftovers", "made_on"): ({"open"}, "reads which host a hoplon-tui folder was made on"),
     ("leftovers", "socket_live"): ({"socket.socket"}, "is a hoplon-tui socket still answered"),
     ("turn", "Engine.tools"): ({"socket.gethostname"}, "names this machine to the model"),
     ("turn", "Engine.where"): ({"socket.gethostname"}, "names this machine to the model"),

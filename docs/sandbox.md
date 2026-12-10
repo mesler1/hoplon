@@ -295,7 +295,7 @@ whether it is in use, why it is likely stale, and the exact command that removes
 | `hoplon/work-N` branch | each repository a work session ran in, and the current one | it is merged into your current branch |
 | sandbox container | `podman ps -a`, named `hoplon-PID-…` | the hoplon that started it has exited |
 | temp file or folder | `$TMPDIR`, `hoplon-*` | it is over an hour old |
-| hoplon-tui folder, tmux server | `$XDG_RUNTIME_DIR/hoplon-tui.*`, `/tmp/tmux-UID/hoplon-tui-*` | nothing answers on its socket |
+| hoplon-tui folder, tmux server | `$XDG_RUNTIME_DIR/hoplon-tui.*` (else `$TMPDIR`, else `/tmp`; one made on another host is never called stale), `/tmp/tmux-UID/hoplon-tui-*` (tmux's own folder: `$TMUX_TMPDIR`, else `/tmp`) | nothing answers on its socket |
 
 Some temp files can hold what you saw or typed: editor buffers you reviewed a command or plan
 in, and `:sh` captures. Many alike (old tmux sockets, say) are listed as one entry with one

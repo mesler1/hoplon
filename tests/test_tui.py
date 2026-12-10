@@ -3723,7 +3723,8 @@ WIDE = 140
 class TestHoplonTui(TmuxCase):
     """tui/hoplon-tui itself: the conversation pane above a real bash pane, started through a pseudo-terminal."""
 
-    def start(self, api, editor="true", path=None, args="-e test", keep_home=False, out=None, cols=110):
+    def start(self, api, editor="true", path=None, args="-e test", keep_home=False, out=None, cols=110,
+              runtime_var="XDG_RUNTIME_DIR"):
         home = self.home if keep_home else self.config(api)      # keep_home: the test made self.home with config()
         self.home = home
         if not args:        # hoplon then finds the endpoint the way a bare `hoplon` does
@@ -3741,7 +3742,9 @@ class TestHoplonTui(TmuxCase):
             os.chmod(pager, 0o700)
         env = dict(os.environ, XDG_CONFIG_HOME=os.path.dirname(home), HOME=self.tmp, LANG="C.UTF-8",
                    TERM="xterm-256color", HOPLON_TUI_SOCKET=self.sock, EDITOR=editor, VISUAL=editor,
-                   XDG_RUNTIME_DIR=self.runtime, PATH=f"{path}:{os.environ['PATH']}" if path else os.environ["PATH"])
+                   PATH=f"{path}:{os.environ['PATH']}" if path else os.environ["PATH"])
+        env.pop("XDG_RUNTIME_DIR", None)
+        env[runtime_var] = self.runtime     # XDG_RUNTIME_DIR, or TMPDIR when a test starts it without one
         if path and os.path.exists(os.path.join(path, "less")):
             env["HOPLON_TUI_PAGER"] = os.path.join(path, "less")      # the test's pager stands in for hoplon-tui's
         env.pop("TMUX", None)
@@ -3891,6 +3894,13 @@ class TestHoplonTui(TmuxCase):
             while "in your shell" in self.tmux("show", "-gv", "@hoplon_sandbox") and time.time() < end:
                 time.sleep(0.1)
             self.assertNotIn("in your shell", self.tmux("show", "-gv", "@hoplon_sandbox"))
+
+    def test_its_folder_goes_in_tmpdir_without_xdg_runtime_dir(self):
+        with FakeAPI([reply("hello")]) as api:
+            self.start(api, runtime_var="TMPDIR")
+            self.assertTrue(self.runtime_state().startswith(self.runtime + os.sep))
+            self.type("hi")
+            self.wait_for("hello")              # the panes reach the conversation over the socket in it
 
     def test_starts_with_no_arguments(self):
         with FakeAPI([reply("hello")]) as api:

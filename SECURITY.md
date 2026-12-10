@@ -624,8 +624,12 @@ safe and prompts are rare enough to be read.
 
 The TUI (`tui/hoplon-tui`) is such a wrapper, split across tmux panes. Only its conversation pane
 talks to hoplon; the prompt pane, the info panel and tmux menus reach it over a Unix socket in a
-directory only you can open (`mktemp -d`, mode 0700, in `$XDG_RUNTIME_DIR` or `/tmp`, never a
-shared filesystem; never an abstract socket, which has no permissions).
+directory only you can open (`mktemp -d`, mode 0700, in `$XDG_RUNTIME_DIR`, else `$TMPDIR`, else
+`/tmp`, each only if no other user could rename or replace what is in it: it and every folder
+above it are yours or root's, and nobody else can write to one unless it is sticky like `/tmp`;
+never an abstract socket, which has no permissions). The folder names the host it was made on,
+and leftovers never call one from another host stale, as its socket can't be reached from here
+when `$TMPDIR` is on a filesystem a cluster shares.
 
 - A connection from another user is closed: the socket's directory keeps them out, and the
   kernel's peer credentials are checked as well.
