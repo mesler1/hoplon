@@ -6,6 +6,7 @@ podman on PATH), so the tests never see, or touch, the real ones."""
 import io
 import json
 import os
+import re
 import socket
 import stat
 import subprocess
@@ -16,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fakeapi import FakeAPI  # noqa: E402
-from test_hoplon import G, Proc, Tmp, bless_path, make_home  # noqa: E402
+from test_hoplon import HERE, G, Proc, Tmp, bless_path, make_home  # noqa: E402
 
 FAKE_PODMAN = """#!/bin/sh
 case "$1 $2" in
@@ -255,6 +256,45 @@ class TestCopyRecord(Places):
         self.assertEqual((rec["project"], rec["branch"], rec["pid"]), (proj, copy.branch, os.getpid()))
         self.assertEqual(json.load(open(G.projects_file())), [proj])
         self.assertFalse(os.path.exists(os.path.join(copy.path, "hoplon.json")))   # not where the model looks
+
+
+class TestTuiDirs(Places):
+    """hoplon-tui's private folder goes in $XDG_RUNTIME_DIR, else $TMPDIR, else /tmp; leftovers look where it would
+    have gone, by the same rule as tui/hoplon-tui's runtime_base."""
+
+    def runtime_base(self, env):
+        with open(os.path.join(os.path.dirname(HERE), "tui", "hoplon-tui"), encoding="utf-8") as f:
+            script = f.read()
+        fn = re.search(r"^runtime_base\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
+        r = subprocess.run(["bash", "-c", fn + "state_name=hoplon-tui.XXXXXX\nruntime_base"], env=env, text=True,
+                           capture_output=True, check=True)
+        return r.stdout.strip()
+
+    def test_the_launcher_and_the_listing_agree(self):
+        long = self.path("x" * (G.SOCKET_PATH_MAX - len(self.tmp)))
+        os.makedirs(long)
+        missing = self.path("missing")
+        base = {"PATH": os.environ["PATH"]}
+        cases = [({"XDG_RUNTIME_DIR": self.runtime, "TMPDIR": self.tmpdir}, self.runtime),
+                 ({"TMPDIR": self.tmpdir}, self.tmpdir),
+                 ({"XDG_RUNTIME_DIR": missing, "TMPDIR": self.tmpdir + "/"}, self.tmpdir),
+                 ({"TMPDIR": "relative"}, "/tmp"),
+                 ({"TMPDIR": long}, "/tmp"),               # too long for the socket in it
+                 ({}, "/tmp")]
+        for env, want in cases:
+            with self.subTest(env=env):
+                self.assertEqual(self.runtime_base(dict(base, **env)), want)
+                self.assertEqual(G.tui_dirs(env)[0], want)
+        self.assertEqual(G.tui_dirs({"XDG_RUNTIME_DIR": self.runtime, "TMPDIR": self.tmpdir}),
+                         [self.runtime, self.tmpdir])         # one run may have had no XDG_RUNTIME_DIR
+
+    def test_a_folder_in_tmpdir_is_listed(self):
+        os.environ.pop("XDG_RUNTIME_DIR")
+        os.makedirs(os.path.join(self.tmpdir, "hoplon-tui.CCCC"))
+        items = G.leftovers(self.cfg)
+        tui = [i for i in items if i["kind"] == "tui"]
+        self.assertEqual([os.path.basename(i["path"]) for i in tui], ["hoplon-tui.CCCC"])
+        self.assertEqual(tui[0]["stale"], "no hoplon-tui is listening in it")
 
 
 class TestCommands(Places):

@@ -9,6 +9,7 @@
 # Leftovers: everything hoplon makes for sandboxes and jobs, what is likely stale, and how to remove it
 
 LEFTOVER_TEMP_AGE = 3600        # a temp file whose maker can't be known is likely stale after this many seconds
+SOCKET_PATH_MAX = 107           # bytes in a socket address's path (Linux)
 CONTAINER_NAME = re.compile(r"hoplon-(\d+)-\d+-[0-9a-f]{12}\Z")
 GUARD_NAME = re.compile(r"hoplon-guard-[0-9a-f]{12}\Z")
 
@@ -268,9 +269,23 @@ def leftover_temp(tmp):
     return out
 
 
-def leftover_tui(runtime, tmux_dir):
+def tui_dirs(environ=None):
+    """Where hoplon-tui makes its private folder, by its rule (tui/hoplon-tui: runtime_base): $XDG_RUNTIME_DIR, else
+    $TMPDIR, each only if it is an absolute, writable folder short enough for the socket in it, else /tmp. Both are
+    searched, as an earlier run may not have had the first."""
+    env = os.environ if environ is None else environ
     out = []
-    for base, pattern, what in ((runtime, "hoplon-tui.", "hoplon-tui's private folder"),):
+    for d in (env.get("XDG_RUNTIME_DIR") or "", env.get("TMPDIR") or ""):
+        d = d.rstrip("/") or d
+        if (os.path.isabs(d) and os.path.isdir(d) and os.access(d, os.W_OK) and d not in out
+                and len(d.encode()) + len("/hoplon-tui.XXXXXX/sock") <= SOCKET_PATH_MAX):
+            out.append(d)
+    return out or ["/tmp"]
+
+
+def leftover_tui(runtimes, tmux_dir):
+    out = []
+    for base, pattern, what in ((r, "hoplon-tui.", "hoplon-tui's private folder") for r in runtimes):
         try:
             names = sorted(os.listdir(base))
         except OSError:
@@ -320,14 +335,12 @@ def leftovers(cfg, extra_projects=()):
             if hoplon_alive(rec.get("pid")) and isinstance(rec.get("branch"), str):
                 live.add((rec["project"], rec["branch"]))
     projects += [p for p in extra_projects if p and p not in projects]
-    runtime = os.environ.get("XDG_RUNTIME_DIR") or ""
-    runtime = runtime if runtime and os.path.isdir(runtime) else "/tmp"
     tmux_dir = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}")
     scratch = os.path.realpath(scratch_home())
     projects = [p for p in projects if not os.path.realpath(p).startswith(scratch + os.sep)]   # listed as one, below
     items = (leftover_fixtures(cfg.fixtures_dir) + copies + leftover_scratch(scratch_home())
              + leftover_branches(projects, live) + leftover_containers()
-             + leftover_temp(tempfile.gettempdir()) + leftover_tui(runtime, tmux_dir))
+             + leftover_temp(tempfile.gettempdir()) + leftover_tui(tui_dirs(), tmux_dir))
     seen, out = set(), []
     for it in items:
         if it["id"] not in seen:

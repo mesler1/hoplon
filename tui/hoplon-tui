@@ -78,13 +78,25 @@ fi
 
 # Private to this run: a tmux server (your own tmux and its config are never touched), and a
 # directory only you can open, for the socket the panes talk over (tui/ipc.py). It goes in
-# $XDG_RUNTIME_DIR (per user, in memory, cleared at logout) or else /tmp: never a shared filesystem
-# such as home on a cluster, where a socket can only be reached from one node anyway.
+# $XDG_RUNTIME_DIR (per user, in memory, cleared at logout), or else $TMPDIR, or else /tmp: never
+# home, which on a cluster is shared, where a socket can only be reached from one node anyway. One
+# whose path would make the socket's too long for a socket address (107 bytes) is passed over.
 sock="${HOPLON_TUI_SOCKET:-hoplon-tui-$$}"
 t() { tmux -L "$sock" "$@"; }
-base=${XDG_RUNTIME_DIR:-}
-{ [ -n "$base" ] && [ -d "$base" ] && [ -w "$base" ]; } || base=/tmp
-state=$(mktemp -d "$base/hoplon-tui.XXXXXX")
+runtime_base() {
+  local LC_ALL=C b
+  for b in "${XDG_RUNTIME_DIR:-}" "${TMPDIR:-}"; do
+    [ "$b" = / ] || b=${b%/}
+    if [[ $b == /* ]] && [ -d "$b" ] && [ -w "$b" ] && (( ${#b} + ${#state_name} + 6 <= 107 )); then
+      printf '%s\n' "$b"
+      return
+    fi
+  done
+  echo /tmp
+}
+state_name=hoplon-tui.XXXXXX          # the folder; the socket is sock in it
+base=$(runtime_base)
+state=$(mktemp -d "${base%/}/$state_name")
 chmod 700 "$state"
 q() { printf '%q' "$1"; }
 
