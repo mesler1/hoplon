@@ -18,9 +18,10 @@ def calls(*pairs):
     return {"tool_calls": list(pairs)}
 
 
-def slow(turn, seconds):
-    """turn, streamed with a pause of seconds after its first piece: time for a stop to come mid-reply."""
-    return dict(turn, pause=seconds)
+def slow(turn, seconds, heartbeats=False):
+    """turn, streamed with a pause of seconds after its first piece: time for a stop to come mid-reply. heartbeats:
+    an SSE comment every 0.1 s through the pause, as servers send to keep a connection open."""
+    return dict(turn, pause=seconds, heartbeats=heartbeats)
 
 
 class FakeAPI:
@@ -85,7 +86,15 @@ class FakeAPI:
                     sent[0] += 1
                     if sent[0] == 1 and turn.get("pause"):
                         self.wfile.flush()
-                        time.sleep(turn["pause"])
+                        end = time.monotonic() + turn["pause"]
+                        while turn.get("heartbeats") and time.monotonic() < end:
+                            try:
+                                self.wfile.write(b": keep-alive\n\n")
+                                self.wfile.flush()
+                            except OSError:
+                                return
+                            time.sleep(0.1)
+                        time.sleep(max(0.0, end - time.monotonic()))
 
                 text = turn.get("content") or ""
                 for i in range(0, len(text), 7):

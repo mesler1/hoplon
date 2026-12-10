@@ -304,6 +304,21 @@ def _arguments(value):
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
 
 
+class TooLate(Exception):
+    """The client's deadline passed (Client.deadline): a reply still coming in, or a wait to retry, is given up."""
+
+
+def time_left(client):
+    """Seconds to a client's deadline (Client.deadline), or None if it has none; raises TooLate once it has passed."""
+    deadline = getattr(client, "deadline", None)
+    if deadline is None:
+        return None
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TooLate
+    return left
+
+
 def too_big():
     err = HoplonError(f"the endpoint's reply exceeded the {REPLY_CAP // (1024 * 1024)} MB limit; "
                       "nothing was performed", EXIT_API, "api")
@@ -385,6 +400,7 @@ class Client:
         self._ttft_ms = None
         self._on_retry = None
         self._on_pace = None
+        self.deadline = None       # time.monotonic() past which nothing more is waited for (a sub-agent's limit)
 
     def _pace(self):
         """Wait if needed so consecutive requests to this endpoint stay at least self.min_interval seconds apart."""
@@ -426,8 +442,10 @@ class Client:
                             "status": "sending", "response": [], "response_bytes": 0, "started": time.time()}
                 self.trace.append(self._ex)
             self._last_sent = self._clock()
+            left = time_left(self)     # no single read may wait past the deadline
             try:
-                r = self.opener.open(req, timeout=timeout or self.p.timeout)
+                r = self.opener.open(req, timeout=min(timeout or self.p.timeout, left) if left else
+                                     timeout or self.p.timeout)
                 self._http = getattr(r, "status", None)
                 self._retries = attempt
                 if trace:
@@ -448,6 +466,9 @@ class Client:
                         self._ex.update(status="retry",
                                         error=f"HTTP 429; retrying in {wait:.0f} s ({attempt}/{RETRY_429_MAX})",
                                         ms=int(1000 * (time.time() - self._ex["started"])))
+                    left = time_left(self)
+                    if left is not None and wait >= left:
+                        raise TooLate
                     handled = on_retry(attempt, RETRY_429_MAX, wait, ra) if on_retry else False
                     if not handled:
                         self._sleep(wait)
@@ -459,6 +480,7 @@ class Client:
                 err.retries = attempt
                 raise err
             except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError, UnicodeEncodeError) as e:
+                time_left(self)
                 reason = getattr(e, "reason", e)
                 err = HoplonError(f"cannot reach {self.p.base_url}: {reason}", EXIT_API, "api")
                 err.http = None
@@ -537,7 +559,8 @@ class Client:
                 ra = getattr(e, "retry_after", None)
                 retries = getattr(e, "retries", self._retries)
             else:
-                ek, http_code, ra, retries = "halted", self._http, None, self._retries
+                ek, http_code, ra, retries = ("too_late" if isinstance(e, TooLate) else "halted"), self._http, None, \
+                    self._retries
             self.last_request = {
                 "endpoint": self.p.name, "model": self.p.model, "http": http_code,
                 "error_kind": ek, "retry_after": ra, "retries": retries,
@@ -633,9 +656,11 @@ class Client:
             try:
                 raw = r.readline(REPLY_CAP + 1)
             except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+                time_left(self)        # a read that timed out at the deadline is the deadline, not a broken stream
                 err = HoplonError(f"stream interrupted: {getattr(e, 'reason', e)}", EXIT_API, "api")
                 err.error_kind = _classify_exc(e)
                 raise err from None
+            time_left(self)            # every line counts, so keep-alive comments can't hold a reply open past it
             size += len(raw)
             if size > REPLY_CAP or len(raw) > REPLY_CAP:
                 raise too_big()

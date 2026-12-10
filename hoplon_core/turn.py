@@ -463,10 +463,6 @@ def estimate_tokens(obj):
     return len(json.dumps(obj, ensure_ascii=False)) // 4 + extra
 
 
-class AgentLate(Exception):
-    """A sub-agent's reply was still coming in at AGENT_SECONDS: it is cut off."""
-
-
 class AgentUI:
     """What a sub-agent shows, through your front end: its proposals and their results, each carrying its id (the
     agent field), and its notices, marked. Not its streamed text: its report goes to the model that asked for it.
@@ -732,6 +728,7 @@ class Engine(Gate):
                                                                   minutes=AGENT_SECONDS // 60, cap=AGENT_REPORT_CAP)},
                 {"role": "user", "content": p.fields["task"]}]
         steps, tokens, ended, report = 0, 0, "done", ""
+        client.deadline = child.agent_deadline      # a reply or retry still going at AGENT_SECONDS is given up
         info = {"id": aid, "endpoint": ep.name, "model": ep.shown_model()}
         self.audit.log("agent_start", **info, same_server=p.fields["same_server"])
         self.ui.agent({**info, "state": "running", "step": 0, "tokens": 0, "max_steps": AGENT_STEPS})
@@ -739,18 +736,21 @@ class Engine(Gate):
         def text(chunk):
             if self.halt:
                 raise Halted
-            if time.monotonic() >= child.agent_deadline:
-                raise AgentLate
 
         try:
             while True:
                 if self.halt:
                     ended = "stopped"
                     break
+                ahead = estimate_tokens(msgs)       # what the next request carries counts before it is sent
                 late = (steps >= AGENT_STEPS - 1 or time.monotonic() - start >= AGENT_SECONDS * 0.8
-                        or tokens >= AGENT_TOKENS * 0.8)
+                        or tokens + ahead >= AGENT_TOKENS * 0.8)
                 if late:
                     msgs.append({"role": "user", "content": AGENT_LATE})
+                    ahead = estimate_tokens(msgs)
+                if tokens + ahead > AGENT_TOKENS:   # even a last request for its report would go past it
+                    ended = "limit"
+                    break
                 try:
                     msg, usage = client.chat(wire(msgs, ep.vision), None if late else child.tools(), text)
                 finally:
@@ -774,8 +774,9 @@ class Engine(Gate):
                 for q in props:
                     q.fields["agent"] = aid
                 child.decide(props)
+                stop = False
                 for q in props:
-                    if self.halt:
+                    if self.halt or stop:
                         result = "not run: the user stopped the sub-agent"
                     elif q.error:
                         result = q.reply or f"error: {q.error}"
@@ -783,21 +784,22 @@ class Engine(Gate):
                         result = AGENT_REFUSED
                     else:
                         result = child.perform(q)
+                        stop = bool(getattr(q, "stopped", False))       # Ctrl-C during this run
                     msgs.append({"role": "tool", "tool_call_id": q.call_id, "content": result})
-                if any(getattr(q, "stopped", False) for q in props):     # Ctrl-C during one of its runs
+                if stop:
                     ended = "stopped"
                     break
         except Halted:
             ended = "stopped"
-        except AgentLate:
+        except TooLate:
             ended = "limit"
         except KeyboardInterrupt:       # Ctrl-C at the terminal: the turn stops, and so does the sub-agent
             ended = "stopped"
             raise
-        except HoplonError as e:
+        except HoplonError as e:        # its server's words, which can quote its key: masked before anything sees them
             ended, report = "error", ""
-            self.ui.notice(f"sub-agent {aid} failed: {e}")
-            info["error"] = str(e)
+            info["error"] = redact(str(e), self.secrets() + [client._key])[0]
+            self.ui.notice(f"sub-agent {aid} failed: {info['error']}")
         except Exception:
             ended = "error"             # a bug: the record says so, and it goes on up
             raise
