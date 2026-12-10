@@ -63,6 +63,7 @@ AGENT_TOKENS = 200_000         # tokens one sub-agent may use: its requests' tot
 AGENTS_PER_TURN = 4            # sub-agents one turn of yours may start
 AGENT_REPORT_CAP = 12 * 1024   # characters of a sub-agent's report that reach the conversation
 AGENT_TASK_MAX = 8000          # characters of the task handed to a sub-agent
+AGENTS_DEFAULT = {"ask": False, "endpoints": [], "listed_models": False}   # a profile with no "agents" (never changed)
 READ_CAP = 256 * 1024          # bytes per read_file
 WRITE_CAP = 1024 * 1024        # bytes per write_file / edit result
 SNAPSHOT_CAP = 8 * WRITE_CAP   # maximum existing file size for an approved overwrite

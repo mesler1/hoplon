@@ -51,11 +51,13 @@ model, default skills, sampling settings and coding mode:
   read-only, and a work session that changed one isn't merged. The list file itself is always
   read-only to the model. `:readonly` (or `/readonly` in hoplon-tui) shows the patterns and where
   each comes from; `:readonly add PATTERN` adds one to the project's list.
-- `"agents"`: how [sub-agents](#sub-agents) may start, as `{"ask": false, "endpoints": ["big"]}`.
-  `"endpoints"` names other blessed endpoints a sub-agent may use without asking (it still asks for any
-  other); `"ask": true` makes every sub-agent ask first, even on the same server. Leave it out and a
-  sub-agent on the session's own server starts at once, and one on another endpoint asks. Blessing flags
-  an endpoint named here, because what a sub-agent reads goes to it.
+- `"agents"`: how [sub-agents](#sub-agents) may start, as
+  `{"ask": false, "endpoints": ["big"], "listed_models": false}`. `"endpoints"` names other blessed
+  endpoints a sub-agent may use without asking (it still asks for any other); `"listed_models": true`
+  lets it use any model the session's server lists without asking, not only the endpoint's model and
+  aliases; `"ask": true` makes every sub-agent ask first. Leave it out and a sub-agent with the
+  endpoint's model or an alias starts at once, and anything else asks. Blessing flags `endpoints` and
+  `listed_models`, because what a sub-agent reads goes there.
 - `"layout"`: which of hoplon-tui's panes start shown, as `{"files": "shown", "panel": "hidden",
   "shell": "shown"}` (any of the three, each `"shown"` or `"hidden"`). Panes it leaves out start as
   they always do. `--files` and `--no-panel` on the command line win over it; `/files`, `/panel` and
@@ -183,21 +185,25 @@ as "find every place that parses the config, and say how each handles a missing 
 bigger or cheaper model suits. You can ask for one in plain words ("ask a sub-agent on high to check…").
 
 - **Which model.** The model's `delegate` tool lists the endpoint's [aliases](#model-aliases) and the
-  other blessed endpoints. A model on the session's own server (the same address, proxy, CA and headers:
-  the same place your prompts already go) starts at once. Another endpoint asks first, on a card that
-  names the server its reads will go to, unless the profile's `agents.endpoints` names it.
+  other blessed endpoints. The session's endpoint, with its model or an alias, starts at once. Any other
+  model its server lists asks first, as you never named it (on a router it can be another company's),
+  unless the profile's `agents.listed_models` is true. Another endpoint asks first, even on the same host,
+  on a card that names the server its reads will go to, unless the profile's `agents.endpoints` names it.
 - **What it can do.** Only what coding mode does without asking: read, list and search, and offline
   sandboxed runs. Anything that would ask you, such as a file that looks like a secret, is refused, and
-  the sub-agent is told to say in its report what it needed. It can't write, delete, run anything live,
-  suggest skills or start sub-agents of its own.
-- **Limits.** 12 steps, 10 minutes and 200,000 tokens; near a limit it is asked for its report. Its
+  the sub-agent is told to say in its report what it needed. A file holding the session's endpoint key
+  counts as a secret here too. It can't write, delete, run anything live, suggest skills or start
+  sub-agents of its own.
+- **Limits.** 12 steps, 10 minutes and 200,000 tokens (estimated when the server reports none); near a
+  limit it is asked for its report, and a reply or run still going at 10 minutes is cut off. Its
   report is masked like everything else and cut at 12 KiB, and the main model is told it is the
   sub-agent's own text, to check before relying on it. A turn starts at most four. A stop (Ctrl-C, or
   `/stop` in hoplon-tui) stops the sub-agent and the turn.
 - **What you see.** The REPL prints a line when one starts and when it reports, and each read it makes
   as `(sub-agent pN)`. hoplon-tui shows a card with the task, the model and its steps and tokens as it
-  works, and its reads below it. The audit log has `agent_start` and `agent_end`, and every request and
-  proposal it made has `agent` set to its id.
+  works, and its reads below it; a long task is cut on the card until you view it whole. The audit log
+  has `agent_start` and `agent_end`; every request, proposal and invalid call it made has `agent` set to
+  its id, and what it was refused is a `decision` with `by: "agent_refused"`.
 
 ## Searching files
 

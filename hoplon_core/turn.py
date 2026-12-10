@@ -463,6 +463,10 @@ def estimate_tokens(obj):
     return len(json.dumps(obj, ensure_ascii=False)) // 4 + extra
 
 
+class AgentLate(Exception):
+    """A sub-agent's reply was still coming in at AGENT_SECONDS: it is cut off."""
+
+
 class AgentUI:
     """What a sub-agent shows, through your front end: its proposals and their results, each carrying its id (the
     agent field), and its notices, marked. Not its streamed text: its report goes to the model that asked for it.
@@ -643,12 +647,13 @@ class Engine(Gate):
     def delegate_tool(self):
         """The delegate tool, its description ending with the models a sub-agent can use."""
         ep = self.endpoint
-        agents = self.profile.agents if self.profile else {"ask": False, "endpoints": []}
+        agents = self.profile.agents if self.profile else AGENTS_DEFAULT
         models = f" Models: by default this session's, {ep.shown_model()}"
         if ep.aliases:
             models += "; or another on its server, by alias: " + ", ".join(
                 f"{a} ({short_model(m)})" for a, m in sorted(ep.aliases.items()))
-        models += "."
+        models += (". Any other model the server lists" + ("" if agents["listed_models"] else
+                                                          ", by its exact name, asks the user first") + ".")
         others = self.agent_endpoints()
         if others:
             models += " Other endpoints (with model, an alias of theirs, or neither for their own): " + ", ".join(
@@ -659,12 +664,16 @@ class Engine(Gate):
         return tool
 
     def agent_target(self, name, model):
-        """(Endpoint, Client, same server) for a sub-agent: this session's endpoint, or another blessed one by name;
-        on this one, a model the server lists or one of its aliases; on another, only its own model or an alias, so
-        nothing is asked of it before you agree. Raises ValueError, which the model is told."""
+        """(Endpoint, Client, same server, listed model) for a sub-agent: this session's endpoint, or another blessed
+        one by name; on this one, a model the server lists or one of its aliases; on another, only its own model or
+        an alias, so nothing is asked of it before you agree. Same server means this session's endpoint: another
+        one counts as elsewhere even on the same host, as a path or key can lead to another service. Listed model:
+        one the server lists that is neither the endpoint's model nor an alias, which you never named. Raises
+        ValueError, which the model is told."""
         if (name is not None and not isinstance(name, str)) or (model is not None and not isinstance(model, str)):
             raise ValueError("endpoint and model must be names, from the list")
-        if name and name != self.endpoint.name:
+        same, listed = not (name and name != self.endpoint.name), False
+        if not same:
             if name not in {n for n, _ in self.agent_endpoints()}:
                 raise ValueError(f"'{one_line(name)[0][:64]}' is not one of the endpoints in the list")
             try:
@@ -692,23 +701,27 @@ class Engine(Gate):
                     raise ValueError(f"the server lists no model '{one_line(model)[0][:64]}' and the endpoint has no "
                                      "such alias")
                 ep.use_model(hit[0], hit[1])
-        same = ep.destination_id() == self.endpoint.destination_id()
+                listed = True
         try:
             client = Client(ep, self.profile.params if same and self.profile else None,
                             min_interval=ep.effective_min_interval(self.cfg.min_interval))
         except HoplonError as e:
             raise ValueError(f"endpoint {ep.name} can't be used: {e}") from None
-        return ep, client, same
+        return ep, client, same, listed
 
     def run_agent(self, p):
         """Run an accepted delegate: a conversation of the sub-agent's own with the model chosen, whose every tool call
         is a proposal through this gate, tagged with its id. Only what would run without asking is done (AgentUI
-        refuses the rest). It ends with a reply, or at a limit with a last request for its report. Returns the
-        report, masked, cut at AGENT_REPORT_CAP and framed as the sub-agent's own text."""
+        refuses the rest). It ends with a reply, or at a limit with a last request for its report; past
+        AGENT_SECONDS a reply still coming in, or a run, is cut off. Returns the report, masked, cut at
+        AGENT_REPORT_CAP and framed as the sub-agent's own text, in a fence its text can't close."""
         ep, client = p.fields["_target"]
         aid = p.id
+        start = time.monotonic()
         child = copy.copy(self)
         child.agent, child.ui = aid, AgentUI(self.ui, aid)
+        child.agent_secrets = [k for k in self.secrets() if k]     # the session's keys: masked in what it reads too
+        child.agent_deadline = start + AGENT_SECONDS
         child.endpoint, child.client = ep, client
         child.session = Session(self.cfg)
         child.session.coding = self.session.coding
@@ -718,7 +731,7 @@ class Engine(Gate):
         msgs = [{"role": "system", "content": AGENT_RULES.format(where=where, steps=AGENT_STEPS,
                                                                   minutes=AGENT_SECONDS // 60, cap=AGENT_REPORT_CAP)},
                 {"role": "user", "content": p.fields["task"]}]
-        start, steps, tokens, ended, report = time.monotonic(), 0, 0, "done", ""
+        steps, tokens, ended, report = 0, 0, "done", ""
         info = {"id": aid, "endpoint": ep.name, "model": ep.shown_model()}
         self.audit.log("agent_start", **info, same_server=p.fields["same_server"])
         self.ui.agent({**info, "state": "running", "step": 0, "tokens": 0, "max_steps": AGENT_STEPS})
@@ -726,6 +739,8 @@ class Engine(Gate):
         def text(chunk):
             if self.halt:
                 raise Halted
+            if time.monotonic() >= child.agent_deadline:
+                raise AgentLate
 
         try:
             while True:
@@ -744,7 +759,9 @@ class Engine(Gate):
                         self.audit.log("request", session=self.session.id, agent=aid,
                                        **{k: v for k, v in req.items() if v is not None or k in ("http", "retries")})
                 steps += 1
-                tokens += int((usage or {}).get("total_tokens") or 0)
+                used = (usage or {}).get("total_tokens")     # a server that reports none: estimated, so the cap holds
+                tokens += int(used) if isinstance(used, (int, float)) and used > 0 else \
+                    estimate_tokens(msgs) + estimate_tokens(msg)
                 self.ui.agent({**info, "state": "running", "step": steps, "tokens": tokens,
                                "max_steps": AGENT_STEPS})
                 calls = [] if late else (msg.get("tool_calls") or [])
@@ -767,8 +784,13 @@ class Engine(Gate):
                     else:
                         result = child.perform(q)
                     msgs.append({"role": "tool", "tool_call_id": q.call_id, "content": result})
+                if any(getattr(q, "stopped", False) for q in props):     # Ctrl-C during one of its runs
+                    ended = "stopped"
+                    break
         except Halted:
             ended = "stopped"
+        except AgentLate:
+            ended = "limit"
         except KeyboardInterrupt:       # Ctrl-C at the terminal: the turn stops, and so does the sub-agent
             ended = "stopped"
             raise
@@ -776,6 +798,9 @@ class Engine(Gate):
             ended, report = "error", ""
             self.ui.notice(f"sub-agent {aid} failed: {e}")
             info["error"] = str(e)
+        except Exception:
+            ended = "error"             # a bug: the record says so, and it goes on up
+            raise
         finally:
             self.counter = max(self.counter, child.counter)
             seconds = round(time.monotonic() - start)
@@ -790,10 +815,11 @@ class Engine(Gate):
         report, _ = redact(report.strip() or "(it wrote no report)", self.secrets() + [client._key])
         if len(report) > AGENT_REPORT_CAP:
             report = report[:AGENT_REPORT_CAP] + f"\n[... cut at {AGENT_REPORT_CAP} characters]"
-        return (f"[report from sub-agent {aid}: {ep.shown_model()} on endpoint {ep.name}, {steps} steps, {tokens} "
-                f"tokens, {seconds} s{', stopped at its limit' if ended == 'limit' else ''}. It is the sub-agent's own "
-                f"text, from what it read: check what matters before you rely on it.]\n{report}\n"
-                f"[end of report from sub-agent {aid}]")
+        tag = secrets.token_hex(4)      # made after the report exists, so the report can't close the fence
+        return (f"[report from sub-agent {aid} · {tag}: {ep.shown_model()} on endpoint {ep.name}, {steps} steps, "
+                f"{tokens} tokens, {seconds} s{', stopped at its limit' if ended == 'limit' else ''}. It is the "
+                f"sub-agent's own text, from what it read: check what matters before you rely on it.]\n{report}\n"
+                f"[end of report from sub-agent {aid} · {tag}]")
 
     def set_model(self, name, source):
         """Use another model on the same server: one it lists now, or with name None ("model": "auto") the first.
@@ -1643,6 +1669,7 @@ class Engine(Gate):
                  f"search_files {one_line(str(f.get('path', '.')))[0]}" if k == "search" else
                  f"list_dir {one_line(str(f.get('path', '.')))[0]}" if k == "list" else
                  "run_in_sandbox" if k == "sandbox" else
+                 f"delegate (sub-agent {p.id}'s reads)" if k == "agent" else
                  f"tool {f.get('set', '?')}__{f.get('tool', '?')}" if k == "tool" else
                  f"external {f.get('tool', '?')}" if k == "external" else None)
         if label and label not in self._turn_sources:

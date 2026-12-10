@@ -128,8 +128,9 @@ AUTO_RULES = {
     "work_defer": "deferring a proposed memory until the work session ends (nothing written yet)",
     "blessed_skill": "switching on skills the model suggested, each one you blessed (shown, and switched off again "
                      "with :skill NAME off)",
-    "agent_same_server": "a sub-agent on the session's own server (another of its models needs no consent), which "
-                         "only reads, searches and runs offline what would run without asking",
+    "agent_same_server": "a sub-agent on the session's own endpoint, with its model or one of its aliases (or, with "
+                         "agents.listed_models, any model the server lists), which only reads, searches and runs "
+                         "offline what would run without asking",
     "agent_endpoint": "a sub-agent on an endpoint your profile's agents.endpoints names",
 }
 
@@ -637,10 +638,11 @@ class Gate:
             raise ValueError("task is required: everything the sub-agent needs to know, as it sees nothing else")
         if len(task) > AGENT_TASK_MAX:
             raise ValueError(f"task is {len(task)} characters; at most {AGENT_TASK_MAX}")
-        ep, client, same = self.agent_target(args.get("endpoint"), args.get("model"))
+        ep, client, same, listed = self.agent_target(args.get("endpoint"), args.get("model"))
         self.agents_this_turn += 1      # counted when asked for, so one reply can't ask for more than a turn allows
         return Proposal(pid, "agent", call_id, task=task, endpoint=ep.name, base_url=ep.base_url,
-                        model=ep.shown_model(), same_server=same, reason=reason, _target=(ep, client))
+                        model=ep.shown_model(), same_server=same, listed_model=listed, reason=reason,
+                        _target=(ep, client))
 
     def build_sandbox(self, pid, call_id, args, reason, name):
         cmd = args.get("command")
@@ -666,8 +668,9 @@ class Gate:
         if not self.read_allowed(parts) and kind == "read" and any(secret_name(x) for x in parts):    # named like one: warned as content would be
             p.fields["secret"] = True
             p.fields["to"] = to = self.active()[0].base_url
-            self.ui.notice(f"{path} is named like a file that holds secrets, so reading it needs your OK; allowing "
-                           f"sends it to {to}")
+            self.ui.notice(f"{path} is named like a file that holds secrets, so " + (
+                "a sub-agent may not read it" if getattr(self, "agent", None) else
+                f"reading it needs your OK; allowing sends it to {to}"))
         return p
 
     def no_git(self, path):
@@ -1294,9 +1297,11 @@ class Gate:
             return "state_read"
         if k == "skills":
             return "blessed_skill"      # only blessed skills can be suggested, and switching one on checks again
-        if k == "agent":
-            agents = self.profile.agents if self.profile else {"ask": False, "endpoints": []}
-            return (None if agents["ask"] else "agent_same_server" if f["same_server"] else
+        if k == "agent":        # a model the server lists that you never named asks, unless agents.listed_models
+            agents = self.profile.agents if self.profile else AGENTS_DEFAULT
+            if agents["ask"] or (f["listed_model"] and not agents["listed_models"]):
+                return None
+            return ("agent_same_server" if f["same_server"] else
                     "agent_endpoint" if f["endpoint"] in agents["endpoints"] else None)
         if k == "memory":
             return "work_defer" if self.work else None
@@ -1341,8 +1346,9 @@ class Gate:
             proposal.fields["secret"] = True
             proposal.fields["_asked"] = text_digest(text)   # what you are asked about: a "no secrets" binds to it
             proposal.fields["to"] = to = self.active()[0].base_url     # where it goes: a planner may be elsewhere
-            self.ui.notice(f"{path} looks like it contains secrets, so reading it needs your OK; allowing sends it "
-                           f"to {to}")
+            self.ui.notice(f"{path} looks like it contains secrets, so " + (
+                "a sub-agent may not read it" if getattr(self, "agent", None) else
+                f"reading it needs your OK; allowing sends it to {to}"))
             return False
         proposal.fields["_read_text"] = text
         return True
@@ -1463,7 +1469,8 @@ class Gate:
         for p in props:
             p.decision = None
             if p.error:
-                self.audit.log("invalid_call", id=p.id, tool=p.fields.get("tool"), error=p.error)
+                self.audit.log("invalid_call", id=p.id, tool=p.fields.get("tool"), error=p.error,
+                               **({"agent": self.agent} if getattr(self, "agent", None) else {}))
                 if p.reply:
                     self.ui.notice(f"[{p.id}] {p.error}")
                 else:
@@ -1506,7 +1513,8 @@ class Gate:
         for p in pending:
             if p.kind != "external":    # the wrapper's answer (ok, declined, error) is its result, not a decision
                 p.decision = p.decision if p.decision in ("accept", "decline") else "decline"
-                self.audit.log("decision", id=p.id, decision=p.decision)
+                self.audit.log("decision", id=p.id, decision=p.decision,      # a sub-agent's: refused, not yours
+                               **({"by": "agent_refused"} if getattr(self, "agent", None) else {}))
                 if p.kind == "skills" and p.decision != "accept":
                     self.declined_skills.update(p.fields["names"])     # the model may not suggest them again
             if p.kind in ("edit", "write") and self.edits == "approved-files":
@@ -2071,9 +2079,11 @@ class Gate:
         """Run an accepted run_in_sandbox call. The model gets the exit code and the output, redacted and clipped;
         the user sees the same."""
         where = "online" if p.fields["network"] else "offline"
-        left = self.work.left() if self.work else None
+        left = (self.work.left() if self.work else
+                max(0.0, self.agent_deadline - time.monotonic()) if getattr(self, "agent", None) else None)
         if left is not None and left < 1:
-            why = f"the work session has run {self.work.seconds // 60} min without you"
+            why = (f"the work session has run {self.work.seconds // 60} min without you" if self.work else
+                   "the sub-agent is out of time")
             self.ui.result(p, "skipped", f"not run: {why}")
             return f"not run: {why}"
         if not self.work:
@@ -2273,6 +2283,8 @@ class Gate:
         return text_digest(text) not in (self.cfg.not_secret() if excused is None else excused)
 
     def secrets(self):
-        """Exact values to mask in text bound for the model: the endpoint keys."""
+        """Exact values to mask in text bound for the model: the endpoint keys, and in a sub-agent the keys of the
+        session that started it (agent_secrets), as its reads go to its own endpoint."""
         w = getattr(self, "work", None)
-        return [getattr(self.client, "_key", None)] + ([w.planner_ep[1]._key] if w and w.planner_ep else [])
+        return ([getattr(self.client, "_key", None)] + ([w.planner_ep[1]._key] if w and w.planner_ep else [])
+                + list(getattr(self, "agent_secrets", ())))

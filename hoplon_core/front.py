@@ -371,9 +371,11 @@ class TtyUI(PlainUI):
                 continue
             elif p.kind == "agent":
                 head = (f"Start a sub-agent on endpoint {one_line(f['endpoint'])[0]} ({one_line(f['base_url'])[0]}), "
-                        f"model {one_line(f['model'])[0]}?\n  It reads, lists and searches the project and runs offline "
-                        "in the sandbox, and what it reads goes to that server.\n  The task:\n"
-                        f"{margin(f['task'])}")
+                        f"model {one_line(f['model'])[0]}?\n"
+                        + ("  [!] That model is one the server lists, not the endpoint's or an alias you named.\n"
+                           if f.get("listed_model") else "")
+                        + "  It reads, lists and searches the project and runs offline in the sandbox, and what it "
+                        "reads goes to that server.\n  The task:\n" f"{margin(f['task'])}")
             elif p.kind == "skills":
                 rows = "\n".join(f"{one_line(n)[0]}: {one_line(d)[0]}" if d else one_line(n)[0]
                                  for n, d in zip(f["names"], f["about"]))

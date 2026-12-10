@@ -1054,6 +1054,21 @@ class TestModel(unittest.TestCase):
         self.assertIn(m.cards["p1"], m.pending)
         self.assertIn("▲ what it reads goes to https://big.example/v1", text_of(m.cards["p1"], 100))
 
+    def test_a_sub_agents_long_task_is_cut_and_says_so_and_where_it_goes_comes_first(self):
+        m = C.Model()
+        m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m"}, "features": ["agents"]})
+        task = "\n".join(f"line {i}" for i in range(40))
+        m.handle({"type": "proposal", "id": "p1", "kind": "agent", "task": task, "endpoint": "e",
+                  "base_url": "http://e/v1", "model": "vendor/free", "same_server": True, "listed_model": True,
+                  "reason": "r", "origin": "builtin", "tool": "delegate", "digest": "d"})
+        card = m.cards["p1"]
+        text = text_of(card, 100)
+        self.assertLess(text.index("▲ what it reads goes to http://e/v1"), text.index("line 0"))
+        self.assertIn("▲ a model the server lists, not one you named", text)
+        self.assertIn("more lines (v views it all)", text)
+        self.assertTrue(card.cut)
+        self.assertIn("line 39", "\n".join(t for t, _ in card.body(full=True)))
+
     def test_panel_snapshot_and_requests(self):
         m = C.Model()
         m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m"}, "sandbox": {"name": "podman"},

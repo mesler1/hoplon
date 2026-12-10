@@ -30,6 +30,7 @@ touch the system, and each part uses only the parts before it.
 | A sandboxed run with the network on asks each time | `gate.py: Gate.standing` | `test_sandbox_runner.TestSandboxLoop.test_network_switch_makes_each_run_ask` |
 | A sub-agent on another endpoint asks first, unless the profile names it | `gate.py: Gate.standing` | `test_agents.TestChoosingTheModel.test_another_endpoint_asks_first`<br>`test_agents.TestChoosingTheModel.test_the_profile_can_allow_another_endpoint` |
 | A sub-agent can only use a blessed endpoint | `turn.py: Engine.agent_target` | `test_agents.TestChoosingTheModel.test_an_endpoint_not_blessed_cant_be_named` |
+| A sub-agent with a model you never named, or on another endpoint on the same host, asks first | `turn.py: Engine.agent_target`<br>`gate.py: Gate.standing` | `test_agents.TestChoosingTheModel.test_a_model_you_never_named_asks`<br>`test_agents.TestChoosingTheModel.test_another_endpoint_on_the_same_host_asks` |
 | In coding mode a hidden file still asks | `gate.py: Gate.read_allowed` | `test_hoplon.TestEndToEnd.test_coding_mode_auto_reads_but_hidden_asks` |
 | A file that looks secret is not read automatically | `gate.py: Gate.read_now` | `test_coding_guard.TestSecrets.test_secret_looking_file_needs_approval` |
 | "No secrets" is kept by sha256 and lapses on change | `gate.py: Gate.secret_text`<br>`config.py: Config.set_not_secret` | `test_hoplon.TestEndToEnd.test_a_file_you_say_holds_no_secrets_reads_without_asking_until_it_changes` |
@@ -53,6 +54,9 @@ touch the system, and each part uses only the parts before it.
 | `delegate` is offered only in coding mode, and never to a sub-agent | `turn.py: Engine.can_delegate` | `test_agents.TestDelegate.test_not_offered_outside_coding_mode`<br>`test_agents.TestDelegate.test_it_can_only_read_and_what_would_ask_is_refused` |
 | A sub-agent only reads, searches and runs offline; what would ask is refused | `turn.py: Engine.tools`<br>`turn.py: Engine.run_agent` | `test_agents.TestDelegate.test_it_can_only_read_and_what_would_ask_is_refused` |
 | A sub-agent's report is masked, capped and framed as its own text | `turn.py: Engine.run_agent` | `test_agents.TestDelegate.test_the_report_is_masked_and_cut` |
+| A sub-agent's report can't close its own fence | `turn.py: Engine.run_agent` | `test_agents.TestDelegate.test_the_report_cant_close_its_own_fence` |
+| A sub-agent masks the session's endpoint key as well as its own | `gate.py: Gate.secrets`<br>`turn.py: Engine.run_agent` | `test_agents.TestDelegate.test_it_masks_the_sessions_key_too` |
+| A sub-agent's invalid calls and refusals are logged as its own | `gate.py: Gate.decide` | `test_agents.TestDelegate.test_it_can_only_read_and_what_would_ask_is_refused` |
 | `search_files` asks outside coding mode (like `read_file`) and guards regexes against ReDoS | `gate.py: Gate.standing`<br>`gate.py: _compile_search_regex` | `test_hoplon.TestEndToEnd.test_search_files_asks_outside_coding_mode`<br>`test_hoplon.TestEndToEnd.test_search_files_grep_features` |
 | A regex search's match runs in a child process, stopped at the time limit, so no pattern can hang hoplon | `files.py: RegexMatcher`<br>`gate.py: Gate.search` | `test_security_findings.TestM2SearchRegex.test_a_match_the_guard_lets_through_is_stopped_at_the_time_limit`<br>`test_security_findings.TestM2SearchRegex.test_the_child_finds_what_re_finds` |
 | `..` and absolute paths are refused | `files.py: split_rel` | `test_hoplon.TestWorkdir.test_rejects_dotdot_and_absolute` |
@@ -255,6 +259,7 @@ touch the system, and each part uses only the parts before it.
 | Claim | Kept by | Shown by |
 | --- | --- | --- |
 | A sub-agent stops at its step limit, and a turn starts at most four | `turn.py: Engine.run_agent`<br>`gate.py: Gate.build_agent` | `test_agents.TestDelegate.test_at_its_step_limit_it_is_asked_for_its_report`<br>`test_agents.TestDelegate.test_a_turn_starts_at_most_so_many` |
+| A sub-agent's reply still coming at its time limit is cut off, and Ctrl-C in its run stops it | `turn.py: Engine.run_agent` | `test_agents.TestDelegate.test_a_reply_still_coming_at_its_time_limit_is_cut_off`<br>`test_agents.TestDelegate.test_ctrl_c_in_one_of_its_runs_stops_it` |
 | At the context limit nothing is sent | `turn.py: Engine.check_budget` | `test_hoplon.TestEndToEnd.test_context_limit_refuses_and_compact_prunes` |
 | A whole reply is capped | `client.py: Client._chat` | `test_masking.TestReplyCap.test_oversized_non_streaming_reply` |
 | A streamed reply is capped | `client.py: Client._stream` | `test_masking.TestReplyCap.test_oversized_streamed_reply` |
