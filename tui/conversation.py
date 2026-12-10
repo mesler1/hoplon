@@ -835,10 +835,12 @@ class Card(Block):
                 out.append((f"▲ runs AS {one_row(str(ev['as_user'])).upper()}, with its rights", R))
             if ev.get("network"):                       # where its set says it connects: data leaves this machine
                 out.append((f"▲ connects to {one_row(str(ev['network']))}", R))
-        if k == "agent":
-            out += [(ln, "") for ln in clean(str(ev.get("task", ""))).split("\n")[:12]]
+        if k == "agent":          # where it goes first, so a long task can't push it out of view
             if self.state == "waiting":
                 out.append((f"▲ what it reads goes to {one_row(str(ev.get('base_url', '?')))}", R))
+                if ev.get("listed_model"):
+                    out.append(("▲ a model the server lists, not one you named", R))
+            out += [(ln, "") for ln in clean(str(ev.get("task", ""))).split("\n")]     # whole: cut cards say so
             out.append(("it reads, searches and runs offline only; what would ask you is refused", Q))
             if self.agent_progress:
                 out.append((self.agent_progress, A if self.state == "running" else Q))

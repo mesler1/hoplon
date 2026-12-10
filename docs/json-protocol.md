@@ -22,7 +22,9 @@ of a signal.
 `features` names what this hoplon takes, so a wrapper can check before it relies on one. `proposals` and
 `decisions` are the `proposal` event and the `decision` message, and `set_coding` means the `coding` message can
 switch coding mode, not only ask; `agents` means the model may start sub-agents (the `agent` proposal and
-event); the others are named where they are described below.
+event; the proposal has `task`, `endpoint`, `base_url`, `model`, `same_server` and `listed_model`, true for a
+model the server lists that is neither the endpoint's nor an alias); the others are named where they are
+described below.
 
 `context` has the context gauge: `used` and `limit` in tokens, and `source`, where the limit came from: `setting`
 (the endpoint's `context_limit`; after a switch to a model the server lists as smaller, that size holds instead), `model list` (the size the server's model list gives for the

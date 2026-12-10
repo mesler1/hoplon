@@ -147,12 +147,18 @@ much permission and too much autonomy.
   is offered only `read_file`, `list_dir`, `search_files` and, with a sandbox, `run_in_sandbox`. Every
   call it makes goes through the same gate as the main model's, so it runs only what would run there
   without asking; anything that would ask is refused (it never waits for you), and a tool it wasn't
-  offered is invalid. It can't start sub-agents of its own. One on the session's own server starts
-  without asking (rule `agent_same_server`); one on another blessed endpoint asks first, showing where
-  its reads will go, unless your profile's `agents.endpoints` names that endpoint (rule
-  `agent_endpoint`, flagged when you bless the profile), and `agents.ask` makes every one ask. Its
-  report is masked, capped and framed as the sub-agent's own text. Each has at most 12 steps,
-  10 minutes and 200,000 tokens, and a turn at most four.
+  offered is invalid. It can't start sub-agents of its own. One on the session's own endpoint, with
+  its model or one of its aliases, starts without asking (rule `agent_same_server`). Any other model
+  the server lists asks first, as you never named it (on a router it can be another company), unless
+  your profile's `agents.listed_models` is true. Another blessed endpoint asks first, even on the same
+  host (a path or key can lead to another service), showing where its reads will go, unless your
+  profile's `agents.endpoints` names it (rule `agent_endpoint`); both profile settings are flagged when
+  you bless the profile, and `agents.ask` makes every one ask. What it reads is masked with the
+  session's endpoint key as well as its own, so a file holding your key is refused, not sent to its
+  server. Its report is masked, capped and framed as the sub-agent's own text, in a fence whose tag is
+  made after the text, so it can't close it. Each has at most 12 steps, 10 minutes (a reply or run
+  still going then is cut off) and 200,000 tokens (estimated when the server reports none), and a turn
+  at most four. Its refusals are logged as `decision` records with `by: "agent_refused"`.
 - **Permission.** File tools take relative paths only. `..`, absolute paths and `~` are
   rejected, and each path is walked one component at a time with `O_NOFOLLOW`, so a symlink
   anywhere in it is refused. Reads refuse FIFOs, devices and binary files. New files are
