@@ -280,7 +280,9 @@ class TtyUI(PlainUI):
             eprint(f"  \u21b3 [{p.id}] {tagged(p.kind, f)}{tool_label(p.event())}{' ' + show_exact(args) if args else ''}{who}: "
                    f"{show_exact(f['argv'])}\n    from {one_line(f['source'])[0]}")
         elif p.kind == "sandbox":
-            eprint(f"  [{p.id}] {tagged(p.kind, p.fields)}{f"(sub-agent {one_line(str(p.fields['agent']))[0]}) " if p.fields.get("agent") else ""}sandbox, offline: {one_line(p.fields['reason'])[0]}\n    $ {show_exact(p.fields['command'])}")
+            sub = f"(sub-agent {one_line(str(p.fields['agent']))[0]}) " if p.fields.get("agent") else ""
+            eprint(f"  [{p.id}] {tagged(p.kind, p.fields)}{sub}sandbox, offline: {one_line(p.fields['reason'])[0]}"
+                   f"\n    $ {show_exact(p.fields['command'])}")
         elif p.kind == "search":
             eprint(f"  {_auto_why(p)} search {_search_label(p.fields)}")
         elif p.kind == "agent":

@@ -7,7 +7,8 @@ standard library. There's nothing to `pip install` and nothing pulled in. `hoplo
 decides what runs, so that's the file to read first, and your own agent can read all of it before you
 run it ([AUDIT.md](AUDIT.md) maps each security claim to its code and test). All it needs is Python
 3.10 or newer: when your `python3` is older (3.6 on SLES 15 and RHEL 8), hoplon runs itself with the newest
-`python3.1x` it finds, or the one `HOPLON_PYTHON` names. The terminal UI is optional and adds tmux 3.2 or newer.
+`python3.1x` it finds on your `PATH` that no other user could have put there, or the one `HOPLON_PYTHON` names
+(a full path). The terminal UI is optional and adds tmux 3.2 or newer.
 
 - **Zero defaults.** No endpoint is built in, so nothing is sent anywhere until you name one and
   approve it.

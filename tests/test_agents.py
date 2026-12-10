@@ -237,6 +237,59 @@ class TestDelegate(AgentCase):
             self.assertNotIn("takes too long", report)
         self.assertEqual(next(r for r in self.audit() if r["event"] == "agent_end")["ended"], "limit")
 
+    def test_keep_alive_comments_dont_hold_it_past_its_time_limit(self):
+        with FakeAPI([slow(reply("a report that takes too long"), 3, heartbeats=True)]) as api:
+            eng, p = self.engine(api)
+            started = G.time.monotonic()
+            with mock.patch.object(G, "AGENT_SECONDS", 1):
+                report = eng.run_agent(p)
+            self.assertLess(G.time.monotonic() - started, 2.5)
+            self.assertIn("stopped at its limit", report)
+        self.assertEqual(next(r for r in self.audit() if r["event"] == "agent_end")["ended"], "limit")
+
+    def test_a_request_that_would_go_past_its_tokens_is_not_sent(self):
+        def accept(self, props):
+            for q in props:
+                q.decision = "accept"
+        with FakeAPI([call("read_file", path="README.md", reason="r"), reply("never sent")]) as api:
+            eng, p = self.engine(api)
+            with mock.patch.object(G, "AGENT_TOKENS", 1500), mock.patch.object(G.Engine, "decide", accept):
+                report = eng.run_agent(p)
+            self.assertEqual(len([r for r in api.requests if "body" in r]), 1)    # the README never went out
+            self.assertIn("stopped at its limit", report)
+
+    def test_ctrl_c_in_a_run_stops_the_runs_after_it(self):
+        ran = []
+
+        def stopped(self, q):
+            ran.append(q.id)
+            q.stopped = True
+            return "stopped by the user"
+
+        def accept(self, props):
+            for q in props:
+                q.decision = "accept"
+        with FakeAPI([calls(("list_dir", {"path": ".", "reason": "r"}), ("list_dir", {"path": ".", "reason": "s"})),
+                      reply("never sent")]) as api:
+            eng, p = self.engine(api)
+            with mock.patch.object(G.Engine, "decide", accept), mock.patch.object(G.Engine, "perform", stopped):
+                self.assertEqual(eng.run_agent(p), "stopped by the user before it reported")
+            self.assertEqual(len(ran), 1)
+
+    def test_an_error_from_its_server_is_masked(self):
+        key = "zq7Vtr9pLmw3KxQ8"
+        with FakeAPI([call("delegate", task="t", endpoint="other", reason="r"), reply("ok")]) as api, \
+                FakeAPI([], status=401, error_message=f"invalid credential {key}") as api2:
+            g = self.start(api, "--coding", profile={"agents": {"endpoints": ["other"]}}, env={"OTHER_KEY": key})
+            self.other_endpoint(api2, key_env="OTHER_KEY")
+            g.send({"type": "user", "text": "go"})
+            g.until("done")
+            g.close()
+            result = self.tool_results(api.requests[1])[0]
+            self.assertTrue(result.startswith("the sub-agent failed: endpoint returned HTTP 401"), result)
+            self.assertNotIn(key, json.dumps(api.requests[1]["body"]))
+            self.assertNotIn(key, json.dumps([e for e in g.events if e["type"] in ("agent", "notice")]))
+
     def test_ctrl_c_in_one_of_its_runs_stops_it(self):
         def stopped(self, q):
             q.stopped = True

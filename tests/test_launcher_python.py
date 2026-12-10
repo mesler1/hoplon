@@ -84,6 +84,41 @@ class TestHandOver(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("HOPLON_PYTHON", r.stderr)
 
+    def test_one_another_user_could_have_put_there_is_passed_over(self):
+        self.add("python3.13", script='exec %s "$@"\n' % sys.executable)    # a file here (a link to a real
+        # python elsewhere is checked, and run, where it leads)
+        os.chmod(self.bin, 0o777)            # anyone can write here (and no sticky bit)
+        self.addCleanup(os.chmod, self.bin, 0o700)
+        r = self.run_old("--version")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("passed over %s" % os.path.join(self.bin, "python3.13"), r.stderr)
+        self.assertIn("others can write to %s" % os.path.realpath(self.bin), r.stderr)
+
+    def test_a_writable_python_is_passed_over_and_a_sticky_directory_is_fine(self):
+        bad = self.add("python3.14", script="echo wrong\n")
+        os.chmod(bad, 0o777)
+        self.add("python3.12", target=sys.executable)
+        os.chmod(self.bin, 0o1777)           # like /tmp: others can't replace what is yours in it
+        self.addCleanup(os.chmod, self.bin, 0o700)
+        r = self.run_old("--version")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("wrong", r.stdout)
+
+    def test_a_relative_path_entry_is_passed_over(self):
+        self.add("python3.12", target=sys.executable)
+        env = dict({k: v for k, v in os.environ.items() if k != "HOPLON_PYTHON"}, PATH=".")
+        r = subprocess.run([sys.executable, "-c", AS_OLD, LAUNCHER, "--version"], env=env, cwd=self.bin,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Python 3.10 or newer is required", r.stderr)
+
+    def test_hoplon_python_must_be_an_absolute_path(self):
+        self.add("mypython", target=sys.executable)
+        r = self.run_old("--version", HOPLON_PYTHON="mypython")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("HOPLON_PYTHON must be an absolute path", r.stderr)
+
     def test_the_arguments_and_standard_input_reach_the_new_python(self):
         self.add("python3.12", target=sys.executable)
         r = self.run_old("--bundle")
@@ -109,6 +144,26 @@ class TestOldSyntax(unittest.TestCase):
 
     def test_an_older_grammar_parses_it(self):
         ast.parse(self.text, feature_version=(3, 7))
+
+
+class TestOldestPython(unittest.TestCase):
+    """hoplon and hoplon-tui run on Python 3.10 and newer, but the tests run on whatever is newest: every part is
+    compiled here by each python3.10 and python3.11 on PATH, which ast.parse's feature_version doesn't catch
+    (a nested f-string with the same quotes, which only 3.12 parses)."""
+
+    def test_every_part_compiles_on_310_and_311(self):
+        root = os.path.dirname(HERE)
+        files = [os.path.join(d, f) for sub in ("hoplon_core", "tui", os.path.join("tui", "features"))
+                 for d in [os.path.join(root, sub)] for f in sorted(os.listdir(d)) if f.endswith(".py")]
+        found = [p for p in (shutil.which("python3.10"), shutil.which("python3.11")) if p]
+        if not found:
+            self.skipTest("no python3.10 or python3.11 on PATH")
+        for py in found:
+            with self.subTest(python=py):
+                r = subprocess.run([py, "-c", "import sys\nfor f in sys.argv[1:]:\n    compile(open(f, encoding='utf-8')"
+                                    ".read(), f, 'exec')", *files], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, timeout=120)
+                self.assertEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":

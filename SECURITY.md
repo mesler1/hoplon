@@ -155,10 +155,11 @@ much permission and too much autonomy.
   profile's `agents.endpoints` names it (rule `agent_endpoint`); both profile settings are flagged when
   you bless the profile, and `agents.ask` makes every one ask. What it reads is masked with the
   session's endpoint key as well as its own, so a file holding your key is refused, not sent to its
-  server. Its report is masked, capped and framed as the sub-agent's own text, in a fence whose tag is
-  made after the text, so it can't close it. Each has at most 12 steps, 10 minutes (a reply or run
-  still going then is cut off) and 200,000 tokens (estimated when the server reports none), and a turn
-  at most four. Its refusals are logged as `decision` records with `by: "agent_refused"`.
+  server. Its report, and an error its server returns, are masked, capped and framed as the sub-agent's
+  own text, in a fence whose tag is made after the text, so it can't close it. Each has at most 12
+  steps, 10 minutes (a reply, a wait to retry or a run still going then is cut off, keep-alive
+  comments or not) and 200,000 tokens (counted before each request is sent, as it will carry them, and
+  estimated when the server reports none), and a turn at most four. Its refusals are logged as `decision` records with `by: "agent_refused"`.
 - **Permission.** File tools take relative paths only. `..`, absolute paths and `~` are
   rejected, and each path is walked one component at a time with `O_NOFOLLOW`, so a symlink
   anywhere in it is refused. Reads refuse FIFOs, devices and binary files. New files are
@@ -743,7 +744,11 @@ descriptions that changed after approval.
   its blessing again, the switch is shown to you and logged, and a skill you switch off can't be
   suggested again in that run.
 - hoplon is the `hoplon` launcher and the parts in `hoplon_core/`, with no dependencies outside the Python standard
-  library. `hoplon_core/gate.py` alone decides whether anything happens; [AUDIT.md](AUDIT.md) maps each claim here
+  library. When the `python3` reading the launcher is too old, it runs a newer one it finds on your `PATH`, but
+  only one that no other user could have put there: the file and every directory above it belong to root or you,
+  and nobody else can write to them (a sticky directory, like `/tmp`, excepted). Relative `PATH` entries are passed
+  over, `HOPLON_PYTHON` must be a full path, and the file checked is the one that runs. hoplon-tui searches the
+  same way. `hoplon_core/gate.py` alone decides whether anything happens; [AUDIT.md](AUDIT.md) maps each claim here
   to the code that keeps it and the test that shows it.
 - Hooks ([HOOKS.md](HOOKS.md)) are programs of yours that run without asking each time, so
   they are kept narrow. A hook is never read from the working directory. The notify hook is a single

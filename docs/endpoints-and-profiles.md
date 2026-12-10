@@ -195,7 +195,9 @@ bigger or cheaper model suits. You can ask for one in plain words ("ask a sub-ag
   counts as a secret here too. It can't write, delete, run anything live, suggest skills or start
   sub-agents of its own.
 - **Limits.** 12 steps, 10 minutes and 200,000 tokens (estimated when the server reports none); near a
-  limit it is asked for its report, and a reply or run still going at 10 minutes is cut off. Its
+  limit it is asked for its report, a request that would take it past its tokens isn't sent, and a
+  reply or run still going at 10 minutes is cut off. Ctrl-C in one of its runs stops it, and the runs
+  after it in the same reply don't start. Its
   report is masked like everything else and cut at 12 KiB, and the main model is told it is the
   sub-agent's own text, to check before relying on it. A turn starts at most four. A stop (Ctrl-C, or
   `/stop` in hoplon-tui) stops the sub-agent and the turn.
