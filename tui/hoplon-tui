@@ -16,15 +16,22 @@ die() { echo "hoplon-tui: $*" >&2; exit 1; }
 
 # A python3.1x found on PATH runs only if no other user could have put it there, as in hoplon's launcher: it and
 # every directory above it belong to root or you, and nobody else can write to them (a sticky directory, like /tmp,
-# excepted). python3 itself is taken as your shell would run it.
+# excepted; a group that is only yours, as with a umask of 002, is no one else). python3 itself is taken as your
+# shell would run it.
+own_group() {
+  local m
+  [ "$1" = "$(id -un)" ] && [ "$2" = "$(id -g)" ] || return 1
+  m=$(getent group "$1") || return 1
+  [ -z "${m##*:}" ]
+}
 trusted() {
-  local p u g a me
+  local p u g gid a me
   p=$(readlink -f -- "$1") || return 1
   me=$(id -u)
   while :; do
-    read -r u g a < <(stat -L -c '%u %G %a' -- "$p" 2>/dev/null) || return 1
+    read -r u g gid a < <(stat -L -c '%u %G %g %a' -- "$p" 2>/dev/null) || return 1
     [ "$u" = 0 ] || [ "$u" = "$me" ] || return 1
-    if (( 8#$a & 2 )) || { (( 8#$a & 16 )) && [ "$g" != "$(id -un)" ]; }; then
+    if (( 8#$a & 2 )) || { (( 8#$a & 16 )) && ! own_group "$g" "$gid"; }; then
       [ -d "$p" ] && (( 8#$a & 512 )) || return 1
     fi
     [ "$p" = / ] && return 0
@@ -88,8 +95,9 @@ t() { tmux -L "$sock" "$@"; }
 runtime_base() {
   local LC_ALL=C b
   for b in "${XDG_RUNTIME_DIR:-}" "${TMPDIR:-}"; do
-    while [[ $b == ?*/ ]]; do b=${b%/}; done
-    if [[ $b == /* ]] && [ -d "$b" ] && [ -w "$b" ] && [ -x "$b" ] \
+    [[ $b == /* ]] && [ -d "$b" ] || continue
+    b=$(readlink -f -- "$b") || continue      # the folder itself: the one checked is the one used
+    if [ -w "$b" ] && [ -x "$b" ] \
         && (( ${#b} + ${#state_name} + 6 <= 107 )) && trusted "$b"; then
       printf '%s\n' "$b"
       return

@@ -286,6 +286,10 @@ class TestTuiDirs(Places):
         self.addCleanup(os.chmod, d, 0o700)
         return d
 
+    def link(self, name, target):
+        os.symlink(target, self.path(name))
+        return self.path(name)
+
     def test_the_launcher_and_the_listing_agree(self):
         long = self.path("x" * (G.SOCKET_PATH_MAX - len(self.tmp)))
         os.makedirs(long)
@@ -298,6 +302,7 @@ class TestTuiDirs(Places):
                  ({"TMPDIR": self.folder("shut", 0o600)}, "/tmp"),               # writable, but can't be entered
                  ({"TMPDIR": self.folder("open", 0o777)}, "/tmp"),               # others could rename what's in it
                  ({"TMPDIR": self.folder("sticky", 0o1777)}, self.path("sticky")),   # like /tmp: they can't
+                 ({"TMPDIR": self.link("link", self.tmpdir)}, self.tmpdir),          # the folder, not the link
                  ({}, "/tmp")]
         for env, want in cases:
             with self.subTest(env=env):

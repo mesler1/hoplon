@@ -49,7 +49,7 @@ def sh(*words):
 
 
 def leftover(kind, what, path, age, stale, remove, *, safe=True, note="", owner=""):
-    return {"id": f"{kind}:{hashlib.sha256(path.encode()).hexdigest()[:12]}", "kind": kind, "what": what,
+    return {"id": f"{kind}:{hashlib.sha256(os.fsencode(path)).hexdigest()[:12]}", "kind": kind, "what": what,
             "path": path, "bytes": tree_size(path) if os.path.exists(path) else None,
             "age": max(0, int(age)) if age is not None else None, "owner": owner, "stale": stale,
             "safe": bool(stale) and safe, "remove": remove, "note": note}
@@ -297,12 +297,15 @@ def tui_dirs(environ=None):
     env = os.environ if environ is None else environ
     out = []
     for d in (env.get("XDG_RUNTIME_DIR") or "", env.get("TMPDIR") or ""):
-        d = d.rstrip("/") or d[:1]
-        if (os.path.isabs(d) and os.path.isdir(d) and os.access(d, os.W_OK | os.X_OK) and d not in out
+        if not (os.path.isabs(d) and os.path.isdir(d)):
+            continue
+        d = os.path.realpath(d)             # the folder itself, as hoplon-tui uses it
+        if (os.access(d, os.W_OK | os.X_OK) and d not in out
                 and len(os.fsencode(d)) + len("/hoplon-tui.XXXXXX/sock") <= SOCKET_PATH_MAX
                 and nobody_else_can_replace(d)):
             out.append(d)
-    xdg = (env.get("XDG_RUNTIME_DIR") or "").rstrip("/") or None
+    xdg = env.get("XDG_RUNTIME_DIR") or ""
+    xdg = os.path.realpath(xdg) if os.path.isabs(xdg) else None
     if (not out or out[0] != xdg) and SYSTEM_TMP not in out:
         out.append(SYSTEM_TMP)
     return out
