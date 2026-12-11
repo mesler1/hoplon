@@ -94,7 +94,7 @@ To let the model run its own builds and tests in an offline container, on this h
 - [Hooks](docs/hooks.md): your own programs at fixed points ([HOOKS.md](HOOKS.md) has the design)
 - [JSON protocol](docs/json-protocol.md): driving hoplon from a wrapper
 - [Reference](docs/reference.md): every option and command, and what hoplon ships, generated from the code
-- [FAQ](docs/faq.md): short answers to common questions, such as how your code stays safe in a work session
+- [FAQ](docs/faq.md): short answers to common questions: setup, endpoints, approvals, work sessions, the sandbox, sub-agents, memory
 
 ## License
 
