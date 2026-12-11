@@ -367,6 +367,13 @@ def _classify_exc(e):
     return "connection"
 
 
+def timeout_hint(endpoint):
+    """Where to make an endpoint wait longer, for a message about a request that ran out of time."""
+    where = short_path(os.path.abspath(endpoint.path))
+    return (f"The server may be busy, or still working through a long conversation. To wait longer, raise "
+            f"\"timeout\" (seconds, up to {TIMEOUT_RANGE[1]}) in {where}, then bless it again: hoplon --bless {where}")
+
+
 class Client:
     def __init__(self, endpoint, params=None, min_interval=None):
         self.p = endpoint
@@ -400,6 +407,7 @@ class Client:
         self._ttft_ms = None
         self._on_retry = None
         self._on_pace = None
+        self._waits_setting = False  # the request being read waits the endpoint's own timeout, so raising it helps
         self.deadline = None       # time.monotonic() past which nothing more is waited for (a sub-agent's limit)
 
     def _pace(self):
@@ -443,9 +451,10 @@ class Client:
                 self.trace.append(self._ex)
             self._last_sent = self._clock()
             left = time_left(self)     # no single read may wait past the deadline
+            wait = timeout or self.p.timeout
+            self._waits_setting = timeout is None and not (left and left < wait)
             try:
-                r = self.opener.open(req, timeout=min(timeout or self.p.timeout, left) if left else
-                                     timeout or self.p.timeout)
+                r = self.opener.open(req, timeout=min(wait, left) if left else wait)
                 self._http = getattr(r, "status", None)
                 self._retries = attempt
                 if trace:
@@ -481,13 +490,23 @@ class Client:
                 raise err
             except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError, UnicodeEncodeError) as e:
                 time_left(self)
-                reason = getattr(e, "reason", e)
-                err = HoplonError(f"cannot reach {self.p.base_url}: {reason}", EXIT_API, "api")
+                err = HoplonError(self._unreachable(e), EXIT_API, "api")
                 err.http = None
                 err.error_kind = _classify_exc(e)
                 err.retry_after = None
                 err.retries = attempt
                 raise err from None
+
+    def _unreachable(self, e, mid_reply=False):
+        """What to say when a request failed before (or, mid_reply, while) its reply came. A request that waited the
+        endpoint's whole timeout says so, and where to raise it."""
+        if _classify_exc(e) == "timeout" and self._waits_setting:
+            secs = f"{self.p.timeout:g}"
+            what = (f"the reply from {self.p.base_url} stopped: nothing more came for {secs} s" if mid_reply else
+                    f"no reply from {self.p.base_url} within {secs} s")
+            return f"{what}, this endpoint's timeout. {timeout_hint(self.p)}"
+        reason = getattr(e, "reason", e)
+        return f"stream interrupted: {reason}" if mid_reply else f"cannot reach {self.p.base_url}: {reason}"
 
     def models(self, timeout=None):
         try:
@@ -609,8 +628,8 @@ class Client:
                 try:
                     raw = r.read(REPLY_CAP + 1)
                 except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
-                    err = HoplonError(f"cannot reach {self.p.base_url}: {getattr(e, 'reason', e)}",
-                                      EXIT_API, "api")
+                    time_left(self)
+                    err = HoplonError(self._unreachable(e), EXIT_API, "api")
                     err.error_kind = _classify_exc(e)
                     raise err from None
                 self._got(raw.decode("utf-8", "replace"))
@@ -657,7 +676,7 @@ class Client:
                 raw = r.readline(REPLY_CAP + 1)
             except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
                 time_left(self)        # a read that timed out at the deadline is the deadline, not a broken stream
-                err = HoplonError(f"stream interrupted: {getattr(e, 'reason', e)}", EXIT_API, "api")
+                err = HoplonError(self._unreachable(e, mid_reply=True), EXIT_API, "api")
                 err.error_kind = _classify_exc(e)
                 raise err from None
             time_left(self)            # every line counts, so keep-alive comments can't hold a reply open past it
