@@ -1,0 +1,824 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>hoplon setup: endpoint and profile</title>
+<style>
+  :root {
+    --bg: #0E1113; --panel: #151A1E; --line: #2A3036; --text: #E6E1D8; --muted: #9AA0A8; --dim: #7E858E;
+    --bronze: #D4A05A; --brass: #E3B341; --patina: #7FC1B8; --ember: #E8776A; --field: #1B2126;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+  header { border-bottom: 1px solid var(--line); padding: 18px 24px; display: flex; gap: 16px; align-items: baseline;
+           flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 20px; color: var(--bronze); letter-spacing: .02em; }
+  header p { margin: 0; color: var(--muted); }
+  main { max-width: 1200px; margin: 0 auto; padding: 16px 24px 48px; }
+  nav { display: flex; gap: 8px; margin: 8px 0 20px; }
+  nav button { background: none; border: 1px solid var(--line); color: var(--muted); padding: 8px 16px;
+               border-radius: 6px; cursor: pointer; font: inherit; }
+  nav button[aria-selected="true"] { border-color: var(--bronze); color: var(--bronze); }
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
+  section.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px;
+                 margin-bottom: 16px; }
+  h2 { font-size: 15px; margin: 0 0 10px; color: var(--bronze); font-weight: 600; }
+  .presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .presets button { text-align: left; background: var(--field); color: var(--text); border: 1px solid var(--line);
+                    border-radius: 6px; padding: 8px 10px; cursor: pointer; font: inherit; }
+  .presets button small { display: block; color: var(--dim); font-size: 12px; }
+  .presets button.on { border-color: var(--bronze); }
+  label { display: block; margin: 12px 0 4px; color: var(--muted); font-size: 13px; }
+  label.inline { display: flex; gap: 8px; align-items: center; margin: 10px 0 0; color: var(--text); font-size: 14px; }
+  input[type=text], input[type=number], select, textarea {
+    width: 100%; background: var(--field); color: var(--text); border: 1px solid var(--line); border-radius: 5px;
+    padding: 7px 9px; font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  textarea { min-height: 70px; resize: vertical; }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--bronze); }
+  .hint { color: var(--dim); font-size: 12.5px; margin-top: 3px; }
+  .row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  details { margin-top: 12px; }
+  summary { cursor: pointer; color: var(--muted); }
+  pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 12px; overflow: auto;
+        font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 8px 0; white-space: pre-wrap;
+        overflow-wrap: anywhere; }
+  .out { position: sticky; top: 12px; }
+  .msgs { list-style: none; padding: 0; margin: 0 0 8px; }
+  .msgs li { padding: 3px 0 3px 22px; position: relative; font-size: 13.5px; }
+  .msgs li::before { position: absolute; left: 4px; }
+  .msgs li.err { color: var(--ember); } .msgs li.err::before { content: "✗"; }
+  .msgs li.warn { color: var(--brass); } .msgs li.warn::before { content: "!"; left: 7px; }
+  .msgs li.ok { color: var(--patina); } .msgs li.ok::before { content: "✓"; }
+  .buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+  .buttons button { background: var(--bronze); color: #0E1113; border: none; border-radius: 5px; padding: 7px 12px;
+                    cursor: pointer; font: 600 13px system-ui, sans-serif; }
+  .buttons button.quiet { background: none; color: var(--bronze); border: 1px solid var(--bronze); }
+  .buttons button:disabled { opacity: .4; cursor: not-allowed; }
+  code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--patina); }
+  .note { color: var(--muted); font-size: 13.5px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>hoplon setup</h1>
+  <p>Make an endpoint and a profile. This page runs entirely in your browser: it sends nothing anywhere, and it never asks for your key.</p>
+</header>
+<main>
+<nav role="tablist">
+  <button role="tab" id="tab-endpoint" aria-selected="true">1. Endpoint</button>
+  <button role="tab" id="tab-profile" aria-selected="false">2. Profile</button>
+</nav>
+
+<!-- ============================== Endpoint ============================== -->
+<div id="page-endpoint" class="cols">
+  <div>
+    <section class="card">
+      <h2>Start from a provider</h2>
+      <div class="presets" id="presets"></div>
+      <p class="hint">Each fills in the address and the usual key variable. Check them against your provider's own docs.</p>
+    </section>
+    <section class="card">
+      <h2>Endpoint</h2>
+      <label for="e-name">Name</label>
+      <input type="text" id="e-name" placeholder="work-llm">
+      <div class="hint">Letters, digits, <code>.</code> <code>_</code> <code>-</code>. You pick it with <code>-e NAME</code>, and the file is <code>NAME.json</code>.</div>
+
+      <label for="e-url">Address (base_url)</label>
+      <input type="text" id="e-url" placeholder="https://api.example.com/v1">
+      <div class="hint">The server's OpenAI-compatible address, usually ending in <code>/v1</code>.</div>
+
+      <label for="e-keymode">API key</label>
+      <select id="e-keymode">
+        <option value="env">In an environment variable (key_env)</option>
+        <option value="file">In a file only you can read (key_file)</option>
+        <option value="none">None (a local server without a key)</option>
+      </select>
+      <input type="text" id="e-keyenv" placeholder="HOPLON_API_KEY" style="margin-top:6px">
+      <input type="text" id="e-keyfile" placeholder="~/.config/hoplon/keys/provider.key" style="margin-top:6px" hidden>
+      <div class="hint">The file holds the variable's name or the key file's path, never the key itself.</div>
+
+      <label for="e-model">Model</label>
+      <input type="text" id="e-model" placeholder="the model's id, as the server lists it">
+      <div class="hint" id="e-model-hint"></div>
+
+      <label>Model aliases (optional)</label>
+      <div class="row">
+        <div><input type="text" id="e-low" placeholder="low"></div>
+        <div><input type="text" id="e-medium" placeholder="medium"></div>
+        <div><input type="text" id="e-high" placeholder="high"></div>
+      </div>
+      <div class="hint">Model ids for the names <code>low</code>, <code>medium</code> and <code>high</code>, so you can switch with <code>/model high</code>. The Model above may be one of these names.</div>
+
+      <div class="row2">
+        <div>
+          <label for="e-context">Context size, tokens (optional)</label>
+          <input type="number" id="e-context" min="1" placeholder="from the server's list, else 64000">
+        </div>
+        <div>
+          <label for="e-timeout">Timeout, seconds (optional)</label>
+          <input type="number" id="e-timeout" min="1" max="3600" placeholder="120">
+        </div>
+      </div>
+      <label class="inline"><input type="checkbox" id="e-vision"> The model takes images you attach (vision)</label>
+      <label for="e-desc">Description (optional)</label>
+      <input type="text" id="e-desc">
+
+      <details>
+        <summary>Advanced</summary>
+        <label for="e-interval">Seconds between requests, min_interval (optional)</label>
+        <input type="number" id="e-interval" min="0" max="300" step="0.1" placeholder="1.0 for a remote server, 0 for this machine">
+        <label class="inline"><input type="checkbox" id="e-allowhttp"> Allow plain HTTP to another machine (allow_http)</label>
+        <label for="e-proxy">Proxy (optional)</label>
+        <input type="text" id="e-proxy" placeholder="http://proxy.example:3128">
+        <label for="e-ca">CA bundle (optional)</label>
+        <input type="text" id="e-ca" placeholder="/etc/pki/tls/certs/ca-bundle.crt">
+        <label for="e-params">Request settings, params (optional JSON)</label>
+        <textarea id="e-params" placeholder='{"temperature": 0.6, "top_p": 0.95}'></textarea>
+        <div class="hint">The model maker's recommended sampling settings belong here. Never <code>model</code>, <code>messages</code> or <code>tools</code>.</div>
+        <label for="e-headers">Extra headers (optional JSON)</label>
+        <textarea id="e-headers" placeholder='{"X-Team": "research"}'></textarea>
+        <div class="hint">No credentials: the key goes in key_env or key_file.</div>
+      </details>
+    </section>
+  </div>
+  <div class="out">
+    <section class="card">
+      <h2 id="e-file">~/.config/hoplon/endpoints/NAME.json</h2>
+      <ul class="msgs" id="e-msgs"></ul>
+      <pre id="e-json"></pre>
+      <div class="buttons">
+        <button id="e-copy">Copy JSON</button>
+        <button id="e-download" class="quiet">Download</button>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Then, in a terminal</h2>
+      <pre id="e-shell"></pre>
+      <div class="buttons"><button id="e-copyshell">Copy commands</button></div>
+      <p class="note">This writes the file with private permissions and asks hoplon to bless it: <code>--bless</code> shows you the address, model and key source, and asks before anything is sent there.</p>
+    </section>
+  </div>
+</div>
+
+<!-- ============================== Profile ============================== -->
+<div id="page-profile" class="cols" hidden>
+  <div>
+    <section class="card">
+      <h2>Start from</h2>
+      <div class="presets" id="starters"></div>
+    </section>
+    <section class="card">
+      <h2>Profile</h2>
+      <label for="p-name">Name</label>
+      <input type="text" id="p-name" placeholder="coder">
+      <div class="hint">You pick it with <code>-p NAME</code>, and the file is <code>NAME.json</code>.</div>
+      <label for="p-desc">Description (optional)</label>
+      <input type="text" id="p-desc">
+      <div class="row2">
+        <div>
+          <label for="p-endpoint">Endpoint (optional)</label>
+          <input type="text" id="p-endpoint" placeholder="leave empty to use -e or default_endpoint">
+        </div>
+        <div>
+          <label for="p-model">Model (optional)</label>
+          <input type="text" id="p-model" list="p-models" placeholder="the endpoint's own">
+          <datalist id="p-models"></datalist>
+        </div>
+      </div>
+      <label for="p-persona">Persona (optional)</label>
+      <textarea id="p-persona" style="min-height:110px"></textarea>
+      <div class="hint">Standing instructions, sent after hoplon's own rules. They can't change those rules: the model still only proposes.</div>
+      <div class="row2">
+        <div>
+          <label for="p-skills">Skills (optional, comma-separated)</label>
+          <input type="text" id="p-skills" placeholder="bash">
+          <div class="hint">Leave empty to use <code>default_skills</code>. Each skill is blessed on its own.</div>
+        </div>
+        <div>
+          <label for="p-tools">Tool sets (optional, comma-separated)</label>
+          <input type="text" id="p-tools" placeholder="slurm">
+        </div>
+      </div>
+      <label class="inline"><input type="checkbox" id="p-coding"> Coding mode: the model reads, lists and searches your project without asking (changes still ask)</label>
+      <label for="p-edits">Edits</label>
+      <select id="p-edits">
+        <option value="ask">Every edit asks (default)</option>
+        <option value="approved-files">After you approve a change to a file, later edits to it apply without asking</option>
+      </select>
+      <label for="p-readonly">Read-only files (optional, one pattern per line, as in .gitignore)</label>
+      <textarea id="p-readonly" placeholder="*.h5&#10;data/raw/"></textarea>
+    </section>
+    <section class="card">
+      <h2>Sandbox: builds and tests the model runs itself</h2>
+      <select id="p-sandbox">
+        <option value="none">No sandbox: you run every command</option>
+        <option value="host">This host's OS, offline (nothing to pull or build)</option>
+        <option value="image">A container image you already have, offline</option>
+      </select>
+      <div id="p-sandbox-opts" hidden>
+        <div class="row2">
+          <div>
+            <label for="p-engine">Engine</label>
+            <select id="p-engine">
+              <option value="auto">auto (podman, else Apptainer)</option>
+              <option value="podman">podman (rootless)</option>
+              <option value="apptainer">Apptainer</option>
+            </select>
+          </div>
+          <div>
+            <label for="p-sbtimeout">Time limit per run, seconds</label>
+            <input type="number" id="p-sbtimeout" min="1" max="3600" placeholder="300">
+          </div>
+        </div>
+        <div id="p-image-row" hidden>
+          <label for="p-image">Image</label>
+          <input type="text" id="p-image" placeholder="localhost/myproject-dev:latest, or /opt/images/dev.sif">
+          <div class="hint">Used as it is, never pulled. It must already hold the project's tools: runs are offline.</div>
+        </div>
+        <label class="inline"><input type="checkbox" id="p-network"> Network on in the sandbox</label>
+        <div class="hint">Off is the safe default. With it on, code the model runs could send your project anywhere.</div>
+      </div>
+    </section>
+    <section class="card" id="p-work-card" hidden>
+      <h2>Work sessions (/work)</h2>
+      <label class="inline"><input type="checkbox" id="p-work"> Set work-session defaults</label>
+      <div id="p-work-opts" hidden>
+        <label for="p-test">Test command (optional)</label>
+        <input type="text" id="p-test" placeholder="python3 -m unittest -q">
+        <div class="hint">Runs in the sandbox before each plan item counts as done.</div>
+        <div class="row">
+          <div>
+            <label for="p-steps">Steps per item</label>
+            <input type="number" id="p-steps" min="1" max="500" placeholder="20">
+          </div>
+          <div>
+            <label for="p-minutes">Time limit, minutes</label>
+            <input type="number" id="p-minutes" min="1" max="1440" placeholder="120">
+          </div>
+          <div>
+            <label for="p-planner">Planner model (optional)</label>
+            <input type="text" id="p-planner" list="p-models" placeholder="high">
+          </div>
+        </div>
+        <label for="p-plannerep">Planner endpoint (optional)</label>
+        <input type="text" id="p-plannerep" placeholder="the profile's own">
+      </div>
+    </section>
+    <section class="card">
+      <h2>Sub-agents</h2>
+      <label class="inline"><input type="checkbox" id="p-agents-ask"> Every sub-agent asks first</label>
+      <label class="inline"><input type="checkbox" id="p-agents-listed"> Any model the server lists starts without asking, not only the endpoint's model and aliases</label>
+      <label for="p-agents-eps">Other endpoints a sub-agent may use without asking (optional, comma-separated)</label>
+      <input type="text" id="p-agents-eps">
+      <div class="hint">What a sub-agent reads goes to its endpoint, so blessing flags these.</div>
+    </section>
+  </div>
+  <div class="out">
+    <section class="card">
+      <h2 id="p-file">~/.config/hoplon/profiles/NAME.json</h2>
+      <ul class="msgs" id="p-msgs"></ul>
+      <pre id="p-json"></pre>
+      <div class="buttons">
+        <button id="p-copy">Copy JSON</button>
+        <button id="p-download" class="quiet">Download</button>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Then, in a terminal</h2>
+      <pre id="p-shell"></pre>
+      <div class="buttons"><button id="p-copyshell">Copy commands</button></div>
+      <p class="note">Start it in your project's own directory: coding mode and the sandbox are refused in your home directory.</p>
+    </section>
+  </div>
+</div>
+</main>
+
+<!-- What hoplon accepts. tests/test_setup_page.py checks these against the code, so they can't drift. -->
+<script type="application/json" id="hoplon-rules">
+{
+  "name": "^[A-Za-z0-9._-]+$",
+  "env": "^[A-Za-z_][A-Za-z0-9_]*$",
+  "alias": "^[A-Za-z][A-Za-z0-9_-]{0,31}$",
+  "model": "^[A-Za-z0-9][A-Za-z0-9._:/@+=-]{0,199}$",
+  "image": "^[A-Za-z0-9/~][A-Za-z0-9._/:@+-]{0,255}$",
+  "header": "^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$",
+  "remote_image_schemes": ["docker://", "library://", "oras://", "shub://", "http://", "https://"],
+  "timeout": [1, 3600],
+  "default_timeout": 120,
+  "context_limit": [1, 10000000],
+  "default_context_limit": 64000,
+  "min_interval": [0, 300],
+  "sandbox_timeout": [1, 3600],
+  "default_sandbox_timeout": 300,
+  "work_steps": [1, 500],
+  "default_work_steps": 20,
+  "work_time": [60, 86400],
+  "default_work_time": 7200,
+  "endpoint_keys": ["aliases", "allow_http", "base_url", "ca_bundle", "context_limit", "description", "headers",
+                    "key_env", "key_file", "min_interval", "model", "name", "params", "proxy", "timeout", "vision"],
+  "profile_keys": ["agents", "auto_compact", "coding", "description", "edits", "endpoint", "layout", "live_timeout",
+                   "model", "name", "params", "persona", "read_only", "sandbox", "skills", "tools", "work"]
+}
+</script>
+
+<!-- Providers. The test checks that each makes an endpoint hoplon accepts. -->
+<script type="application/json" id="hoplon-presets">
+[
+  {"id": "together", "label": "Together AI", "base_url": "https://api.together.xyz/v1", "key_env": "TOGETHER_API_KEY"},
+  {"id": "fireworks", "label": "Fireworks AI", "base_url": "https://api.fireworks.ai/inference/v1", "key_env": "FIREWORKS_API_KEY"},
+  {"id": "openrouter", "label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "key_env": "OPENROUTER_API_KEY"},
+  {"id": "groq", "label": "Groq", "base_url": "https://api.groq.com/openai/v1", "key_env": "GROQ_API_KEY"},
+  {"id": "deepinfra", "label": "DeepInfra", "base_url": "https://api.deepinfra.com/v1/openai", "key_env": "DEEPINFRA_API_KEY"},
+  {"id": "cerebras", "label": "Cerebras", "base_url": "https://api.cerebras.ai/v1", "key_env": "CEREBRAS_API_KEY"},
+  {"id": "mistral", "label": "Mistral", "base_url": "https://api.mistral.ai/v1", "key_env": "MISTRAL_API_KEY"},
+  {"id": "openai", "label": "OpenAI", "base_url": "https://api.openai.com/v1", "key_env": "OPENAI_API_KEY"},
+  {"id": "vllm", "label": "vLLM", "base_url": "http://127.0.0.1:8000/v1", "local": true},
+  {"id": "llamacpp", "label": "llama.cpp server", "base_url": "http://127.0.0.1:8080/v1", "local": true},
+  {"id": "ollama", "label": "Ollama", "base_url": "http://127.0.0.1:11434/v1", "local": true},
+  {"id": "lmstudio", "label": "LM Studio", "base_url": "http://127.0.0.1:1234/v1", "local": true},
+  {"id": "custom", "label": "Something else", "base_url": "", "key_env": "HOPLON_API_KEY"}
+]
+</script>
+
+<!-- Profiles to start from: the two bundled in profiles/, and one without coding mode. -->
+<script type="application/json" id="hoplon-starters">
+[
+  {"id": "coder", "label": "Coder", "note": "coding mode, you run commands",
+   "profile": {"name": "coder", "description": "Careful senior engineer: small diffs, tests first",
+               "persona": "You are a careful senior engineer pairing with the user. Keep the project's existing style, naming and structure; don't reformat or refactor what you weren't asked to touch. Make the smallest change that solves the problem, and say how it will be tested before making it. If the request is ambiguous or a change would be large, say what you plan and ask first. Be terse: no preamble, no recap.",
+               "skills": ["bash"], "coding": true}},
+  {"id": "sandbox-worker", "label": "Sandbox worker", "note": "builds, tests and /work in a sandbox",
+   "profile": {"name": "sandbox-worker", "description": "Sandboxed coding and /work sessions: edits and tests run offline in rootless podman",
+               "persona": "You are a careful senior engineer pairing with the user. Keep the project's existing style, naming and structure; don't reformat or refactor what you weren't asked to touch. Make the smallest change that solves the problem, and verify changes with tests inside the sandbox. Be terse: no preamble, no recap.",
+               "skills": ["bash"], "coding": true, "sandbox": {}, "work": {"steps_per_item": 20, "time_limit": 7200}}},
+  {"id": "assistant", "label": "Assistant", "note": "questions and answers, no coding mode",
+   "profile": {"name": "assistant", "description": "Plain answers, no access to your files",
+               "persona": "Answer plainly and briefly. Say when you are unsure. When a command would help, propose it and say what it does.",
+               "skills": []}},
+  {"id": "blank", "label": "Blank", "note": "only a name", "profile": {"name": ""}}
+]
+</script>
+
+<script>
+/* core:start  Pure functions: a form (a plain object) in, {obj, errors, warnings} out. No DOM here, so the tests
+   can run this part on its own. */
+function hoplonCore(R) {
+  const re = k => new RegExp(R[k]);
+  const isLoopback = host => {
+    host = host.replace(/^\[|\]$/g, "").toLowerCase();
+    return host === "localhost" || host === "localhost.localdomain" || host.endsWith(".localhost") ||
+           /^127\.\d+\.\d+\.\d+$/.test(host) || host === "::1";
+  };
+  const num = (v) => (v === "" || v === undefined || v === null) ? null : Number(v);
+  const inRange = (v, [lo, hi]) => Number.isFinite(v) && v >= lo && v <= hi;
+  const list = s => (s || "").split(",").map(x => x.trim()).filter(Boolean);
+  const jsonObject = (text, what, errors) => {
+    if (!text || !text.trim()) return null;
+    try {
+      const v = JSON.parse(text);
+      if (v && typeof v === "object" && !Array.isArray(v)) return v;
+      errors.push(`${what} must be a JSON object, like {"key": "value"}`);
+    } catch (e) { errors.push(`${what} isn't valid JSON: ${e.message}`); }
+    return null;
+  };
+
+  function endpoint(f) {
+    const errors = [], warnings = [], o = {};
+    const name = (f.name || "").trim();
+    if (!name) errors.push("Name is required");
+    else if (!re("name").test(name)) errors.push("Name may use only letters, digits, '.', '_' and '-'");
+    o.name = name;
+
+    const url = (f.base_url || "").trim().replace(/\/+$/, "");
+    let local = false;
+    if (!url) errors.push("Address is required");
+    else if (/\s/.test(url)) errors.push("Address must not contain spaces");
+    else {
+      let u = null;
+      try { u = new URL(url); } catch (e) { errors.push("Address must be an http(s) URL"); }
+      if (u) {
+        if (u.protocol !== "https:" && u.protocol !== "http:") errors.push("Address must start with https:// or http://");
+        local = isLoopback(u.hostname);
+        if (u.protocol === "http:" && !local && !f.allow_http)
+          errors.push(`Plain HTTP to ${u.hostname} sends your prompts, files and key unencrypted: use https, or tick "Allow plain HTTP" under Advanced`);
+        if (u.protocol === "http:" && !local && f.allow_http)
+          warnings.push("allow_http: prompts, files and the key may travel unencrypted");
+        if (u.username || u.password) errors.push("Address must not hold a user name or password: the key goes in key_env or key_file");
+      }
+    }
+    o.base_url = url;
+
+    const aliases = {};
+    for (const a of ["low", "medium", "high"]) {
+      const v = (f.aliases && f.aliases[a] || "").trim();
+      if (!v) continue;
+      if (!re("model").test(v)) errors.push(`The model for '${a}' isn't a model id`);
+      aliases[a] = v;
+    }
+    const model = (f.model || "").trim();
+    if (!model) errors.push("Model is required: the id your server lists, or one of the alias names");
+    else if (model === "auto") warnings.push("Model 'auto' takes the first model the server lists, which on a big provider could be any of them");
+    else if (!(model in aliases) && !re("model").test(model)) errors.push("Model isn't a model id (letters, digits and ._:/@+=-, no spaces)");
+    o.model = model;
+
+    if (f.key_mode === "env") {
+      const k = (f.key_env || "").trim();
+      if (!k) errors.push("Give the environment variable that holds your key, or choose another key option");
+      else if (!re("env").test(k)) errors.push("The key variable must be a plain name: letters, digits and '_'");
+      else o.key_env = k;
+    } else if (f.key_mode === "file") {
+      const k = (f.key_file || "").trim();
+      if (!k) errors.push("Give the path of the file that holds your key");
+      else o.key_file = k;
+    } else if (!local && url) {
+      warnings.push("No key: a remote server will usually refuse requests without one");
+    }
+
+    if (Object.keys(aliases).length) o.aliases = aliases;
+    const ctx = num(f.context_limit);
+    if (ctx !== null) {
+      if (!Number.isInteger(ctx) || !inRange(ctx, R.context_limit))
+        errors.push(`Context size must be a whole number of tokens from 1 to ${R.context_limit[1].toLocaleString("en")}`);
+      else o.context_limit = ctx;
+    }
+    const t = num(f.timeout);
+    if (t !== null) {
+      if (!inRange(t, R.timeout)) errors.push(`Timeout must be seconds from ${R.timeout[0]} to ${R.timeout[1]}`);
+      else o.timeout = t;
+    }
+    const mi = num(f.min_interval);
+    if (mi !== null) {
+      if (!inRange(mi, R.min_interval)) errors.push(`min_interval must be seconds from ${R.min_interval[0]} to ${R.min_interval[1]}`);
+      else o.min_interval = mi;
+    }
+    if (f.allow_http) o.allow_http = true;
+    const proxy = (f.proxy || "").trim();
+    if (proxy) {
+      if (!/^https?:\/\/[^\s]+$/.test(proxy)) errors.push("Proxy must be an http(s) URL");
+      else o.proxy = proxy;
+    }
+    const ca = (f.ca_bundle || "").trim();
+    if (ca) o.ca_bundle = ca;
+    const params = jsonObject(f.params, "params", errors);
+    if (params) {
+      for (const k of ["model", "messages", "tools"]) if (k in params) errors.push(`params may not set '${k}'`);
+      if ("stream" in params && typeof params.stream !== "boolean") errors.push("params' 'stream' must be true or false");
+      o.params = params;
+    }
+    const headers = jsonObject(f.headers, "Headers", errors);
+    if (headers) {
+      for (const [k, v] of Object.entries(headers)) {
+        if (!re("header").test(k)) errors.push(`'${k}' isn't a valid header name`);
+        if (typeof v !== "string") errors.push(`Header '${k}' must be a string`);
+        else if (/[\r\n\0]/.test(v)) errors.push(`Header '${k}' must be one line`);
+        if (["authorization", "proxy-authorization", "cookie"].includes(k.toLowerCase()))
+          errors.push(`Credentials don't belong in headers ('${k}'): use key_env or key_file`);
+      }
+      o.headers = headers;
+    }
+    if (f.vision) o.vision = true;
+    const d = (f.description || "").trim();
+    if (d) o.description = d;
+    return {obj: o, errors, warnings};
+  }
+
+  function profile(f) {
+    const errors = [], warnings = [], o = {};
+    const name = (f.name || "").trim();
+    if (!name) errors.push("Name is required");
+    else if (!re("name").test(name)) errors.push("Name may use only letters, digits, '.', '_' and '-'");
+    o.name = name;
+    const d = (f.description || "").trim();
+    if (d) o.description = d;
+    const ep = (f.endpoint || "").trim();
+    if (ep) {
+      if (!re("name").test(ep)) errors.push("Endpoint must be an endpoint's name");
+      else o.endpoint = ep;
+    }
+    const model = (f.model || "").trim();
+    if (model) {
+      if (!re("model").test(model)) errors.push("Model must be a model id or one of the endpoint's alias names");
+      else o.model = model;
+    }
+    const persona = (f.persona || "").trim();
+    if (persona) o.persona = persona;
+    if (f.skills_set) o.skills = list(f.skills);
+    const tools = list(f.tools);
+    if (tools.length) o.tools = tools;
+    if (f.coding) o.coding = true;
+    if (f.edits === "approved-files") {
+      o.edits = "approved-files";
+      warnings.push("edits: approved-files lets later edits to a file you approved apply without asking");
+    }
+    const ro = (f.read_only || "").split("\n").map(x => x.trim()).filter(Boolean);
+    if (ro.length) o.read_only = ro;
+
+    if (f.sandbox && f.sandbox !== "none") {
+      const box = {};
+      if (f.engine && f.engine !== "auto") box.engine = f.engine;
+      if (f.sandbox === "image") {
+        const img = (f.image || "").trim();
+        if (!img) errors.push("Give the sandbox image, or choose this host's OS");
+        else if (!re("image").test(img) || img.split("/").includes("..") ||
+                 R.remote_image_schemes.some(s => img.toLowerCase().startsWith(s)))
+          errors.push("The image must be a local container image name or .sif path: it is never pulled");
+        else if (f.engine === "podman" && /^[\/~]/.test(img))
+          errors.push("A path is an Apptainer image: choose Apptainer or auto, or give a podman image name");
+        else box.image = img;
+      }
+      if (f.network) {
+        box.network = true;
+        warnings.push("The sandbox's network is on: code the model runs could send your project anywhere");
+      }
+      const t = num(f.sandbox_timeout);
+      if (t !== null) {
+        if (!Number.isInteger(t) || !inRange(t, R.sandbox_timeout))
+          errors.push(`The sandbox's time limit must be whole seconds from ${R.sandbox_timeout[0]} to ${R.sandbox_timeout[1]}`);
+        else box.timeout = t;
+      }
+      o.sandbox = box;
+      if (!f.coding) warnings.push("The sandbox is used in coding mode: tick Coding mode to use it");
+    }
+
+    if (f.work && f.sandbox && f.sandbox !== "none") {
+      const w = {};
+      const test = (f.test || "").trim();
+      if (test) {
+        if (/[\n\0]/.test(test)) errors.push("The test command must be one line");
+        else w.test = test;
+      }
+      const steps = num(f.steps);
+      if (steps !== null) {
+        if (!Number.isInteger(steps) || !inRange(steps, R.work_steps))
+          errors.push(`Steps per item must be a whole number from ${R.work_steps[0]} to ${R.work_steps[1]}`);
+        else w.steps_per_item = steps;
+      }
+      const minutes = num(f.minutes);
+      if (minutes !== null) {
+        const s = Math.round(minutes * 60);
+        if (!inRange(s, R.work_time))
+          errors.push(`The time limit must be from ${R.work_time[0] / 60} to ${R.work_time[1] / 60} minutes`);
+        else w.time_limit = s;
+      }
+      const pm = (f.planner_model || "").trim(), pe = (f.planner_endpoint || "").trim();
+      if (pm || pe) {
+        const p = {};
+        if (pe) { if (!re("name").test(pe)) errors.push("The planner's endpoint must be an endpoint's name"); else p.endpoint = pe; }
+        if (pm) { if (!re("model").test(pm)) errors.push("The planner's model must be a model id or alias"); else p.model = pm; }
+        w.planner = p;
+      }
+      o.work = w;
+    }
+
+    const eps = list(f.agents_endpoints);
+    if (f.agents_ask || f.agents_listed || eps.length) {
+      const a = {};
+      if (f.agents_ask) a.ask = true;
+      if (eps.length) {
+        if (!eps.every(e => re("name").test(e))) errors.push("Sub-agent endpoints must be endpoint names");
+        a.endpoints = eps;
+        warnings.push(`A sub-agent may use ${eps.join(", ")} without asking: what it reads goes there`);
+      }
+      if (f.agents_listed) {
+        a.listed_models = true;
+        warnings.push("A sub-agent may use any model the server lists without asking");
+      }
+      o.agents = a;
+    }
+    if (o.coding && !o.persona) warnings.push("No persona: the model gets hoplon's own rules only");
+    return {obj: o, errors, warnings};
+  }
+
+  // The commands that write the file with private permissions and bless it. The heredoc's quoted marker keeps the
+  // shell from expanding anything in the JSON.
+  function shell(kind, name, text) {
+    const dir = `~/.config/hoplon/${kind}s`, file = `${dir}/${name || "NAME"}.json`;
+    let marker = "HOPLON_JSON";
+    while (text.split("\n").includes(marker)) marker += "_";
+    return `mkdir -p ${dir}\n(umask 077; cat > ${file}) <<'${marker}'\n${text}\n${marker}\nhoplon --bless ${file}`;
+  }
+
+  return {endpoint, profile, shell};
+}
+/* core:end */
+
+if (typeof document !== "undefined") {
+  const $ = id => document.getElementById(id);
+  const R = JSON.parse($("hoplon-rules").textContent);
+  const PRESETS = JSON.parse($("hoplon-presets").textContent);
+  const STARTERS = JSON.parse($("hoplon-starters").textContent);
+  const core = hoplonCore(R);
+  const pretty = o => JSON.stringify(o, null, 2);
+  let skillsTouched = false;
+
+  // Tabs
+  for (const t of ["endpoint", "profile"]) {
+    $("tab-" + t).addEventListener("click", () => {
+      for (const u of ["endpoint", "profile"]) {
+        $("tab-" + u).setAttribute("aria-selected", String(u === t));
+        $("page-" + u).hidden = u !== t;
+      }
+      if (t === "profile" && !$("p-endpoint").value && $("e-name").value) $("p-endpoint").value = $("e-name").value.trim();
+      renderProfile();
+    });
+  }
+
+  // ---------------- endpoint
+  const presetBox = $("presets");
+  for (const p of PRESETS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.innerHTML = `<span></span><small>${p.local ? "on this machine" : p.id === "custom" ? "any OpenAI-compatible server" : "hosted"}</small>`;
+    b.firstChild.textContent = p.label;
+    b.addEventListener("click", () => {
+      for (const x of presetBox.children) x.classList.toggle("on", x === b);
+      $("e-name").value = p.id === "custom" ? "" : p.id;
+      $("e-url").value = p.base_url;
+      $("e-keymode").value = p.local ? "none" : "env";
+      $("e-keyenv").value = p.key_env || "";
+      $("e-model").value = "";
+      $("e-model").focus();
+      syncKeyMode();
+      renderEndpoint();
+    });
+    presetBox.appendChild(b);
+  }
+
+  function syncKeyMode() {
+    const m = $("e-keymode").value;
+    $("e-keyenv").hidden = m !== "env";
+    $("e-keyfile").hidden = m !== "file";
+  }
+
+  function endpointForm() {
+    return {
+      name: $("e-name").value, base_url: $("e-url").value, key_mode: $("e-keymode").value,
+      key_env: $("e-keyenv").value, key_file: $("e-keyfile").value, model: $("e-model").value,
+      aliases: {low: $("e-low").value, medium: $("e-medium").value, high: $("e-high").value},
+      context_limit: $("e-context").value, timeout: $("e-timeout").value, vision: $("e-vision").checked,
+      description: $("e-desc").value, min_interval: $("e-interval").value, allow_http: $("e-allowhttp").checked,
+      proxy: $("e-proxy").value, ca_bundle: $("e-ca").value, params: $("e-params").value, headers: $("e-headers").value
+    };
+  }
+
+  function showMsgs(ul, r, okText) {
+    ul.replaceChildren();
+    const add = (cls, text) => { const li = document.createElement("li"); li.className = cls; li.textContent = text; ul.appendChild(li); };
+    r.errors.forEach(e => add("err", e));
+    r.warnings.forEach(w => add("warn", w));
+    if (!r.errors.length) add("ok", okText);
+  }
+
+  function modelHint(f) {
+    const url = (f.base_url || "").trim().replace(/\/+$/, "");
+    if (!url) { $("e-model-hint").textContent = "The model's id, exactly as your server lists it."; return; }
+    const auth = f.key_mode === "env" && f.key_env ? ` -H "Authorization: Bearer $${f.key_env.trim()}"` : "";
+    $("e-model-hint").replaceChildren("To see the ids your server lists: ");
+    const c = document.createElement("code");
+    c.textContent = `curl -s${auth} ${url}/models | python3 -m json.tool | grep '"id"'`;
+    $("e-model-hint").append(c, document.createTextNode(", or run hoplon --new-endpoint, which can list them for you."));
+  }
+
+  function renderEndpoint() {
+    const f = endpointForm();
+    const r = core.endpoint(f);
+    const text = pretty(r.obj);
+    $("e-file").textContent = `~/.config/hoplon/endpoints/${r.obj.name || "NAME"}.json`;
+    $("e-json").textContent = text;
+    showMsgs($("e-msgs"), r, "hoplon will accept this endpoint");
+    $("e-shell").textContent = core.shell("endpoint", r.obj.name, text) +
+      (r.obj.key_env ? `\n# Then put your key in ${r.obj.key_env}, in your shell or its startup file, never in the endpoint:\n#   export ${r.obj.key_env}=your-key` : "");
+    for (const id of ["e-copy", "e-download", "e-copyshell"]) $(id).disabled = r.errors.length > 0;
+    modelHint(f);
+    // The profile's model list: the endpoint's aliases first
+    const dl = $("p-models");
+    dl.replaceChildren();
+    for (const a of ["low", "medium", "high"]) if (r.obj.aliases && r.obj.aliases[a]) {
+      const o = document.createElement("option"); o.value = a; o.label = r.obj.aliases[a]; dl.appendChild(o);
+    }
+    return r;
+  }
+
+  // ---------------- profile
+  const starterBox = $("starters");
+  for (const s of STARTERS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.innerHTML = "<span></span><small></small>";
+    b.firstChild.textContent = s.label;
+    b.lastChild.textContent = s.note;
+    b.addEventListener("click", () => {
+      for (const x of starterBox.children) x.classList.toggle("on", x === b);
+      loadProfile(s.profile);
+    });
+    starterBox.appendChild(b);
+  }
+
+  function loadProfile(p) {
+    $("p-name").value = p.name || "";
+    $("p-desc").value = p.description || "";
+    $("p-persona").value = p.persona || "";
+    $("p-skills").value = (p.skills || []).join(", ");
+    skillsTouched = Array.isArray(p.skills);
+    $("p-tools").value = (p.tools || []).join(", ");
+    $("p-coding").checked = !!p.coding;
+    $("p-edits").value = p.edits || "ask";
+    $("p-readonly").value = (p.read_only || []).join("\n");
+    const box = p.sandbox;
+    $("p-sandbox").value = !box ? "none" : box.image ? "image" : "host";
+    $("p-engine").value = (box && box.engine) || "auto";
+    $("p-image").value = (box && box.image) || "";
+    $("p-network").checked = !!(box && box.network);
+    $("p-sbtimeout").value = (box && box.timeout) || "";
+    const w = p.work;
+    $("p-work").checked = !!w;
+    $("p-test").value = (w && w.test) || "";
+    $("p-steps").value = (w && w.steps_per_item) || "";
+    $("p-minutes").value = w && w.time_limit ? w.time_limit / 60 : "";
+    $("p-planner").value = (w && w.planner && w.planner.model) || "";
+    $("p-plannerep").value = (w && w.planner && w.planner.endpoint) || "";
+    if (!$("p-endpoint").value && $("e-name").value) $("p-endpoint").value = $("e-name").value.trim();
+    renderProfile();
+  }
+
+  function profileForm() {
+    return {
+      name: $("p-name").value, description: $("p-desc").value, endpoint: $("p-endpoint").value,
+      model: $("p-model").value, persona: $("p-persona").value,
+      skills: $("p-skills").value, skills_set: skillsTouched || $("p-skills").value.trim() !== "",
+      tools: $("p-tools").value, coding: $("p-coding").checked, edits: $("p-edits").value,
+      read_only: $("p-readonly").value, sandbox: $("p-sandbox").value, engine: $("p-engine").value,
+      image: $("p-image").value, network: $("p-network").checked, sandbox_timeout: $("p-sbtimeout").value,
+      work: $("p-work").checked, test: $("p-test").value, steps: $("p-steps").value, minutes: $("p-minutes").value,
+      planner_model: $("p-planner").value, planner_endpoint: $("p-plannerep").value,
+      agents_ask: $("p-agents-ask").checked, agents_listed: $("p-agents-listed").checked,
+      agents_endpoints: $("p-agents-eps").value
+    };
+  }
+
+  function renderProfile() {
+    const box = $("p-sandbox").value;
+    $("p-sandbox-opts").hidden = box === "none";
+    $("p-image-row").hidden = box !== "image";
+    $("p-work-card").hidden = box === "none";
+    $("p-work-opts").hidden = !$("p-work").checked;
+    const r = core.profile(profileForm());
+    const text = pretty(r.obj);
+    $("p-file").textContent = `~/.config/hoplon/profiles/${r.obj.name || "NAME"}.json`;
+    $("p-json").textContent = text;
+    showMsgs($("p-msgs"), r, "hoplon will accept this profile");
+    const run = r.obj.endpoint ? `hoplon-tui -p ${r.obj.name || "NAME"}` : `hoplon-tui -e ENDPOINT -p ${r.obj.name || "NAME"}`;
+    $("p-shell").textContent = core.shell("profile", r.obj.name, text) +
+      `\ncd ~/src/your-project\n${run}`;
+    for (const id of ["p-copy", "p-download", "p-copyshell"]) $(id).disabled = r.errors.length > 0;
+    return r;
+  }
+
+  // Copy and download
+  function copy(text, button) {
+    const done = () => { const t = button.textContent; button.textContent = "Copied"; setTimeout(() => button.textContent = t, 1200); };
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, () => fallback());
+    else fallback();
+    function fallback() {
+      const ta = document.createElement("textarea");
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      try { document.execCommand("copy"); done(); } finally { ta.remove(); }
+    }
+  }
+  function download(name, text) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text + "\n"], {type: "application/json"}));
+    a.download = name + ".json";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  $("e-copy").addEventListener("click", e => copy($("e-json").textContent, e.target));
+  $("e-copyshell").addEventListener("click", e => copy($("e-shell").textContent, e.target));
+  $("e-download").addEventListener("click", () => download(core.endpoint(endpointForm()).obj.name, $("e-json").textContent));
+  $("p-copy").addEventListener("click", e => copy($("p-json").textContent, e.target));
+  $("p-copyshell").addEventListener("click", e => copy($("p-shell").textContent, e.target));
+  $("p-download").addEventListener("click", () => download(core.profile(profileForm()).obj.name, $("p-json").textContent));
+
+  // Live updates
+  $("e-keymode").addEventListener("change", () => { syncKeyMode(); renderEndpoint(); });
+  for (const el of document.querySelectorAll("#page-endpoint input, #page-endpoint textarea, #page-endpoint select"))
+    el.addEventListener("input", renderEndpoint);
+  $("p-skills").addEventListener("input", () => { skillsTouched = true; });
+  for (const el of document.querySelectorAll("#page-profile input, #page-profile textarea, #page-profile select"))
+    el.addEventListener("input", renderProfile);
+  for (const el of document.querySelectorAll("#page-profile input[type=checkbox], #page-profile select"))
+    el.addEventListener("change", renderProfile);
+
+  syncKeyMode();
+  renderEndpoint();
+  loadProfile(STARTERS[0].profile);
+  starterBox.firstChild.classList.add("on");
+}
+</script>
+</body>
+</html>
