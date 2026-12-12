@@ -53,7 +53,8 @@ ending in `/v1`), the environment variable that holds your API key (its name, ne
 (from the server's own list, if you let it ask the server: it asks first, since that sends your key) and, if you want to set it, the model's context size (left unset, hoplon uses the size the server lists, or guesses), and optionally which
 models are `low`, `medium` and `high` ([model aliases](docs/endpoints-and-profiles.md#model-aliases)).
 It writes the file with private permissions and stops: blessing it is your step. You can also write the
-file by hand, or open [docs/setup.html](docs/setup.html) in your browser: it starts from a provider (Together AI,
+file by hand, or use the [setup page](https://mesler1.github.io/hoplon/setup.html) (also in your clone
+as [docs/setup.html](docs/setup.html), to open in your browser): it starts from a provider (Together AI,
 Fireworks, OpenRouter, a local vLLM and others), checks the endpoint and a profile as hoplon will, and gives the
 commands that write and bless them. It runs entirely in the browser and never asks for your key.
 
