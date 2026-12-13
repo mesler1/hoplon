@@ -31,6 +31,7 @@ Fields:
 | `aliases` | no | Names of the user's own for the server's models, such as `{"low": "flash-model", "high": "pro-model"}`. A profile, a work session's planner and `:model` can then say `high`. Suggest the same names on every endpoint (`low`, `medium`, `high`), so profiles work with any of them. Ask which model should be each name; propose `curl <base_url>/models` for the user to run if they don't know the ids. |
 | `key_env` | one of | Name of an environment variable holding the key. |
 | `key_file` | one of | Path to a file holding the key. The file must be mode 0600 and owned by the user. |
+| `adc` | one of | Optional boolean (default `false`): `true` fetches a Google Cloud ADC bearer token via `contrib/gcp-adc-token` (configured purely via environment variables such as `HOPLON_ADC_METADATA_HOST` / `GCE_METADATA_HOST`) and refreshes it every 5 minutes. Mutually exclusive with `key_env` and `key_file`. |
 | `context_limit` | no | The model's context window in tokens (default: the size in the server's model list, else 64000). hoplon warns at 80% and refuses to send at 100%. |
 | `timeout` | no | Seconds per request (default 120). Raise it for slow local models. |
 | `ca_bundle` | no | PEM file for an internal certificate authority. |
@@ -43,7 +44,7 @@ Unknown fields are an error, so don't invent any.
 
 ## Rules to follow
 
-- **Never put the key in the endpoint file**, and never ask the user to paste their key to you. An endpoint only says where the key comes from (`key_env` or `key_file`). There is no option to run a command to fetch the key.
+- **Never put the key in the endpoint file**, and never ask the user to paste their key to you. An endpoint only says where the key comes from (`key_env`, `key_file`, or `"adc": true`). There is no option to run an arbitrary shell command to fetch the key. Never hard-code real endpoints or internal service addresses in examples.
 - **HTTPS only**, except for loopback addresses. If the user's endpoint is plain HTTP on another host, say plainly that prompts, files and the key would travel unencrypted, and suggest HTTPS first.
 - Redirects are not followed. If the endpoint redirects, the user needs the final URL.
 

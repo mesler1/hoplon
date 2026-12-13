@@ -699,26 +699,6 @@ class ToolSet:
         return lines
 
 
-def hoplon_dir():
-    """The directory hoplon runs from, whose skills/, tools/, profiles/ and panels/ are the copies shipped with it;
-    None when that isn't known."""
-    f = globals().get("__file__")
-    if not isinstance(f, str):
-        return None
-    d = os.path.dirname(os.path.realpath(f))
-    return d if os.path.isdir(os.path.join(d, "hoplon_core")) else None
-
-
-def bundled_dir(kind):
-    """The shipped directory for kind (skills, tools, profiles, panels) under hoplon's own root, or None when
-    hoplon's root isn't known or doesn't have that directory."""
-    top = hoplon_dir()
-    if not top:
-        return None
-    d = os.path.join(top, kind)
-    return d if not os.path.islink(d) and os.path.isdir(d) else None
-
-
 def project_hoplon_roots(cwd=None):
     """Project directories holding a non-symlink .hoplon/ folder: cwd, and the enclosing git repository root
     if different. In a work session hoplon's cwd stays the user's real checkout, never the model's copy."""

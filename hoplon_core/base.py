@@ -150,8 +150,14 @@ MEMORY_INDEX_CAP = 80          # max blessed memories listed in the system promp
 MEMORY_INDEX_BYTES = 8192      # max bytes of the system prompt's # Memories index
 MEMORY_WORK_DEFER_MAX = 20     # max candidate memories queued during one work session
 PLAN_STEPS = 30                # steps one plan may have
-ENDPOINT_KEYS = {"name", "base_url", "model", "key_env", "key_file", "context_limit", "timeout", "min_interval",
+ENDPOINT_KEYS = {"name", "base_url", "model", "key_env", "key_file", "adc", "context_limit", "timeout", "min_interval",
                  "ca_bundle", "headers", "params", "allow_http", "proxy", "description", "aliases", "vision"}
+ADC_REFRESH_SECONDS = 300       # seconds between Google Cloud ADC token refreshes (5 minutes)
+ADC_TIMEOUT = 10                # seconds the ADC contrib script may run before it is killed
+ADC_TOKEN_CAP = 16384           # max bytes read from the ADC contrib script's stdout
+ADC_SEEN_KEYS_KEEP = 24         # rotated tokens kept in memory for secret masking (~2 hours at 5-min refresh)
+ADC_ENV_VARS = ("HOPLON_ADC_METADATA_HOST", "GCE_METADATA_HOST", "HOPLON_ADC_SERVICE_ACCOUNT",
+                "HOPLON_ADC_SCOPES", "HOPLON_ADC_TIMEOUT")
 CONTEXT_LIMIT_MAX = 10_000_000    # tokens: an endpoint's context_limit, from 1
 # The limit for a model when the endpoint sets none and the server's model list gives no size. A guess, and
 # deliberately under the 128k most current models take: a server may be set up to accept less than its model can.
@@ -424,6 +430,7 @@ _REDACTIONS = [
     ("github token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b")),
     ("slack token", re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}\b")),
     ("api key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
+    ("gcp access token", re.compile(r"\bya29\.[A-Za-z0-9._-]{20,}\b")),
     ("jwt", re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
     ("bearer token", re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{16,}")),
     # Basic auth: base64 of user:password. A digit, + or = in it, so "basic internationalization" is prose, and a / alone
@@ -1107,6 +1114,26 @@ def exit_on_signals():
 def _tool(name, desc, props, required):
     return {"type": "function", "function": {"name": name, "description": desc, "parameters": {
         "type": "object", "properties": props, "required": required, "additionalProperties": False}}}
+
+
+def hoplon_dir():
+    """The directory hoplon runs from, whose skills/, tools/, profiles/, panels/ and contrib/ are the copies shipped
+    with it; None when that isn't known."""
+    f = globals().get("__file__")
+    if not isinstance(f, str):
+        return None
+    d = os.path.dirname(os.path.realpath(f))
+    return d if os.path.isdir(os.path.join(d, "hoplon_core")) else None
+
+
+def bundled_dir(kind):
+    """The shipped directory for kind (skills, tools, profiles, panels, contrib) under hoplon's own root, or None when
+    hoplon's root isn't known or doesn't have that directory."""
+    top = hoplon_dir()
+    if not top:
+        return None
+    d = os.path.join(top, kind)
+    return d if not os.path.islink(d) and os.path.isdir(d) else None
 
 
 def hoplon_invocation(environ=None, argv0=None, executable=None, file_path=None, which=None):

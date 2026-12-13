@@ -2240,6 +2240,16 @@ class Gate:
         return text_digest(text) not in (self.cfg.not_secret() if excused is None else excused)
 
     def secrets(self):
-        """Exact values to mask in text bound for the model: the endpoint keys."""
+        """Exact values to mask in text bound for the model: the endpoint keys (including rotated ADC tokens)."""
+        def _keys(cl):
+            if cl is None:
+                return []
+            fn = getattr(type(cl), "secrets", None)
+            if callable(fn):
+                res = fn(cl)
+                if isinstance(res, (list, tuple)):
+                    return list(res)
+            k = getattr(cl, "_key", None)
+            return [k] if isinstance(k, str) and k else []
         w = getattr(self, "work", None)
-        return [getattr(self.client, "_key", None)] + ([w.planner_ep[1]._key] if w and w.planner_ep else [])
+        return _keys(self.client) + (_keys(w.planner_ep[1]) if w and w.planner_ep else [])

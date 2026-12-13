@@ -747,7 +747,7 @@ class Notifier:
                           ensure_ascii=True)
         w = getattr(e, "work", None)
         planner_key = w.planner_ep[0].key_env if w and getattr(w, "planner_ep", None) else None
-        drop = {k for k in (e.endpoint.key_env, planner_key) if k}
+        drop = {k for k in (e.endpoint.key_env, planner_key) if k} | set(ADC_ENV_VARS)
         env = {k: v for k, v in os.environ.items() if k not in drop}
         try:
             proc = subprocess.Popen([self.path], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,

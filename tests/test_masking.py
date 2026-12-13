@@ -81,6 +81,7 @@ class TestRealisticPatterns(unittest.TestCase):
         ("secret assignment", 'client_secret = "abc def ghi jkl"', 'client_secret = "[REDACTED]"'),
         ("basic auth", "Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==", "Authorization: Basic [REDACTED]"),
         ("url password", "postgres://user:pa/ssw0rd99@db.example/x", "postgres://user:[REDACTED]@db.example/x"),
+        ("gcp access token", "ya29.a0AfH6SMC_1234567890abcdef", "[REDACTED gcp access token]"),
     ]
 
     def test_words_that_only_look_like_the_new_forms_are_kept(self):

@@ -109,6 +109,8 @@ touch the system, and each part uses only the parts before it.
 | --- | --- | --- |
 | `key_env` must be a plain identifier | `client.py: Endpoint.__init__` | `test_snapshots.TestKeyEnvName.test_hoplon_rejects_non_identifier_key_env` |
 | `key_file` must be 0600 and yours | `client.py: Endpoint.key` | `test_hoplon.TestEndpoints.test_key_file_mode` |
+| Opt-in `adc` validates the shipped contrib script (no symlinks, non-writable, minimal env, no token echoed on error) | `client.py: _trusted_adc_script`<br>`client.py: _run_adc_script` | `test_adc.TestAdcScriptTrust.test_refuses_symlink_non_executable_and_writable_script`<br>`test_adc.TestAdcScriptExecution.test_minimal_env_and_no_token_leak_on_error` |
+| ADC tokens refresh every 5 minutes and rotated tokens stay masked | `client.py: Client._ensure_key`<br>`client.py: Client.secrets`<br>`gate.py: Gate.secrets` | `test_adc.TestAdcClientRefresh.test_refreshes_after_five_minutes_and_masks_rotated_tokens` |
 | `Authorization` is refused in `headers` | `client.py: Endpoint.__init__` | `test_hoplon.TestEndpoints.test_strict_fields` |
 | Credentials in `base_url` are refused | `client.py: Endpoint.__init__` | `test_audit_claims.TestAuditClaims.test_credentials_in_base_url_are_refused` |
 | The key is masked under any variable name | `gate.py: Gate.secrets`<br>`base.py: redact` | `test_masking.TestEndpointKey.test_masked_under_an_unknown_variable_name` |

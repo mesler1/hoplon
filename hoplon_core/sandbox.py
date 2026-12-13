@@ -849,9 +849,10 @@ class Sandbox:
         survives --cleanenv without --env's comma-splitting) and strips any host APPTAINERENV_*/SINGULARITYENV_*
         (and proxy vars when offline)."""
         drop_proxy = {"http_proxy", "https_proxy", "ftp_proxy", "all_proxy", "no_proxy"}
+        drop_adc = set(ADC_ENV_VARS)
         env = {}
         for k, v in os.environ.items():
-            if k.startswith(("APPTAINERENV_", "SINGULARITYENV_")):
+            if k.startswith(("APPTAINERENV_", "SINGULARITYENV_")) or k in drop_adc:
                 continue
             if not self.network and k.lower() in drop_proxy:
                 continue
@@ -975,7 +976,7 @@ class Sandbox:
                     env = self._apptainer_env(shell=True)
                 else:
                     argv = self.shell_argv(name, files, dirs, empty, fixtures=fixtures, host=host)
-                    env = None
+                    env = {k: v for k, v in os.environ.items() if k not in ADC_ENV_VARS}
                 rc = subprocess.call(argv, env=env)
             finally:
                 if workcopy:
@@ -1041,7 +1042,8 @@ class Sandbox:
                         env = self._apptainer_env(command, guard)
                     else:
                         argv = self.argv(name, command, files, dirs, empty, guard, fixtures, host)
-                        env = dict(os.environ, HOPLON_CMD=command, HOPLON_GUARD=guard)
+                        env = {k: v for k, v in os.environ.items() if k not in ADC_ENV_VARS}
+                        env.update(HOPLON_CMD=command, HOPLON_GUARD=guard)
                     rc, out = self._podman(argv, name, cap + len(guard) + 1, deadline, env=env,
                                            on_output=stream, guard=guard)
                     started, out, failed = _split_guard(out, guard)

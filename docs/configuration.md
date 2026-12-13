@@ -92,6 +92,7 @@ tools/                      tool sets: narrow tools you approve once, each a fix
 panels/                     example hoplon-tui panels
 profiles/                   example personas
 hooks/notify-desktop        example notify hook: a desktop notification when hoplon waits for you
+contrib/                    optional helper scripts (such as Google Cloud ADC token fetch)
 sandbox/run                 podman sandbox for the tests (running hoplon in it is not supported), on this machine's OS
 bench/                      benchmark tasks for work sessions
 docs/                       these docs; docs/gen.py writes reference.md from the code

@@ -96,7 +96,8 @@ header and lists the changes in the info panel. Quitting with unsaved changes as
 | `name` | yes | a non-empty string |
 | `base_url` | yes | an `https` URL, or `http` to this machine; plain HTTP elsewhere needs `allow_http` |
 | `model` | yes | a model name the server lists, or one of `aliases` |
-| `key_env` or `key_file` | no (not both) | a variable name, or a path to a file only you can read |
+| `key_env` or `key_file` | no (not both, nor with `adc`) | a variable name, or a path to a file only you can read |
+| `adc` | no, false | `true` or `false`: opt-in Google Cloud ADC authentication via `contrib/gcp-adc-token`, refreshed every 5 minutes (and once on HTTP 401); mutually exclusive with `key_env` and `key_file`. All metadata settings come from environment variables (`HOPLON_ADC_METADATA_HOST` or `GCE_METADATA_HOST`, and optionally `HOPLON_ADC_SERVICE_ACCOUNT`, `HOPLON_ADC_SCOPES`, `HOPLON_ADC_TIMEOUT`); no endpoints are hardcoded |
 | `context_limit` | no, the model's size from the server's list, else 64000 | a whole number of tokens, from 1 to 10,000,000; see below |
 | `timeout` | no, 120 | seconds for one request: a number from 1 to 3600 |
 | `min_interval` | no, `config.json`'s `min_interval` (default 1.0 s) for remote endpoints, 0 for loopback | minimum seconds between consecutive requests to this endpoint: a number from 0 to 300 (`0` disables pacing) |

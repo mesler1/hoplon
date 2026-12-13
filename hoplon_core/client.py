@@ -17,6 +17,132 @@ def _is_loopback(host):
         return False
 
 
+def _trusted_adc_script():
+    """Locate and validate the shipped contrib/gcp-adc-token script.
+    Refuses symlinks, non-executable files, files or ancestor directories owned by another user,
+    and files or non-sticky ancestor directories writable by group or others."""
+    contrib = bundled_dir("contrib")
+    if not contrib:
+        raise HoplonError("Google Cloud ADC helper script (contrib/gcp-adc-token) not found", EXIT_PROFILE)
+    path = os.path.join(contrib, "gcp-adc-token")
+    try:
+        st = os.lstat(path)
+    except OSError:
+        raise HoplonError(f"Google Cloud ADC helper script not found at {path}", EXIT_PROFILE) from None
+    if not stat.S_ISREG(st.st_mode):
+        raise HoplonError(f"ADC script {path} must be a regular file (not a symlink)", EXIT_PROFILE)
+    if not os.access(path, os.X_OK):
+        raise HoplonError(f"ADC script {path} is not executable (chmod u+x)", EXIT_PROFILE)
+    uid = os.geteuid()
+    if st.st_uid not in (0, uid) or (st.st_mode & 0o022):
+        raise HoplonError(f"ADC script {path} must be owned by you or root and not writable by group or others",
+                          EXIT_PROFILE)
+    real = os.path.realpath(path)
+    checked = set()
+    for start in dict.fromkeys((os.path.dirname(os.path.abspath(path)), os.path.dirname(real))):
+        d = start
+        while True:
+            if d in checked:
+                break
+            checked.add(d)
+            try:
+                ds = os.stat(d)
+            except OSError as e:
+                raise HoplonError(f"cannot inspect ADC script directory {d}: {e.strerror or e}",
+                                  EXIT_PROFILE) from None
+            if ds.st_uid not in (0, uid) or (others_can_write(ds) and not ds.st_mode & stat.S_ISVTX):
+                raise HoplonError(f"ADC script directory {d} is owned by another user or writable by others; refused",
+                                  EXIT_PROFILE)
+            parent = os.path.dirname(d)
+            if parent == d:
+                break
+            d = parent
+    return real
+
+
+def _run_adc_script(script_path):
+    """Run the ADC contrib script directly (no shell) with a minimal environment and bounded time/output.
+    Returns a validated single-line bearer token; never echoes stdout or raw token bytes on error."""
+    env = {"PATH": os.environ.get("PATH") or "/usr/bin:/bin",
+           "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    if os.environ.get("LANG"):
+        env["LANG"] = os.environ["LANG"]
+    for name in ADC_ENV_VARS:
+        val = os.environ.get(name)
+        if val is not None:
+            env[name] = val
+    try:
+        proc = subprocess.Popen([script_path], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, cwd="/", env=env, start_new_session=True, close_fds=True)
+    except OSError as e:
+        raise HoplonError(f"cannot run ADC script {script_path}: {e.strerror or e}", EXIT_PROFILE) from None
+    out_fd, err_fd = proc.stdout.fileno(), proc.stderr.fileno()
+    out_buf, err_buf = bytearray(), bytearray()
+    live = {out_fd, err_fd}
+    deadline = time.monotonic() + ADC_TIMEOUT
+    timed_out = over = False
+
+    def kill_group():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+    try:
+        while live:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            ready = select.select(list(live), [], [], min(0.05, remaining))[0]
+            for fd in ready:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    live.discard(fd)
+                    continue
+                if fd == out_fd:
+                    if len(out_buf) + len(chunk) > ADC_TOKEN_CAP:
+                        over = True
+                        break
+                    out_buf += chunk
+                elif len(err_buf) < 4096:
+                    err_buf += chunk[:4096 - len(err_buf)]
+            if over:
+                break
+        if not timed_out and not over and proc.poll() is None:
+            remaining = max(0.0, deadline - time.monotonic())
+            try:
+                proc.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+    finally:
+        kill_group()
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                pipe.close()
+            except OSError:
+                pass
+    if timed_out:
+        raise HoplonError(f"ADC token script timed out after {ADC_TIMEOUT} s", EXIT_PROFILE)
+    if over:
+        raise HoplonError("ADC token script output exceeded size limit", EXIT_PROFILE)
+    if proc.returncode != 0:
+        msg = one_line(redact(err_buf.decode("utf-8", "replace").strip())[0])[0][:300]
+        detail = f": {msg}" if msg else ""
+        raise HoplonError(f"ADC token script failed (exit {proc.returncode}){detail}", EXIT_PROFILE)
+    try:
+        token = out_buf.decode("utf-8").strip("\r\n")
+    except UnicodeDecodeError:
+        raise HoplonError("ADC token script returned non-UTF-8 output", EXIT_PROFILE) from None
+    if not token or any(ord(c) <= 32 or ord(c) >= 127 for c in token):
+        raise HoplonError("ADC token script returned an invalid token", EXIT_PROFILE)
+    return token
+
+
 class Endpoint:
     """Where requests go and how they are authenticated."""
 
@@ -42,8 +168,12 @@ class Endpoint:
         if "auto" in self.aliases:
             raise HoplonError(f"{path}: 'auto' can't be an alias; it means the server's first model", EXIT_PROFILE)
         self.model = self.resolve(data["model"])        # "model" may name an alias too
-        if "key_env" in data and "key_file" in data:
-            raise HoplonError(f"{path}: give key_env or key_file, not both", EXIT_PROFILE)
+        self.adc = data.get("adc", False)
+        if type(self.adc) is not bool:
+            raise HoplonError(f"{path}: 'adc' must be true or false", EXIT_PROFILE)
+        key_sources = [k for k in ("key_env", "key_file") if k in data] + (["adc"] if self.adc else [])
+        if len(key_sources) > 1:
+            raise HoplonError(f"{path}: give at most one of key_env, key_file, or adc", EXIT_PROFILE)
         self.key_env, self.key_file = data.get("key_env"), data.get("key_file")
         for k in ("key_file", "ca_bundle", "proxy"):
             if k in data and not (isinstance(data[k], str) and data[k]):
@@ -94,7 +224,7 @@ class Endpoint:
             if any(c in "\r\n\x00" or (c != "\t" and not (32 <= ord(c) <= 255)) for c in v):
                 raise HoplonError(f"{path}: invalid value for header '{k}'", EXIT_PROFILE)
         if any(k.lower() in ("authorization", "proxy-authorization", "cookie") for k in self.headers):
-            raise HoplonError(f"{path}: credentials don't belong in an endpoint's headers; use key_env or key_file",
+            raise HoplonError(f"{path}: credentials don't belong in an endpoint's headers; use key_env, key_file, or adc",
                              EXIT_PROFILE)
         for k in ("model", "messages", "tools"):
             if k in self.params:
@@ -164,9 +294,13 @@ class Endpoint:
         if self.key_file:
             d, f = one_line(self.key_file)
             return f"file {d} (must be mode 0600)", f
+        if self.adc:
+            return f"Google Cloud ADC (contrib/gcp-adc-token, refreshed every {ADC_REFRESH_SECONDS // 60} min)", False
         return "none (no Authorization header is sent)", False
 
     def key(self):
+        if self.adc:
+            return _run_adc_script(_trusted_adc_script())
         if self.key_env:
             v = os.environ.get(self.key_env)
             if not v:
@@ -358,7 +492,13 @@ class Client:
         self.params = {**endpoint.params, **(params or {})}    # a profile's params override the endpoint's
         self.min_interval = (float(min_interval) if min_interval is not None
                              else endpoint.effective_min_interval())
-        self._key = endpoint.key()
+        self._sleep = time.sleep
+        self._clock = time.monotonic
+        self._adc_refresh = float(ADC_REFRESH_SECONDS)
+        self._seen_keys = collections.deque(maxlen=ADC_SEEN_KEYS_KEEP)
+        self._key = None
+        self._key_fetched_at = None
+        self._refresh_key()
         try:
             ctx = ssl.create_default_context(cafile=os.path.expanduser(endpoint.ca_bundle) if endpoint.ca_bundle else None)
         except (OSError, ssl.SSLError) as e:
@@ -376,8 +516,6 @@ class Client:
         self.finish_reason = None
         self.thinking = 0
         self.last_request = None
-        self._sleep = time.sleep
-        self._clock = time.monotonic
         self._last_sent = None
         self._paced_ms = 0
         self._http = None
@@ -385,6 +523,30 @@ class Client:
         self._ttft_ms = None
         self._on_retry = None
         self._on_pace = None
+
+    def _record_key(self, key):
+        self._key = key
+        if key:
+            if key in self._seen_keys:
+                self._seen_keys.remove(key)
+            self._seen_keys.append(key)
+
+    def _refresh_key(self):
+        self._record_key(self.p.key())
+        self._key_fetched_at = self._clock()
+
+    def _ensure_key(self):
+        if not self.p.adc:
+            return
+        if self._key_fetched_at is None or (self._clock() - self._key_fetched_at) >= self._adc_refresh:
+            self._refresh_key()
+
+    def secrets(self):
+        """All endpoint tokens held during this session (current plus recently rotated ADC tokens)."""
+        out = list(self._seen_keys)
+        if self._key and self._key not in out:
+            out.append(self._key)
+        return out
 
     def _pace(self):
         """Wait if needed so consecutive requests to this endpoint stay at least self.min_interval seconds apart."""
@@ -402,16 +564,18 @@ class Client:
         self._paced_ms = elapsed_ms if elapsed_ms > 0 else int(round(1000 * wait))
 
     def _request(self, path, body=None, trace=False, timeout=None):
-        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
-                   "User-Agent": f"hoplon/{VERSION}"}
-        headers.update(self.p.headers)
-        if self._key:
-            headers["Authorization"] = f"Bearer {self._key}"
         data = json.dumps(body).encode() if body is not None else None
         self._pace()
         attempt = 0
+        auth_retried = False
         on_retry = self._on_retry if trace else None
         while True:
+            self._ensure_key()
+            headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                       "User-Agent": f"hoplon/{VERSION}"}
+            headers.update(self.p.headers)
+            if self._key:
+                headers["Authorization"] = f"Bearer {self._key}"
             req = urllib.request.Request(self.p.base_url + path, data=data, headers=headers,
                                          method="POST" if data is not None else "GET")
             if trace:
@@ -434,12 +598,19 @@ class Client:
                     self._ex["http"] = r.status
                 return r
             except urllib.error.HTTPError as e:
-                detail = e.read(2000).decode("utf-8", "replace").strip()
-                hdrs = getattr(e, "headers", None)
+                try:
+                    detail = e.read(2000).decode("utf-8", "replace").strip()
+                    hdrs = getattr(e, "headers", None)
+                finally:
+                    e.close()
                 ra = parse_retry_after(hdrs.get("Retry-After")) if (e.code == 429 and hdrs is not None) else None
                 if trace:
                     self._ex["http"] = e.code
                     self._got(detail)
+                if self.p.adc and e.code == 401 and not auth_retried:
+                    auth_retried = True
+                    self._refresh_key()
+                    continue
                 if trace and e.code == 429 and attempt < RETRY_429_MAX:
                     attempt += 1
                     wait = ra if ra is not None else min(float(RETRY_429_CAP),

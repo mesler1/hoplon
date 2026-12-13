@@ -270,7 +270,16 @@ has no tool for it, and no pane's socket role can send a `profile` message.
 reach, and through configuration that redirects those credentials.
 
 - The key is never in an endpoint file. The file names a variable (`key_env`, a plain
-  identifier) or a file (`key_file`, which must be mode 0600 and yours).
+  identifier), a file (`key_file`, which must be mode 0600 and yours), or opt-in `"adc": true`
+  (default `false`, mutually exclusive with `key_env` and `key_file`).
+- With `"adc": true`, hoplon runs the shipped `contrib/gcp-adc-token` script directly (no shell)
+  after checking that the script and its parent directories are owned by you or root and not
+  writable by others (symlinks refused). Only the ADC environment variables (`HOPLON_ADC_*` /
+  `GCE_METADATA_HOST`) and a minimal `PATH`/`LANG` are passed; the script ignores proxy variables
+  and refuses HTTP redirects. Tokens are refreshed every 5 minutes (and once on HTTP 401), kept
+  only in memory (never written to disk, `os.environ`, logs, traces, or error text), and both
+  current and recently rotated tokens are masked in output alongside the `ya29.` pattern. ADC
+  environment variables are stripped from notify hooks and sandbox container environments.
 - The key goes in one header to one URL. `Authorization` and `Cookie` are refused in `headers`,
   credentials are refused in `base_url`, and redirects are never followed, so the key cannot be
   forwarded to another host.
