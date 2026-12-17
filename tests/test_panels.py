@@ -669,6 +669,7 @@ class TestInHoplonTui(TmuxCase):
         time.sleep(0.2)
         self.at_terminal(f"\x1b[<0;{x};{y}m")
 
+    @unittest.skipUnless(test_tui.tmux_at_least(3, 7), "a click on a pane's title line needs tmux 3.7+")
     def test_a_click_on_the_tab_menu_switches_tabs(self):
         """#111: a click on the right column's border opens the tab menu, and a click on a tab in it shows that
         tab, both ways, with two panels open. The menu sits at the terminal's right edge under the header."""

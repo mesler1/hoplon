@@ -44,6 +44,16 @@ Dock = importlib.import_module("dock")
 G = load("hoplon_for_tui", os.path.join(REPO, "hoplon"))
 
 
+def tmux_at_least(major, minor):
+    """Whether the installed tmux is this version or newer. tmux 3.7 is the first to send a click on a pane's
+    top border-status line (its title line) to that pane, which the tab menu and header click tests need."""
+    if not shutil.which("tmux"):
+        return False
+    out = subprocess.run(["tmux", "-V"], capture_output=True, text=True).stdout
+    m = re.search(r"(\d+)\.(\d+)", out)
+    return bool(m and (int(m.group(1)), int(m.group(2))) >= (major, minor))
+
+
 def slurp(path):
     with open(path, encoding="utf-8") as f:
         return f.read()
@@ -4359,7 +4369,10 @@ class TestHoplonTui(TmuxCase):
             self.wait_for("turn 2 copied")
             self.assertIn("click-turn-answer", self.tmux("show-buffer", "-b", "hoplon-copy"))
 
-            # 3. /model drop-down: click the model in the header, then click the second model ("coder-model")
+            # 3. /model drop-down: click the model in the header, then click the second model ("coder-model").
+            # Older tmux doesn't deliver this click on GitHub's runner (see tmux_at_least), so it ends here there.
+            if not tmux_at_least(3, 7):
+                return
             end = time.time() + 5
             while "fake-model" not in self.tmux("show", "-gv", "@hoplon_header") and time.time() < end:
                 time.sleep(0.1)
@@ -4447,6 +4460,7 @@ class TestHoplonTui(TmuxCase):
         G.write_private(os.path.join(home, "config.json"), json.dumps(dict(G.STARTER_CONFIG, default_tools=["slurm"])))
         return home
 
+    @unittest.skipUnless(tmux_at_least(3, 7), "a click on a pane's title line needs tmux 3.7+")
     def test_tool_set_panes_are_tabs_in_the_right_column(self):
         with FakeAPI([reply("ok")]) as api:
             self.home = self.slurm_home(api)
