@@ -1,0 +1,8 @@
+# SSH keys allowed to sign hoplon-vX.Y.Z release tags.
+# The Release workflow reads this file from main (never from the tagged commit)
+# and refuses to publish any tag that isn't signed by a key listed here.
+#
+# One line per key:
+#   <name> namespaces="git" <key type> <public key>
+# The name is only a label shown when a tag is verified; the key is what counts.
+mesler1 namespaces="git" sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIFO51xsQiMnpHeAordMIubtzGUq+DOq2mVSmvp52tPq3AAAABHNzaDo=

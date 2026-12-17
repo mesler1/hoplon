@@ -8,6 +8,7 @@ import json
 import os
 import queue
 import re
+import shlex
 import socket
 import shutil
 import subprocess
@@ -41,6 +42,16 @@ F = importlib.import_module("features")
 P = importlib.import_module("palette")
 Dock = importlib.import_module("dock")
 G = load("hoplon_for_tui", os.path.join(REPO, "hoplon"))
+
+
+def tmux_at_least(major, minor):
+    """Whether the installed tmux is this version or newer. tmux 3.7 is the first to send a click on a pane's
+    top border-status line (its title line) to that pane, which the tab menu tests need."""
+    if not shutil.which("tmux"):
+        return False
+    out = subprocess.run(["tmux", "-V"], capture_output=True, text=True).stdout
+    m = re.search(r"(\d+)\.(\d+)", out)
+    return bool(m and (int(m.group(1)), int(m.group(2))) >= (major, minor))
 
 
 def slurp(path):
@@ -3687,7 +3698,9 @@ class TestShellMark(TmuxCase):
     """shellrc prints the line hoplon-tui left in the pane option, once, and only well-formed words."""
 
     def test_the_mark_is_printed_once_in_its_colour_and_a_bad_one_never(self):
-        rc = os.path.join(REPO, "tui", "shellrc")
+        rc = os.path.join(self.tmp, "rc")                  # shellrc, then a plain prompt: where bash reads a system
+        with open(rc, "w") as f:                            # bashrc first (Debian, Ubuntu), it sets its own PS1
+            f.write(f". {shlex.quote(os.path.join(REPO, 'tui', 'shellrc'))}\nPS1='$ '\n")
         self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "60", "-y", "20",
                   f"env HOME={self.tmp} PS1='$ ' bash --noprofile --rcfile {rc} -i")
         self.wait_for("$")
@@ -4327,8 +4340,9 @@ class TestHoplonTui(TmuxCase):
             self.skipTest("display-menu -M requires tmux 3.5+")
         turns = [call("propose_command", command="echo click-card-ok", reason="r"),
                  reply("click-turn-answer")]
-        with FakeAPI(turns, models=[{"id": "fake-model"}, {"id": "coder-model"}]) as api:
-            self.start(api)
+        drawn = os.path.join(self.tmp, "terminal.out")             # what tmux draws, to find the /model menu
+        with FakeAPI(turns, models=[{"id": "fake-model"}, {"id": "coder-model"}]) as api, open(drawn, "wb") as out:
+            self.start(api, out=out)
             # 1. Command card menu: open by clicking card, then click "Copy it" (item index 3)
             self.type("first")
             self.wait_for("or /run p1, to send")
@@ -4362,11 +4376,22 @@ class TestHoplonTui(TmuxCase):
                 time.sleep(0.1)
             left_hdr = re.sub(r"#\[[^]]*\]", "", self.tmux("display", "-p", "#{T:status-left}"))
             col = left_hdr.index("fake-model") + 2
+            seen = os.path.getsize(drawn)
             self.press(col, 1, button=0, hold=0.2)
-            time.sleep(0.6)
-            # Centered on 110x40: 2 models + separator + Cancel = 4 inner rows + 2 borders = 6 rows
-            # -> top border at 1-based row 18, item 0 (fake-model) at 19, item 1 (coder-model) at 20.
-            self.press(55, 20, button=0)
+            # The menu is centred, but tmux before 3.8 centres it on the terminal and 3.8+ on the window below
+            # the header, a row lower: so find the row tmux drew "coder-model" on, from where it put the cursor.
+            end, row = time.time() + 5, None
+            while row is None and time.time() < end:
+                time.sleep(0.2)
+                with open(drawn, "rb") as f:
+                    f.seek(seen)
+                    data = f.read()
+                at = data.rfind(b"coder-model")
+                moves = list(re.finditer(rb"\x1b\[(\d+);(\d+)H", data[:at])) if at >= 0 else []
+                if moves:
+                    row, col = int(moves[-1].group(1)), int(moves[-1].group(2))
+            self.assertIsNotNone(row, "the /model menu never appeared")
+            self.press(col + 4, row, button=0)
             self.wait_for("model: coder-model from your next message")
 
     def test_right_click_code_block_copies_verbatim_without_margin(self):
@@ -4444,6 +4469,7 @@ class TestHoplonTui(TmuxCase):
         G.write_private(os.path.join(home, "config.json"), json.dumps(dict(G.STARTER_CONFIG, default_tools=["slurm"])))
         return home
 
+    @unittest.skipUnless(tmux_at_least(3, 7), "a click on a pane's title line needs tmux 3.7+")
     def test_tool_set_panes_are_tabs_in_the_right_column(self):
         with FakeAPI([reply("ok")]) as api:
             self.home = self.slurm_home(api)

@@ -1,0 +1,24 @@
+# Runs the unit tests on every pull request and on main.
+# Uses the runner's own python3 (stdlib only), so nothing is installed.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  unittest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show the tmux version the tests run against
+        run: tmux -V || true
+      - name: Run the tests
+        run: python3 -m unittest discover -s tests -q

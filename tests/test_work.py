@@ -1557,8 +1557,10 @@ class TestCopy(unittest.TestCase):
         root = self.repo()
         with open(os.path.join(root, ".gitattributes"), "w") as f:
             f.write("*.bin filter=lfs diff=lfs merge=lfs -text\n")
-        with open(os.path.join(root, "big.bin"), "w") as f:
-            f.write("version https://git-lfs.github.com/spec/v1\n")
+        with open(os.path.join(root, "big.bin"), "w") as f:     # a whole pointer: where git-lfs is installed, its
+            f.write("version https://git-lfs.github.com/spec/v1\n"  # clean filter keeps it as is, so status stays clean
+                    "oid sha256:" + "0" * 64 + "\n"
+                    "size 12\n")
         git(root, "add", "-A")
         git(root, "commit", "-qm", "lfs")
         with self.assertRaisesRegex(G.HoplonError, "don't support Git LFS yet, and 1 file here is stored with it "
