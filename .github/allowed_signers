@@ -1,0 +1,10 @@
+# SSH keys allowed to sign hoplon-vX.Y.Z release tags.
+# The Release workflow reads this file from main (never from the tagged commit)
+# and refuses to publish any tag that isn't signed by a key listed here.
+#
+# TODO (Mike): add one line for your signing key, in this form:
+#   <tagger email> namespaces="git" <the contents of your signing key's .pub file>
+# for example, with a hardware key:
+#   you@example.com namespaces="git" sk-ssh-ed25519@openssh.com AAAA... comment
+# The email must match the tagger email on your tags. Until a line is added,
+# every release run stops at the signature check.
