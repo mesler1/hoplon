@@ -46,7 +46,7 @@ G = load("hoplon_for_tui", os.path.join(REPO, "hoplon"))
 
 def tmux_at_least(major, minor):
     """Whether the installed tmux is this version or newer. tmux 3.7 is the first to send a click on a pane's
-    top border-status line (its title line) to that pane, which the tab menu and header click tests need."""
+    top border-status line (its title line) to that pane, which the tab menu tests need."""
     if not shutil.which("tmux"):
         return False
     out = subprocess.run(["tmux", "-V"], capture_output=True, text=True).stdout
@@ -4340,8 +4340,9 @@ class TestHoplonTui(TmuxCase):
             self.skipTest("display-menu -M requires tmux 3.5+")
         turns = [call("propose_command", command="echo click-card-ok", reason="r"),
                  reply("click-turn-answer")]
-        with FakeAPI(turns, models=[{"id": "fake-model"}, {"id": "coder-model"}]) as api:
-            self.start(api)
+        drawn = os.path.join(self.tmp, "terminal.out")             # what tmux draws, to find the /model menu
+        with FakeAPI(turns, models=[{"id": "fake-model"}, {"id": "coder-model"}]) as api, open(drawn, "wb") as out:
+            self.start(api, out=out)
             # 1. Command card menu: open by clicking card, then click "Copy it" (item index 3)
             self.type("first")
             self.wait_for("or /run p1, to send")
@@ -4369,20 +4370,28 @@ class TestHoplonTui(TmuxCase):
             self.wait_for("turn 2 copied")
             self.assertIn("click-turn-answer", self.tmux("show-buffer", "-b", "hoplon-copy"))
 
-            # 3. /model drop-down: click the model in the header, then click the second model ("coder-model").
-            # Older tmux doesn't deliver this click on GitHub's runner (see tmux_at_least), so it ends here there.
-            if not tmux_at_least(3, 7):
-                return
+            # 3. /model drop-down: click the model in the header, then click the second model ("coder-model")
             end = time.time() + 5
             while "fake-model" not in self.tmux("show", "-gv", "@hoplon_header") and time.time() < end:
                 time.sleep(0.1)
             left_hdr = re.sub(r"#\[[^]]*\]", "", self.tmux("display", "-p", "#{T:status-left}"))
             col = left_hdr.index("fake-model") + 2
+            seen = os.path.getsize(drawn)
             self.press(col, 1, button=0, hold=0.2)
-            time.sleep(0.6)
-            # Centered on 110x40: 2 models + separator + Cancel = 4 inner rows + 2 borders = 6 rows
-            # -> top border at 1-based row 18, item 0 (fake-model) at 19, item 1 (coder-model) at 20.
-            self.press(55, 20, button=0)
+            # The menu is centred, but tmux before 3.8 centres it on the terminal and 3.8+ on the window below
+            # the header, a row lower: so find the row tmux drew "coder-model" on, from where it put the cursor.
+            end, row = time.time() + 5, None
+            while row is None and time.time() < end:
+                time.sleep(0.2)
+                with open(drawn, "rb") as f:
+                    f.seek(seen)
+                    data = f.read()
+                at = data.rfind(b"coder-model")
+                moves = list(re.finditer(rb"\x1b\[(\d+);(\d+)H", data[:at])) if at >= 0 else []
+                if moves:
+                    row, col = int(moves[-1].group(1)), int(moves[-1].group(2))
+            self.assertIsNotNone(row, "the /model menu never appeared")
+            self.press(col + 4, row, button=0)
             self.wait_for("model: coder-model from your next message")
 
     def test_right_click_code_block_copies_verbatim_without_margin(self):
