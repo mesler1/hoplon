@@ -8,6 +8,7 @@ import json
 import os
 import queue
 import re
+import shlex
 import socket
 import shutil
 import subprocess
@@ -3687,7 +3688,9 @@ class TestShellMark(TmuxCase):
     """shellrc prints the line hoplon-tui left in the pane option, once, and only well-formed words."""
 
     def test_the_mark_is_printed_once_in_its_colour_and_a_bad_one_never(self):
-        rc = os.path.join(REPO, "tui", "shellrc")
+        rc = os.path.join(self.tmp, "rc")                  # shellrc, then a plain prompt: where bash reads a system
+        with open(rc, "w") as f:                            # bashrc first (Debian, Ubuntu), it sets its own PS1
+            f.write(f". {shlex.quote(os.path.join(REPO, 'tui', 'shellrc'))}\nPS1='$ '\n")
         self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "60", "-y", "20",
                   f"env HOME={self.tmp} PS1='$ ' bash --noprofile --rcfile {rc} -i")
         self.wait_for("$")
