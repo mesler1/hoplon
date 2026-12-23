@@ -1,17 +1,25 @@
 # On a pushed hoplon-vX.Y.Z tag: refuse it unless it carries Mike's SSH signature,
 # build a source tarball and SHA256SUMS, attest them with Sigstore (keyless, no
 # stored key), and publish a GitHub release with both files.
+# It can also be started by hand for a tag that is already pushed, when an earlier
+# run failed: the same checks apply, so an unsigned tag is refused there too.
 name: Release
 
 on:
   push:
     tags: ['hoplon-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'A signed release tag that is already pushed (hoplon-vX.Y.Z)'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -30,7 +38,7 @@ jobs:
 
       - name: Refuse a tag without a trusted signature
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           # The trusted keys come from protected main, not from the tagged commit,
           # so a tag can't bring its own key.
@@ -47,7 +55,7 @@ jobs:
 
       - name: Build release files
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           mkdir dist
           git archive --format=tar.gz --prefix="${TAG}/" -o "dist/${TAG}.tar.gz" "$COMMIT"
@@ -61,10 +69,13 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           # The tag must still be the object that was verified.
           git show origin/main:.github/release-verify.sh > "$RUNNER_TEMP/release-verify.sh"
           bash "$RUNNER_TEMP/release-verify.sh" recheck "$TAG" "$TAGOBJ"
+          # The signed tag's message, without the signature. It goes through a file
+          # because gh refuses --notes-from-tag together with --repo.
+          git tag -l --format='%(contents:subject)%0a%0a%(contents:body)' "$TAG" > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "Hoplon ${TAG#hoplon-v}" --notes-from-tag
+            --verify-tag --title "Hoplon ${TAG#hoplon-v}" --notes-file "$RUNNER_TEMP/notes.md"

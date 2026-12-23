@@ -27,9 +27,15 @@ class TestWorkflowText(unittest.TestCase):
         self.assertLess(t.index("recheck"), t.index("gh release create"))
         self.assertIn('"$COMMIT"', t)
         self.assertNotRegex(t, r'git archive[^\n]*"\$TAG"\s*$')
-        self.assertIn("--notes-from-tag", t)
+        self.assertIn('--notes-file "$RUNNER_TEMP/notes.md"', t)
+        self.assertNotRegex(t, r"(?m)^[^#\n]*--notes-from-tag")      # gh refuses it together with --repo
         self.assertIn("attest-build-provenance", t)
         self.assertIn("hoplon-v[0-9]+", t)
+
+    def test_a_run_by_hand_uses_the_tag_it_was_given(self):
+        self.assertIn("workflow_dispatch:", self.text)
+        self.assertEqual(self.text.count("TAG: ${{ inputs.tag || github.ref_name }}"), 3)
+        self.assertNotIn("TAG: ${{ github.ref_name }}", self.text)
 
     def test_faq_tells_users_to_verify(self):
         with open(os.path.join(ROOT, "docs", "faq.md")) as f:
