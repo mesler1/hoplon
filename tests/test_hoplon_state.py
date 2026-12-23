@@ -5,6 +5,8 @@ import json
 import os
 import sys
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -45,6 +47,7 @@ class TestHoplonState(T.Tmp):
         self.assertEqual(state["read_only"], {"file": ".hoplon/read-only", "rules": []})
         self.assertFalse(state["coding"]["on"])
         self.assertIsNone(state["work_session"])
+        self.assertEqual(state["work_waiting_to_merge"], [])
         self.assertEqual(state["hoplon"], hello["version"])
         self.assertNotIn(KEY, result)
         self.assertNotIn("key_env", result)

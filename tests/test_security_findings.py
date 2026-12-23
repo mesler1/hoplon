@@ -19,6 +19,8 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -202,8 +204,8 @@ class TestFindingsTable(unittest.TestCase):
     def test_open_rows_and_open_markers_agree(self):
         named = set()
         for finding, state, tests in self.rows():
-            self.assertIn(state, ("open", "fixed", "untested"), finding)
-            self.assertEqual(state == "untested", not tests, finding)
+            self.assertTrue(re.fullmatch(r"(open|fixed)(, untested)?", state), finding)
+            self.assertEqual(state.endswith(", untested"), not tests, finding)
             for cls, meth in tests:
                 named.add((cls, meth))
                 marked = getattr(getattr(globals()[cls], meth), "__unittest_expecting_failure__", False)

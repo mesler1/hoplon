@@ -8,6 +8,8 @@ import stat
 import subprocess
 import sys
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_hoplon import G, SCRIPT, Tmp, bless_path, make_home  # noqa: E402

@@ -2,7 +2,7 @@
 
 A coding agent for power users who want full control over everything it does.
 
-**Zero dependencies.** A small Python program, a few modules and about 8,500 lines, using only the
+**Zero dependencies.** A small Python program, a few modules and about 17,000 lines, using only the
 standard library. There's nothing to `pip install` and nothing pulled in. `hoplon_core/gate.py` alone
 decides what runs, so that's the file to read first, and your own agent can read all of it before you
 run it ([AUDIT.md](AUDIT.md) maps each security claim to its code and test). All it needs is Python
@@ -25,8 +25,9 @@ run it ([AUDIT.md](AUDIT.md) maps each security claim to its code and test). All
   uses the network asks every time unless you let it run without asking.
 - **Secrets stay put.** Files that look like secrets ask first and are hidden from the sandbox, and
   keys are masked in output.
-- **Your project can't configure the agent.** Nothing is read from the folder you work in, and every
-  endpoint, profile and skill needs your approval.
+- **Your project can't configure the agent.** No endpoint, profile or setting comes from the folder
+  you work in, and every endpoint, profile, skill and memory needs your approval. The project's
+  `.hoplon/` can only add read-only rules, which restrict the model.
 - **What you approve is what happens.** An approval is tied to the exact change you saw.
 - **Autonomy on a leash.** Work sessions run in a private copy, and you merge the result yourself.
 

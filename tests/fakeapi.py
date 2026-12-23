@@ -18,6 +18,11 @@ def calls(*pairs):
     return {"tool_calls": list(pairs)}
 
 
+def fail(status=400, message="refused"):
+    """A request the server answers with this error status, instead of a reply."""
+    return {"status": status, "message": message}
+
+
 def slow(turn, seconds, heartbeats=False):
     """turn, streamed with a pause of seconds after its first piece: time for a stop to come mid-reply. heartbeats:
     an SSE comment every 0.1 s through the pause, as servers send to keep a connection open."""
@@ -61,6 +66,9 @@ class FakeAPI:
                     self._json(api.status, {"error": {"message": api.error_message}})
                     return
                 turn = api.turns.pop(0) if api.turns else reply("(script exhausted)")
+                if turn.get("status"):          # this one request fails (fail())
+                    self._json(turn["status"], {"error": {"message": turn.get("message", "refused")}})
+                    return
                 if body.get("stream"):
                     self._sse(turn)
                 else:

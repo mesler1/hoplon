@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -169,7 +171,107 @@ class TestTheForm(unittest.TestCase):
         p = G.Profile(r["obj"], "worker.json")
         self.assertEqual((p.skills, p.sandbox["image"], p.work["time_limit"], p.work["steps_per_item"], p.agents),
                          (["bash", "rust"], "/opt/images/dev.sif", 5400, 30,
-                          {"ask": False, "endpoints": ["big", "other"], "listed_models": True}))
+                          dict(G.AGENTS_DEFAULT, endpoints=["big", "other"], listed_models=True)))
+
+    LIMITS = {"write": False, "write_minutes": 10, "write_tokens": 50000, "per_turn": 2, "per_session": 7}
+    LIMIT_FIELDS = {"write": "agents_nowrite", "write_minutes": "agents_write_minutes",
+                    "write_tokens": "agents_write_tokens", "per_turn": "agents_per_turn",
+                    "per_session": "agents_per_session"}
+
+    def test_every_sub_agent_limit_survives_the_page_unchanged(self):
+        form = dict(self.FULL_PROFILE, agents_nowrite=True, agents_write_minutes="10", agents_write_tokens="50000",
+                    agents_per_turn="2", agents_per_session="7")
+        [r] = run_core([["profile", form]])
+        self.assertEqual(r["errors"], [])
+        self.assertEqual({k: r["obj"]["agents"][k] for k in self.LIMITS}, self.LIMITS)
+        p = G.Profile(r["obj"], "worker.json")
+        self.assertEqual({k: p.agents[k] for k in self.LIMITS}, self.LIMITS)
+        # one at a time too: each key alone makes an agents object holding it, and nothing is dropped
+        for key, value in self.LIMITS.items():
+            one = dict(self.FULL_PROFILE, agents_ask=False, agents_listed=False, agents_endpoints="")
+            one[self.LIMIT_FIELDS[key]] = True if key == "write" else str(value)
+            [r] = run_core([["profile", one]])
+            self.assertEqual((r["errors"], r["obj"]["agents"]), ([], {key: value}))
+        # a profile loaded into the form and read back from it: the page's loader and form carry every key
+        text = page()
+        for key, field in self.LIMIT_FIELDS.items():
+            self.assertIn(f"ag.{key}", text)
+            self.assertIn(field, text)
+
+    def test_the_page_refuses_out_of_range_limits_as_hoplon_does(self):
+        ranges = block("hoplon-rules")["agent_limits"]
+        self.assertEqual({k: tuple(v) for k, v in ranges.items()},
+                         {"write_minutes": (1, G.WRITER_SECONDS // 60), "write_tokens": (G.WRITER_TOKENS_MIN, G.WRITER_TOKENS),
+                          "per_turn": (0, G.AGENTS_PER_TURN), "per_session": (1, G.AGENTS_PER_SESSION_MAX)})
+        for key, (low, high) in ranges.items():
+            field = self.LIMIT_FIELDS[key]
+            for ok in (low, high):
+                [r] = run_core([["profile", dict(self.FULL_PROFILE, **{field: str(ok)})]])
+                self.assertEqual(r["errors"], [], (key, ok))
+                G.parse_agents({key: ok}, "p.json")
+            for bad in (low - 1, high + 1, "2.5", "many"):
+                [r] = run_core([["profile", dict(self.FULL_PROFILE, **{field: str(bad)})]])
+                self.assertTrue(r["errors"], (key, bad))
+                with self.assertRaises(G.HoplonError):
+                    G.parse_agents({key: float(bad) if str(bad).replace(".", "").isdigit() and "." in str(bad) else
+                                    bad if not str(bad).lstrip("-").isdigit() else int(bad)}, "p.json")
+
+    WORK_FORM = {"work_start": "temporary", "work_writable": "./\nsrc/\n", "work_leave_out": ".venv/\n  build/ \n",
+                 "work_data": "data/"}
+    WORK_OBJ = {"start": "temporary", "writable": ["./", "src/"], "leave_out": [".venv/", "build/"], "data": ["data/"]}
+
+    def test_the_work_paths_survive_the_page_unchanged(self):
+        [r] = run_core([["profile", dict(self.FULL_PROFILE, **self.WORK_FORM)]])
+        self.assertEqual(r["errors"], [])
+        got = {k: r["obj"]["work"][k] for k in self.WORK_OBJ}
+        self.assertEqual(got, self.WORK_OBJ)
+        w = G.Profile(r["obj"], "worker.json").work
+        self.assertEqual({k: w[k] for k in self.WORK_OBJ}, self.WORK_OBJ)
+        # one at a time too, and with none of them the work block is what it was
+        for key, field in (("start", "work_start"), ("writable", "work_writable"), ("leave_out", "work_leave_out"),
+                           ("data", "work_data")):
+            [r] = run_core([["profile", dict(self.FULL_PROFILE, **{field: self.WORK_FORM[field]})]])
+            self.assertEqual(r["errors"], [])
+            self.assertEqual([k for k in r["obj"]["work"] if k in self.WORK_OBJ], [key])
+        [r] = run_core([["profile", self.FULL_PROFILE]])
+        self.assertFalse(set(r["obj"]["work"]) & set(self.WORK_OBJ))
+        # the page's loader and form carry every key
+        text = page()
+        for key in self.WORK_OBJ:
+            self.assertIn(f"w.{key}", text)
+        for field in ("work_start", "work_writable", "work_leave_out", "work_data", "p-work-writable", "p-work-leave",
+                      "p-work-data", "p-work-start"):
+            self.assertIn(field, text)
+        rules = block("hoplon-rules")
+        self.assertEqual((rules["work_starts"], rules["work_paths_max"]), (list(G.WORK_STARTS), G.WORK_PATHS_MAX))
+
+    def test_nothing_writable_by_default_is_an_empty_list_the_page_can_write_and_hoplon_reads(self):
+        [r] = run_core([["profile", dict(self.FULL_PROFILE, work_start="temporary", work_nowrite=True)]])
+        self.assertEqual(r["errors"], [])
+        self.assertEqual(r["obj"]["work"]["writable"], [])
+        self.assertEqual(G.Profile(r["obj"], "worker.json").work["writable"], [])
+        [r] = run_core([["profile", dict(self.FULL_PROFILE, work_writable="src/\n", work_nowrite=True)]])
+        self.assertEqual(r["obj"]["work"]["writable"], ["src/"])        # paths given: they are the list
+        [r] = run_core([["profile", dict(self.FULL_PROFILE, work_start="temporary")]])
+        self.assertNotIn("writable", r["obj"]["work"])                  # not asked for: hoplon's default applies
+        text = page()
+        self.assertIn("p-work-nowrite", text)
+        self.assertIn("whole folder starts writable", text)
+
+    def test_the_page_refuses_bad_work_paths_as_hoplon_does(self):
+        cases = [("work_start", "git", "start"), ("work_writable", "/etc", "writable"), ("work_writable", "~/x", "writable"),
+                 ("work_writable", "../up", "writable"), ("work_writable", "a/../../b", "writable"),
+                 ("work_leave_out", "./", "leave_out"), ("work_data", ".", "data"), ("work_data", "/abs", "data"),
+                 ("work_data", "x/..", "data")]
+        results = run_core([["profile", dict(self.FULL_PROFILE, **{field: value})] for field, value, _ in cases])
+        for (field, value, key), r in zip(cases, results):
+            with self.subTest(field=field, value=value):
+                self.assertTrue(r["errors"], "the page let this through")
+                with self.assertRaises(G.HoplonError) as cm:
+                    G.parse_work({key: value if key == "start" else [value]}, "p.json")
+                self.assertIn(f"'{key}'", str(cm.exception))
+        [r] = run_core([["profile", dict(self.FULL_PROFILE, work_writable="\n".join(f"d{i}/" for i in range(201)))]])
+        self.assertTrue(r["errors"])
 
     def test_what_hoplon_refuses_the_page_refuses(self):
         base = {"name": "e", "base_url": "https://x.example/v1", "key_mode": "env", "key_env": "K", "model": "m"}
@@ -218,8 +320,10 @@ class TestTheForm(unittest.TestCase):
         lines = cmds.split("\n")
         self.assertEqual(lines[-1], "hoplon --bless ~/.config/hoplon/endpoints/together.json")
         with tempfile.TemporaryDirectory() as home:
-            subprocess.run(["bash", "-c", "\n".join(lines[:-1])], env={"HOME": home, "PATH": os.environ["PATH"]},
-                           check=True, timeout=30)
+            subprocess.run(["bash", "-c", "umask 022\n" + "\n".join(lines[:-1])],     # a common umask
+                           env={"HOME": home, "PATH": os.environ["PATH"]}, check=True, timeout=30)
+            for d in ((".config",), (".config", "hoplon"), (".config", "hoplon", "endpoints")):
+                self.assertEqual(stat.S_IMODE(os.stat(os.path.join(home, *d)).st_mode), 0o700, d)
             path = os.path.join(home, ".config", "hoplon", "endpoints", "together.json")
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
             with open(path, encoding="utf-8") as f:
@@ -228,6 +332,46 @@ class TestTheForm(unittest.TestCase):
     def test_a_line_like_the_heredoc_marker_cant_end_it_early(self):
         [cmds] = run_core([["shell", "profile", "p", '{\n"persona": "x"\n}\nHOPLON_JSON']])
         self.assertIn("<<'HOPLON_JSON_'", cmds)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class TestModelCurlHint(unittest.TestCase):
+    """The curl line that lists a server's models quotes the address and the key's variable (issue 47): whatever the
+    form holds reaches curl as one word each, and nothing in it runs."""
+
+    def run_line(self, form, key="sekret"):
+        [line] = run_core([["modelCurl", form]])
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "bin"))
+            fake = os.path.join(d, "bin", "curl")
+            with open(fake, "w") as f:
+                f.write('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done > "$ARGV_OUT"\n')
+            os.chmod(fake, 0o700)
+            env = {"PATH": os.path.join(d, "bin") + os.pathsep + os.environ["PATH"], "ARGV_OUT": os.path.join(d, "argv"),
+                   "TOGETHER_API_KEY": key, "HOME": d}
+            subprocess.run(["bash", "-c", line], cwd=d, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=30)
+            with open(os.path.join(d, "argv")) as f:
+                argv = f.read().split("\n")[:-1]
+            return line, argv, sorted(x for x in os.listdir(d) if x not in ("bin", "argv"))
+
+    def test_the_address_is_one_word_and_nothing_in_it_runs(self):
+        form = {"base_url": "https://x/v1'; touch PWNED; echo '$(touch PWNED2) `touch PWNED3`/", "key_mode": "env",
+                "key_env": "TOGETHER_API_KEY"}
+        line, argv, made = self.run_line(form)
+        self.assertEqual(made, [])
+        self.assertEqual(argv, ["-s", "-H", "Authorization: Bearer sekret", form["base_url"].rstrip("/") + "/models"])
+
+    def test_a_key_variable_that_is_not_a_plain_name_never_reaches_the_line(self):
+        form = {"base_url": "https://x/v1", "key_mode": "env", "key_env": 'K"; touch PWNED; echo "'}
+        line, argv, made = self.run_line(form)
+        self.assertNotIn("PWNED", line)
+        self.assertEqual((made, argv), ([], ["-s", "https://x/v1/models"]))
+
+    def test_a_plain_address_and_no_address(self):
+        line, argv, _ = self.run_line({"base_url": "http://localhost:8000/v1/", "key_mode": "none"})
+        self.assertEqual(argv, ["-s", "http://localhost:8000/v1/models"])
+        self.assertEqual(run_core([["modelCurl", {"base_url": "  "}]]), [""])
 
 
 if __name__ == "__main__":

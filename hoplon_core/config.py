@@ -3,7 +3,7 @@
 # Config and Profile, finding and loading named items, blessing (a hash of exactly what was approved), and Notifier,
 # which runs the user's own notify hook.
 #
-# Uses: base, client, tools, sandbox
+# Uses: base, files, client, tools, sandbox
 
 # --------------------------------------------------------------------------
 # Config, blessing, skills, endpoints and profiles
@@ -119,12 +119,7 @@ class Config:
         directories and files are left as they are; a failure is a warning, not an error."""
         fresh = not os.path.exists(self.home)
         try:
-            missing, d = [], os.path.abspath(self.home)
-            while not os.path.lexists(d):
-                missing.append(d)
-                d = os.path.dirname(d)
-            for d in reversed(missing):                       # ~/.config too, whatever the umask
-                os.mkdir(d, 0o700)
+            ensure_dir(self.home)                             # ~/.config too, whatever the umask
             state_directory(self.home)
             for d in (self.endpoint_dirs[0], self.profile_dirs[0], self.skill_dirs[0], self.tool_dirs[0],
                       self.memory_dir, self.sessions):
@@ -425,6 +420,18 @@ class Profile:
                              + (f", model {one(pl['model'])}" if pl["model"] else "") + ", which also sees the project")
             elif pl:
                 lines.append(f"            plans with model {one(pl['model'])}, on the same endpoint")
+        if self.work and (self.work["writable"] is not None or self.work["leave_out"] or self.work["data"]):
+            w = self.work
+            if w["writable"] == []:
+                lines.append("  work:     nothing writable by default in a temporary tree (hoplon's own default is the whole "
+                             "folder); you review the list before it starts")
+            elif w["writable"]:
+                lines.append(f"  work:     fills the start list of a work session with writable {', '.join(one(x) for x in w['writable'])} "
+                             "(a path the project lacks, or that looks secret, is skipped; you review the list before it starts)")
+            if w["leave_out"]:
+                lines.append(f"  work:     fills it with left out {', '.join(one(x) for x in w['leave_out'])}")
+            if w["data"]:
+                lines.append(f"  work:     data {', '.join(one(x) for x in w['data'])}: does nothing in this release (kept for a later one)")
         if self.agents["ask"]:
             lines.append("  agents:   every sub-agent the model starts asks you first")
         if self.agents["endpoints"]:
@@ -433,6 +440,21 @@ class Profile:
         if self.agents["listed_models"]:
             lines.append("  [!] agents: a sub-agent may use any model the server lists without asking, not only the "
                          "endpoint's model and aliases")
+        lim = agent_limits(self.agents)
+        if not lim["write"]:
+            lines.append("  agents:   delegate_write is off: no writing sub-agent is offered or started")
+        else:
+            if self.agents["write_minutes"] is not None:
+                lines.append(f"  agents:   a writing sub-agent stops after {lim['write_seconds'] // 60} min "
+                             f"(at most {WRITER_SECONDS // 60})")
+            if self.agents["write_tokens"] is not None:
+                lines.append(f"  agents:   a writing sub-agent stops at {lim['write_tokens']:,} tokens "
+                             f"(at most {WRITER_TOKENS:,})")
+        if self.agents["per_turn"] is not None:
+            lines.append(f"  agents:   a turn starts at most {lim['per_turn']} read-only sub-agents "
+                         f"(at most {AGENTS_PER_TURN})")
+        if lim["per_session"] is not None:
+            lines.append(f"  agents:   a session starts at most {lim['per_session']} sub-agents of either kind")
         if self.persona:
             lines.append("  persona (sent to the model with every request):")
             lines += ["    | " + ln for ln in show_exact(self.persona).splitlines()]
@@ -444,16 +466,33 @@ class Profile:
 def parse_agents(data, path):
     """A profile's "agents" object: ask (every sub-agent asks you first, even on the session's own server),
     endpoints (other blessed endpoints a sub-agent may use without asking) and listed_models (on the session's
-    server, any model it lists may be used without asking, not only the endpoint's model and aliases)."""
+    server, any model it lists may be used without asking, not only the endpoint's model and aliases); and the
+    limits, which can only be set lower than today's: write (false turns delegate_write off), write_minutes and
+    write_tokens (a writing sub-agent's time and tokens), per_turn (read-only sub-agents a turn) and per_session
+    (sub-agents of either kind in a session). A key left out keeps today's limit."""
     if not isinstance(data, dict) or set(data) - set(AGENTS_DEFAULT):
-        raise HoplonError(f"{path}: 'agents' must be an object with 'ask', 'endpoints', 'listed_models' or some "
-                          "of them", EXIT_PROFILE)
+        raise HoplonError(f"{path}: 'agents' must be an object with {', '.join(repr(k) for k in AGENTS_DEFAULT)} or "
+                          "some of them", EXIT_PROFILE)
     ask, endpoints, listed = data.get("ask", False), data.get("endpoints", []), data.get("listed_models", False)
     if not isinstance(ask, bool) or not isinstance(listed, bool):
         raise HoplonError(f"{path}: agents 'ask' and 'listed_models' must be true or false", EXIT_PROFILE)
     if not isinstance(endpoints, list) or not all(isinstance(e, str) and NAME_RE.fullmatch(e) for e in endpoints):
         raise HoplonError(f"{path}: agents 'endpoints' must be a list of endpoint names", EXIT_PROFILE)
-    return {"ask": ask, "endpoints": list(dict.fromkeys(endpoints)), "listed_models": listed}
+    write = data.get("write", True)
+    if not isinstance(write, bool):
+        raise HoplonError(f"{path}: agents 'write' must be true or false", EXIT_PROFILE)
+    ranges = {"write_minutes": (1, WRITER_SECONDS // 60, "minutes"),
+              "write_tokens": (WRITER_TOKENS_MIN, WRITER_TOKENS, "tokens"),
+              "per_turn": (0, AGENTS_PER_TURN, "sub-agents"),
+              "per_session": (1, AGENTS_PER_SESSION_MAX, "sub-agents")}
+    nums = {}
+    for key, (low, high, unit) in ranges.items():
+        v = data.get(key)
+        if key in data and (isinstance(v, bool) or not isinstance(v, int) or not low <= v <= high):
+            raise HoplonError(f"{path}: agents '{key}' must be a whole number of {unit} from {low:,} to {high:,} "
+                              "(a profile can only lower these limits)", EXIT_PROFILE)
+        nums[key] = v
+    return {"ask": ask, "endpoints": list(dict.fromkeys(endpoints)), "listed_models": listed, "write": write, **nums}
 
 
 KINDS = {"endpoint": Endpoint, "profile": Profile}
@@ -1282,3 +1321,54 @@ def reload_profile(e):
     e.profile = obj
     e.session.usage = None          # the system prompt changed
     return later
+
+
+# --------------------------------------------------------------------------
+# What you chose for a project: permission marks you keep, outside the project
+
+PROJECT_CHOICES_DIR = "projects"
+
+
+def project_choices_file(cfg, root):
+    """Where the choices for the project at root are kept: hoplon's own config directory, one small file per project,
+    named from the project's real path. Nothing under the project (what the model's file tools reach, what the
+    sandbox mounts, a work copy) is this file."""
+    key = hashlib.sha256(os.path.realpath(root).encode("utf-8", "surrogateescape")).hexdigest()[:24]
+    return os.path.join(cfg.home, PROJECT_CHOICES_DIR, key + ".json")
+
+
+def parse_project_choices(data):
+    """The choices a saved file holds, checked: {"asked": text or None, "marks": [(path, is_dir, mark)]}. An entry
+    that isn't a path inside the project marked w or r is dropped, not trusted."""
+    marks = []
+    items = data.get("marks") if isinstance(data, dict) else None
+    for it in items if isinstance(items, list) else []:
+        if not (isinstance(it, dict) and it.get("mark") in ("w", "r") and isinstance(it.get("path"), str)):
+            continue
+        try:
+            rel = "/".join(split_rel(it["path"]))
+        except ValueError:
+            continue
+        if rel and not any(m[0] == rel for m in marks):
+            marks.append((rel, it.get("folder") is True, it["mark"]))
+    asked = data.get("asked") if isinstance(data, dict) else None
+    return {"asked": asked if isinstance(asked, str) else None, "marks": marks}
+
+
+def load_project_choices(cfg, root):
+    """(choices, saved): what you kept for this project, and whether a file for it exists. A file that can't be read
+    is an error, so the caller says so instead of asking again over it."""
+    path = project_choices_file(cfg, root)
+    data = read_state_json(path, None)
+    return parse_project_choices(data), data is not None
+
+
+def save_project_choices(cfg, root, choices):
+    """Write the project's choices (as parse_project_choices returns them) privately, replacing the file."""
+    path = project_choices_file(cfg, root)
+    state_directory(cfg.home)
+    ensure_dir(os.path.dirname(path))
+    write_private(path, json.dumps(
+        {"project": os.path.realpath(root), "asked": choices.get("asked"),
+         "marks": [{"path": p, "folder": d, "mark": m} for p, d, m in choices["marks"]]}, indent=2) + "\n")
+    return path

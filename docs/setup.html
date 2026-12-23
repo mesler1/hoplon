@@ -267,6 +267,21 @@
         </div>
         <label for="p-plannerep">Planner endpoint (optional)</label>
         <input type="text" id="p-plannerep" placeholder="the profile's own">
+        <label for="p-work-start">How a work session starts</label>
+        <select id="p-work-start">
+          <option value="">hoplon's default (a temporary tree)</option>
+          <option value="temporary">temporary: a private copy of the folder</option>
+        </select>
+        <div class="hint">These only fill the list you review when a work session starts in a folder that is not a git repository; you can still change it, and nothing starts without your say. Paths are inside the project, one a line: ./ is the whole folder, a trailing / a folder. A path the project does not have is skipped, and a file that looks secret is always left out.</div>
+        <label for="p-work-writable">Writable in the copy (optional, one path a line)</label>
+        <textarea id="p-work-writable" rows="2" placeholder="./"></textarea>
+        <div class="hint">Left empty, hoplon's own default applies: the whole folder starts writable in the copy (only the copy changes, nothing reaches your folder until you merge, and read-only lists still win). Listing paths replaces that default with just those paths.</div>
+        <label class="inline"><input type="checkbox" id="p-work-nowrite"> Nothing writable by default (writes <code>"writable": []</code>: the list starts read-only)</label>
+        <label for="p-work-leave">Left out of the copy (optional, one path a line)</label>
+        <textarea id="p-work-leave" rows="2" placeholder=".venv/"></textarea>
+        <label for="p-work-data">Data folders (optional, one path a line)</label>
+        <textarea id="p-work-data" rows="2" placeholder="data/"></textarea>
+        <div class="hint">Data is kept in the profile but does nothing in this release (kept for a later one).</div>
       </div>
     </section>
     <section class="card">
@@ -276,6 +291,20 @@
       <label for="p-agents-eps">Other endpoints a sub-agent may use without asking (optional, comma-separated)</label>
       <input type="text" id="p-agents-eps">
       <div class="hint">What a sub-agent reads goes to its endpoint, so blessing flags these.</div>
+      <label class="inline"><input type="checkbox" id="p-agents-nowrite"> No writing sub-agents (delegate_write is off)</label>
+      <div class="row">
+        <div><label for="p-agents-wmin">Writing sub-agent's time, minutes (1 to 30, optional)</label>
+          <input type="text" id="p-agents-wmin" inputmode="numeric" placeholder="30"></div>
+        <div><label for="p-agents-wtok">Its tokens (1,000 to 200,000, optional)</label>
+          <input type="text" id="p-agents-wtok" inputmode="numeric" placeholder="200000"></div>
+      </div>
+      <div class="row">
+        <div><label for="p-agents-perturn">Read-only sub-agents a turn (0 to 4, optional)</label>
+          <input type="text" id="p-agents-perturn" inputmode="numeric" placeholder="4"></div>
+        <div><label for="p-agents-persession">Sub-agents a session, of either kind (1 to 100, optional)</label>
+          <input type="text" id="p-agents-persession" inputmode="numeric" placeholder="no limit"></div>
+      </div>
+      <div class="hint">These can only lower the limits, never raise them.</div>
     </section>
   </div>
   <div class="out">
@@ -319,6 +348,9 @@
   "default_work_steps": 20,
   "work_time": [60, 86400],
   "default_work_time": 7200,
+  "work_starts": ["temporary"],
+  "work_paths_max": 200,
+  "agent_limits": {"write_minutes": [1, 30], "write_tokens": [1000, 200000], "per_turn": [0, 4], "per_session": [1, 100]},
   "endpoint_keys": ["aliases", "allow_http", "base_url", "ca_bundle", "context_limit", "description", "headers",
                     "key_env", "key_file", "min_interval", "model", "name", "params", "proxy", "timeout", "vision"],
   "profile_keys": ["agents", "auto_compact", "coding", "description", "edits", "endpoint", "layout", "live_timeout",
@@ -572,12 +604,43 @@ function hoplonCore(R) {
         if (pm) { if (!re("model").test(pm)) errors.push("The planner's model must be a model id or alias"); else p.model = pm; }
         w.planner = p;
       }
+      const start = (f.work_start || "").trim();
+      if (start) {
+        if (!R.work_starts.includes(start)) errors.push(`How a work session starts must be ${R.work_starts.join(" or ")}`);
+        else w.start = start;
+      }
+      for (const [key, field, what, root] of [["writable", "work_writable", "Writable paths", true],
+                                              ["leave_out", "work_leave_out", "Left-out paths", false],
+                                              ["data", "work_data", "Data paths", false]]) {
+        const paths = (f[field] || "").split("\n").map(x => x.trim()).filter(Boolean);
+        if (!paths.length) continue;
+        if (paths.length > R.work_paths_max) { errors.push(`${what}: at most ${R.work_paths_max} paths`); continue; }
+        const bad = paths.find(x => /[\x00-\x1f\x7f]/.test(x) || x.length > 4096 || x[0] === "/" || x[0] === "~"
+                                    || x.split("/").includes(".."));
+        const whole = paths.some(x => x.split("/").every(y => y === "" || y === "."));
+        if (bad !== undefined) errors.push(`${what}: ${JSON.stringify(bad)} must be inside the project (no absolute path, no ..)`);
+        else if (whole && !root) errors.push(`${what} may not name the whole project (./)`);
+        else w[key] = paths;
+      }
+      if (f.work_nowrite && !w.writable) w.writable = [];
       o.work = w;
     }
 
     const eps = list(f.agents_endpoints);
-    if (f.agents_ask || f.agents_listed || eps.length) {
+    const lim = {};
+    for (const [key, field, what] of [["write_minutes", "agents_write_minutes", "A writing sub-agent's time (minutes)"],
+                                      ["write_tokens", "agents_write_tokens", "A writing sub-agent's tokens"],
+                                      ["per_turn", "agents_per_turn", "Sub-agents a turn"],
+                                      ["per_session", "agents_per_session", "Sub-agents a session"]]) {
+      const n = num(f[field]), r = R.agent_limits[key];
+      if (n === null) continue;
+      if (!Number.isInteger(n) || !inRange(n, r)) errors.push(`${what} must be a whole number from ${r[0]} to ${r[1]}`);
+      else lim[key] = n;
+    }
+    if (f.agents_ask || f.agents_listed || f.agents_nowrite || eps.length || Object.keys(lim).length) {
       const a = {};
+      if (f.agents_nowrite) a.write = false;
+      Object.assign(a, lim);
       if (f.agents_ask) a.ask = true;
       if (eps.length) {
         if (!eps.every(e => re("name").test(e))) errors.push("Sub-agent endpoints must be endpoint names");
@@ -600,10 +663,22 @@ function hoplonCore(R) {
     const dir = `~/.config/hoplon/${kind}s`, file = `${dir}/${name || "NAME"}.json`;
     let marker = "HOPLON_JSON";
     while (text.split("\n").includes(marker)) marker += "_";
-    return `mkdir -p ${dir}\n(umask 077; cat > ${file}) <<'${marker}'\n${text}\n${marker}\nhoplon --bless ${file}`;
+    return `(umask 077; mkdir -p ${dir}) && chmod 700 ~/.config/hoplon ${dir}\n(umask 077; cat > ${file}) <<'${marker}'\n${text}\n${marker}\nhoplon --bless ${file}`;
   }
 
-  return {endpoint, profile, shell};
+  // The line that asks a server which models it lists. The address is single-quoted, whatever it holds; the key's
+  // variable is named only if it is a plain name (anything else is an error the form already shows, and nothing
+  // from it reaches the line). "" with no address.
+  function modelCurl(f) {
+    const url = (f.base_url || "").trim().replace(/\/+$/, "");
+    if (!url) return "";
+    const env = (f.key_env || "").trim();
+    const auth = f.key_mode === "env" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(env) ? ` -H "Authorization: Bearer $${env}"` : "";
+    const quoted = "'" + (url + "/models").split("'").join("'\\''") + "'";
+    return `curl -s${auth} ${quoted} | python3 -m json.tool | grep '"id"'`;
+  }
+
+  return {endpoint, profile, shell, modelCurl};
 }
 /* core:end */
 
@@ -675,12 +750,11 @@ if (typeof document !== "undefined") {
   }
 
   function modelHint(f) {
-    const url = (f.base_url || "").trim().replace(/\/+$/, "");
-    if (!url) { $("e-model-hint").textContent = "The model's id, exactly as your server lists it."; return; }
-    const auth = f.key_mode === "env" && f.key_env ? ` -H "Authorization: Bearer $${f.key_env.trim()}"` : "";
+    const line = core.modelCurl(f);
+    if (!line) { $("e-model-hint").textContent = "The model's id, exactly as your server lists it."; return; }
     $("e-model-hint").replaceChildren("To see the ids your server lists: ");
     const c = document.createElement("code");
-    c.textContent = `curl -s${auth} ${url}/models | python3 -m json.tool | grep '"id"'`;
+    c.textContent = line;
     $("e-model-hint").append(c, document.createTextNode(", or run hoplon --new-endpoint, which can list them for you."));
   }
 
@@ -742,6 +816,20 @@ if (typeof document !== "undefined") {
     $("p-minutes").value = w && w.time_limit ? w.time_limit / 60 : "";
     $("p-planner").value = (w && w.planner && w.planner.model) || "";
     $("p-plannerep").value = (w && w.planner && w.planner.endpoint) || "";
+    $("p-work-start").value = (w && w.start) || "";
+    $("p-work-writable").value = ((w && w.writable) || []).join("\n");
+    $("p-work-nowrite").checked = !!(w && Array.isArray(w.writable) && !w.writable.length);
+    $("p-work-leave").value = ((w && w.leave_out) || []).join("\n");
+    $("p-work-data").value = ((w && w.data) || []).join("\n");
+    const ag = p.agents || {};
+    $("p-agents-ask").checked = !!ag.ask;
+    $("p-agents-listed").checked = !!ag.listed_models;
+    $("p-agents-eps").value = (ag.endpoints || []).join(", ");
+    $("p-agents-nowrite").checked = ag.write === false;
+    $("p-agents-wmin").value = ag.write_minutes != null ? ag.write_minutes : "";
+    $("p-agents-wtok").value = ag.write_tokens != null ? ag.write_tokens : "";
+    $("p-agents-perturn").value = ag.per_turn != null ? ag.per_turn : "";
+    $("p-agents-persession").value = ag.per_session != null ? ag.per_session : "";
     if (!$("p-endpoint").value && $("e-name").value) $("p-endpoint").value = $("e-name").value.trim();
     renderProfile();
   }
@@ -756,8 +844,12 @@ if (typeof document !== "undefined") {
       image: $("p-image").value, network: $("p-network").checked, sandbox_timeout: $("p-sbtimeout").value,
       work: $("p-work").checked, test: $("p-test").value, steps: $("p-steps").value, minutes: $("p-minutes").value,
       planner_model: $("p-planner").value, planner_endpoint: $("p-plannerep").value,
+      work_start: $("p-work-start").value, work_writable: $("p-work-writable").value, work_nowrite: $("p-work-nowrite").checked,
+      work_leave_out: $("p-work-leave").value, work_data: $("p-work-data").value,
       agents_ask: $("p-agents-ask").checked, agents_listed: $("p-agents-listed").checked,
-      agents_endpoints: $("p-agents-eps").value
+      agents_endpoints: $("p-agents-eps").value, agents_nowrite: $("p-agents-nowrite").checked,
+      agents_write_minutes: $("p-agents-wmin").value, agents_write_tokens: $("p-agents-wtok").value,
+      agents_per_turn: $("p-agents-perturn").value, agents_per_session: $("p-agents-persession").value
     };
   }
 

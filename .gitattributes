@@ -1,0 +1,3 @@
+tests/audit-box export-ignore
+docs/release-notes-*.md export-ignore
+docs/test-case-*.md export-ignore

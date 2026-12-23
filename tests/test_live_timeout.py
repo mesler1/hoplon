@@ -3,13 +3,17 @@ and reading, the REPL's :run, and the setting in config.json and profiles. hoplo
 
 import json
 import os
+import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 import types
 import unittest
 from unittest import mock
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fakeapi import FakeAPI  # noqa: E402
@@ -43,10 +47,25 @@ class TestRunProgram(unittest.TestCase):
         if not os.path.exists("/usr/bin/setsid") and not os.path.exists("/bin/setsid"):
             self.skipTest("needs setsid")
         with mock.patch.object(G, "LIVE_GRACE", 0.5):
-            rc, out, _, note, took = run("setsid sleep 30 & echo $!; echo done", timeout=10)
-        pid = int(out.split()[0])
-        self.addCleanup(lambda: os.kill(pid, signal.SIGKILL))     # it left our group: ours to clean up here
-        self.assertEqual((rc, out.split()[1], note), (0, "done", ""))
+            # The child writes its own pid ($$ of the sh that becomes the sleep) to a file, and the shell
+            # waits for it before it says done: the real holder of the output, even when setsid forks (then
+            # $! would be setsid's own pid, long gone) and however slowly a loaded machine starts it.
+            tmp = tempfile.mkdtemp(prefix="hoplon-live-test-")
+            self.addCleanup(shutil.rmtree, tmp, True)
+            pidfile = os.path.join(tmp, "pid")
+            rc, out, _, note, took = run(
+                f"setsid sh -c 'echo $$ > {pidfile}.tmp; mv {pidfile}.tmp {pidfile}; exec sleep 30' & "
+                f"for i in $(seq 200); do [ -s {pidfile} ] && break; sleep 0.05; done; echo done", timeout=20)
+        with open(pidfile) as f:
+            pid = int(f.read())
+
+        def reap():
+            try:
+                os.kill(pid, signal.SIGKILL)                      # it left our group: ours to clean up here
+            except ProcessLookupError:
+                pass                                              # already gone is fine
+        self.addCleanup(reap)
+        self.assertEqual((rc, out, note), (0, "done\n", ""))
         self.assertLess(took, 5)
 
     def test_a_command_waiting_for_input_gets_none(self):

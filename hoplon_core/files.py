@@ -87,20 +87,22 @@ def read_only_rules(text, source):
 
 def read_only_match(rules, path):
     """The rule that makes path (relative to the project) read-only, or None. A path is read-only when it or a
-    directory it is in matches, the last matching rule deciding for each, as in .gitignore; the list file itself
-    always is."""
+    directory it is in matches, the last matching rule of each list deciding for that list, as in .gitignore; a ! in
+    one list (say the project's) never cancels another's (the profile's, the project and session marks); the list
+    file itself always is."""
     parts = path.strip("/").split("/")
     if "/".join(parts) == READ_ONLY_FILE:
         return (None, False, READ_ONLY_FILE, "always")
     for n in range(1, len(parts) + 1):
         prefix = "/".join(parts[:n])
         cands = (prefix, prefix + "/")        # whether the last part is a directory isn't known: either counts
-        hit = None
+        last = {}                             # per source: its last matching rule, a ! one meaning not protected
         for rule in rules:
             if any(rule[0].match(c) for c in cands):
-                hit = None if rule[1] else rule
-        if hit:
-            return hit
+                last[rule[3]] = None if rule[1] else rule
+        for hit in last.values():             # a ! exempts only what its own list protects, so the first list to
+            if hit:                           # protect it (the profile's before the project's) names itself
+                return hit
     return None
 
 

@@ -9,6 +9,8 @@ import sys
 import types
 import unittest
 from unittest import mock
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -42,7 +44,7 @@ class TestPatterns(unittest.TestCase):
         self.assertEqual(G.read_only_match([], ".hoplon/read-only")[3], "always")
         self.assertEqual(G.read_only_match(r, "data.csv")[2:], ("*.csv", "t"))
 
-    def test_the_profile_comes_first_so_the_project_can_exempt(self):
+    def test_the_project_exempts_only_its_own_patterns_never_the_profiles(self):
         wd = T.tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, wd, True)
         os.makedirs(os.path.join(wd, ".hoplon"))
@@ -51,7 +53,7 @@ class TestPatterns(unittest.TestCase):
         eng = types.SimpleNamespace(wd=G.Workdir(wd), work=None,
                                     profile=types.SimpleNamespace(read_only=["*.h5"]))
         self.assertIn("your profile: *.h5", G.Gate.read_only_why(eng, "big.h5"))
-        self.assertIsNone(G.Gate.read_only_why(eng, "small.h5"))
+        self.assertIn("your profile: *.h5", G.Gate.read_only_why(eng, "small.h5"))   # the project's ! can't lift it
         self.assertIn(".hoplon/read-only: src/gen/", G.Gate.read_only_why(eng, "src/gen/x.c"))
         self.assertIn("only the user changes it", G.Gate.read_only_why(eng, ".hoplon/read-only"))
         self.assertEqual(G.Gate.read_only_among(eng, ["proj/big.h5", "proj/a.py", "other/big.h5"], "proj"),

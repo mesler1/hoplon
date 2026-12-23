@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Tear the audit box down: stop and remove the container, the image, any volume, and the exported tree, then show
+# that nothing of it is left. Only things named audit-box are touched; anything else podman holds is left alone.
+set -uo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+name=audit-box
+image=localhost/audit-box
+
+podman rm --force --time 2 --volumes "$name" >/dev/null 2>&1
+# the image, and any dangling layers its build left that carry its label
+podman rmi --force "$image:latest" >/dev/null 2>&1
+podman volume ls --quiet --filter "name=$name" | xargs -r podman volume rm --force >/dev/null 2>&1
+rm -rf "$here/.tree"
+
+echo "down: left over (each list should be empty):"
+echo "--- podman ps -a --filter name=$name"
+podman ps -a --filter "name=$name" --format '{{.ID}} {{.Names}} {{.Status}}'
+echo "--- podman images $image"
+podman images --noheading "$image"
+echo "--- podman volume ls --filter name=$name"
+podman volume ls --filter "name=$name" --format '{{.Name}}'
+echo "--- $here/.tree"
+ls -d "$here/.tree" 2>/dev/null
+if [ -n "$(podman ps -a --quiet --filter "name=$name")$(podman images --quiet "$image")$(podman volume ls --quiet --filter "name=$name")" ] \
+   || [ -e "$here/.tree" ]; then
+    echo "down: something is still there" >&2
+    exit 1
+fi
+echo "down: nothing left"

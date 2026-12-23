@@ -34,19 +34,23 @@ jobs:
         run: |
           # The trusted keys come from protected main, not from the tagged commit,
           # so a tag can't bring its own key.
+          # Only a strict hoplon-vX.Y.Z name goes any further (the script checks it too).
+          [[ $TAG =~ ^hoplon-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG"; exit 1; }
           git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
           git fetch --force origin "refs/heads/main:refs/remotes/origin/main"
           git show origin/main:.github/allowed_signers > "$RUNNER_TEMP/allowed_signers"
-          git -c gpg.format=ssh \
-              -c gpg.ssh.allowedSignersFile="$RUNNER_TEMP/allowed_signers" \
-              verify-tag "$TAG"
+          # The checks live in a script so a test can run them (tests/test_release_tag.py).
+          # They run from main's copy, for the same reason as the keys.
+          git show origin/main:.github/release-verify.sh > "$RUNNER_TEMP/release-verify.sh"
+          bash "$RUNNER_TEMP/release-verify.sh" verify "$TAG" "$RUNNER_TEMP/allowed_signers" > "$RUNNER_TEMP/verified"
+          cat "$RUNNER_TEMP/verified" >> "$GITHUB_ENV"
 
       - name: Build release files
         env:
           TAG: ${{ github.ref_name }}
         run: |
           mkdir dist
-          git archive --format=tar.gz --prefix="${TAG}/" -o "dist/${TAG}.tar.gz" "$TAG"
+          git archive --format=tar.gz --prefix="${TAG}/" -o "dist/${TAG}.tar.gz" "$COMMIT"
           (cd dist && sha256sum -- *.tar.gz > SHA256SUMS)
 
       - name: Attest the release files (Sigstore)
@@ -59,5 +63,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          # The tag must still be the object that was verified.
+          git show origin/main:.github/release-verify.sh > "$RUNNER_TEMP/release-verify.sh"
+          bash "$RUNNER_TEMP/release-verify.sh" recheck "$TAG" "$TAGOBJ"
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Hoplon ${TAG#hoplon-v}" --notes-from-tag

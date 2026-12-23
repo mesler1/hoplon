@@ -15,7 +15,7 @@ import queue
 import sys
 
 import palette
-from conversation import A, D, Q, R, STATE_MARK, W, clean, fit, one_row, width
+from conversation import A, D, Q, R, STATE_MARK, W, clean, fit, one_row, width, wrap
 from ipc import Client
 from features import tui_setting
 from panelkit import SCROLL_KEYS, WHEEL_DOWN, WHEEL_UP, Scroll
@@ -37,6 +37,93 @@ def bar(used, limit, w):
     full = round(frac * n)
     role = R if frac >= 0.9 else W if frac >= 0.75 else D
     return [("█" * full, role), ("░" * (n - full), Q), (f" {100 * frac:3.0f}% {used / 1000:.1f}k/{limit / 1000:.0f}k", "")]
+
+
+# An agent's state as the agents tree shows it: its mark, its words, and the role it is drawn in.
+AGENT_STATE = {"idle": ("·", "idle", Q), "running": ("●", "working", A), "waiting": ("▲", "WAITING FOR YOU", R),
+               "done": ("✓", "done", D), "limit": ("✓", "done, at its limit", W), "stopped": ("■", "stopped", W),
+               "error": ("✗", "failed", R)}
+
+
+def writer_end_lines(r, pad, w):
+    """What a writing sub-agent's row says about its branch and copy: while it works, the branch it writes to (not yet
+    yours to merge); once it ended, the branch it left (:merge takes it), or that it left none, and where its copy was
+    kept when ending it failed. A branch is shown as kept only on an event that says the run ended."""
+    branch = one_row(str(r["branch"])) if isinstance(r.get("branch"), str) and r["branch"] else None
+    state, out = r.get("state"), []
+
+    def say(text, role):        # whole, on as many rows as it needs: a path cut short would hide where the work is
+        out.extend([(pad, ""), (ln, role)] for ln in wrap(text, max(w - width(pad), 8)))
+    if state == "running":
+        if branch:
+            say(f"writing to branch {branch} until it ends", Q)
+        return out
+    if state not in ("waiting", "done", "limit", "stopped", "error") or (state == "waiting" and r.get("step") is None):
+        return out
+    if r.get("unseen"):         # hoplon never said how its work session ended: nothing is claimed either way
+        say("hoplon didn't say how its work session ended: look for its branch and copy in /leftovers and git", W)
+        return out
+    if branch:
+        say(f"branch {branch} · /merge {branch}", D)
+    elif not r.get("copy"):
+        say("no branch: nothing it did was kept", Q)
+    if r.get("copy"):
+        say("▲ copy kept at " + one_row(str(r["copy"])) + " · /leftovers", R)
+    return out
+
+
+def agent_lines(rows, w, owners=None):
+    """The agents tree as lines of segments: the main agent, then each sub-agent under it. Each shows its state, time,
+    steps and tokens; its task; its model and endpoint; and what it is doing now, or how it ended. Finished
+    ones stay. What an agent is doing comes from hoplon's own events, so it is labelled as hoplon's view. owners, a
+    list given to be filled, gets for each line the id of the agent whose it is (None for the closing line): a click
+    on any of them picks that agent."""
+    out = []
+    for r in rows:
+        mark_from = len(out)
+        sub = bool(r.get("parent"))
+        mark, word, role = AGENT_STATE.get(r.get("state"), ("?", clean(str(r.get("state"))), Q))
+        writer = r.get("kind") == "agent_write"
+        asked = [one_row(str(a)) for a in r["asked"]] if isinstance(r.get("asked"), list) else []
+        if r.get("state") == "waiting" and r.get("step") is not None:
+            word = "ENDED, NEEDS YOU"      # its own event says it ended asking for something: it isn't waiting to go on
+        pad = "    " if sub else "  "
+        stats = ""
+        if sub:
+            tok = r.get("tokens") if isinstance(r.get("tokens"), int) else 0
+            stats = (f" {r.get('secs', 0)}s · {r.get('step') or 0}/{r.get('max_steps') or '?'} · "
+                     f"{tok / 1000:.1f}k tok" if tok >= 1000 else
+                     f" {r.get('secs', 0)}s · {r.get('step') or 0}/{r.get('max_steps') or '?'} · {tok} tok")
+        head = f"{'└ ' if sub else ''}{mark} {one_row(str(r.get('id', '?')))} · {word}"
+        if width(head) + width(stats) <= w:
+            out.append([(head, role), (stats, Q)])
+        else:       # a narrow panel: the state is never cut short for the numbers; they go on a row of their own
+            out.append([(fit(head, w), role)])
+            out.append([(pad, ""), (fit(stats.strip(), w - width(pad)), Q)])
+        if r.get("task"):
+            out.append([(pad, ""), (fit(one_row(str(r["task"])), w - width(pad)), "")])
+        if r.get("model") or r.get("endpoint"):
+            out.append([(pad, ""), (fit(f"{one_row(str(r.get('model') or '?'))} on "
+                                         f"{one_row(str(r.get('endpoint') or '?'))}"
+                                         + (" · writes" if writer else ""), w - width(pad)), Q)])
+        if r.get("state") == "waiting" and asked:
+            out.extend([(pad, ""), (ln, R)] for ln in wrap("it asked for: " + "; ".join(asked), max(w - width(pad), 8)))
+        elif r.get("state") in ("running", "waiting", "idle") and r.get("doing"):
+            out.append([(pad, ""), (fit("now: " + one_row(str(r["doing"])), w - width(pad)),
+                                     R if r["state"] == "waiting" else "")])
+        elif r.get("state") in ("done", "limit", "stopped", "error"):
+            how = {"done": "reported", "limit": "reported at its limit"}.get(r["state"]) \
+                or (one_row(str(r["why"])) if r.get("why") else "stopped") if r["state"] != "error" else \
+                "failed" + (f": {one_row(str(r['error']))}" if r.get("error") else "")
+            out.extend([(pad, ""), (ln, role)] for ln in wrap("ended: " + how, max(w - width(pad), 8)))
+        if writer and sub:
+            out += writer_end_lines(r, pad, w)
+        if owners is not None:
+            owners.extend([str(r.get("id"))] * (len(out) - mark_from))
+    out.append([(fit("seen by hoplon, not told by the agent", w), Q)])
+    if owners is not None:
+        owners.append(None)
+    return out
 
 
 def view(st, w, sel, folded=()):
@@ -162,6 +249,21 @@ def view(st, w, sel, folded=()):
         for line in (work.get("items") or [])[:14]:
             add([(fit(one_row(line), w), D if str(line).startswith("✓") else Q)])
         add([("/work end stops it", Q)])
+    agents = st.get("agents")
+    if agents and any(r.get("parent") for r in agents):      # nothing else is running while the main agent is alone
+        head("AGENTS")
+        owners = []
+        for segs, who in zip(agent_lines(agents, w, owners), owners):
+            add(segs, ("agent", who) if who else None)
+        add([(fit("click an agent to see its files · the main agent, yours", w), Q)])
+    merges = [x for x in st.get("merges") or [] if isinstance(x, dict) and isinstance(x.get("branch"), str)]
+    if merges:
+        head("WAITING TO MERGE")
+        for x in merges[:12]:
+            add([(fit(one_row(x["branch"]) + (f" · from {one_row(str(x['by']))}" if x.get("by") else ""), w), W)])
+        if len(merges) > 12:
+            add([(f"  … {len(merges) - 12} more (/merge lists them)", Q)])
+        add([(fit("/merge BRANCH merges one · /merge diff BRANCH looks first", w), Q)])
     edits = st.get("edits") or {}
     if edits.get("mode") == "approved-files":
         head("EDITS")
@@ -331,6 +433,8 @@ class Panel:
             return
         if what == "coding":
             ok = self.request({"type": "coding", "on": not st.get("coding")})
+        elif isinstance(what, tuple) and what[0] == "agent" and isinstance(what[1], str):
+            ok = self.request({"type": "show_files", "agent": what[1]})
         elif isinstance(what, tuple) and what[0] == "cmd" and type(what[1]) is int:
             ok = self.request({"type": "command", "n": what[1]})
         elif isinstance(what, int) and what < len(self.skills()):

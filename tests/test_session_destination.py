@@ -3,6 +3,10 @@
 import json
 import os
 import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 from test_hoplon import FakeAPI, SCRIPT, Tmp, bless_path, make_home, reply
 

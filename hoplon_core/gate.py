@@ -37,6 +37,45 @@ def parse_plan(args):
     return {"goal": goal, "steps": out, "reason": goal}
 
 
+def clean_check(c):
+    """One check command, as a work plan item or a writing sub-agent's plan names it: one non-empty line of text."""
+    if not isinstance(c, str):
+        raise ValueError("each check must be a command string")
+    c = plain_text(c).strip()
+    if not c or len(c.splitlines()) != 1 or "\t" in c or "\x00" in c:
+        raise ValueError("each check must be one non-empty line")
+    if len(c) > WORK_CHECK_MAX:
+        raise ValueError(f"each check must be at most {WORK_CHECK_MAX} characters")
+    return c
+
+
+def parse_write_list(lines, is_dir_on_disk=lambda rel: None):
+    """A writing sub-agent's list, in the terms a work session's list uses: each line a mark (w writable, r read-only,
+    - left out) and one path, a folder ending in /. Returns [(mark, rel, is_dir)] and the lines as the list writes
+    them. Raises ValueError for a line it can't use, so nothing starts from a list it misread. is_dir_on_disk: for
+    a path without a trailing /, whether it is a folder there now (True), a file (False) or not there (None)."""
+    if not isinstance(lines, list) or not 1 <= len(lines) <= WRITER_LIST_MAX or not all(isinstance(x, str) for x in lines):
+        raise ValueError(f"list must be 1 to {WRITER_LIST_MAX} lines, each a mark (w, r or -) and a path")
+    rules, shown = [], []
+    for n, line in enumerate(lines, 1):
+        try:
+            words = shlex.split(line)
+        except ValueError as e:
+            raise ValueError(f"list line {n}: {e}") from None
+        if len(words) != 2 or words[0] not in ("w", "r", "-"):
+            raise ValueError(f"list line {n}: expected a mark (w, r or -) and one path, got {show_exact(line.strip())}")
+        mark, path = words
+        parts = split_rel(path)
+        rel = "/".join(parts)
+        is_dir = path.endswith("/") or not parts or bool(is_dir_on_disk(rel))
+        if is_dir_on_disk(rel) is False and path.endswith("/"):
+            raise ValueError(f"list line {n}: {show_exact(path)} is a file, not a folder")
+        if (mark, rel, is_dir) not in rules:
+            rules.append((mark, rel, is_dir))
+            shown.append(f"{mark} {list_path(rel, is_dir)}")
+    return rules, shown
+
+
 def plan_text(plan):
     """The approved plan for the model: each step, whether it is approved, and how far it has got."""
     lines = [f"Goal: {plan['goal']}"]
@@ -169,6 +208,7 @@ PROPOSAL_KINDS = {k.name: k for k in (       # every kind of proposal there is; 
     Kind("write", "write_file", "build_write", "perform_file", "edit", ("work_copy", "approved_file")),
     Kind("edit", "edit_file", "build_edit", "perform_file", "edit", ("work_copy", "approved_file")),
     Kind("delete", "delete_file", "build_delete", "perform_file", "edit", ("work_copy",)),
+    Kind("allow", None, "build_allow", "perform_allow", origin=None),    # made by the file tools, never called
     Kind("plan", "propose_plan", "build_plan", "perform_plan", answered=True),
     Kind("work_plan", "propose_work_plan", "build_work_plan", "perform_work_plan"),
     Kind("finish", "finish_item", "build_finish", "perform_finish", rules=("work_step",)),
@@ -179,6 +219,7 @@ PROPOSAL_KINDS = {k.name: k for k in (       # every kind of proposal there is; 
     Kind("memory", "propose_memory", "build_memory", "perform_memory", "edit", ("work_defer",)),
     Kind("agent", "delegate", "build_agent", "perform_agent", "model", ("agent_same_server", "agent_endpoint"),
          bulk=True),
+    Kind("agent_write", "delegate_write", "build_agent_write", "perform_agent_write", "model"),     # no rule: only you
     Kind("external", None, "build_external", "perform_external", bulk=True, answered=True, origin=None),
     Kind("tool", None, "build_tool", "perform_tool", "tool", ("plain_tool", "blessed_auto"), bulk=True,
          origin="tool_set"),
@@ -195,9 +236,29 @@ UNOFFERED = {"propose_work_plan": "is only available in a work session",
              "read_memory": "no blessed memories are available to read",
              "propose_memory": "is not available in non-interactive mode",
              "delegate": "is not available now: it needs coding mode and someone there, outside a work session, "
-                         f"and a turn starts at most {AGENTS_PER_TURN} sub-agents; a sub-agent can't start one",
+                         "and a turn starts only so many sub-agents (the profile's per_turn); a sub-agent can't start one",
+             "delegate_write": "is not available now: it needs coding mode, someone there and a profile with a "
+                               "sandbox, and it is never offered inside a work session or to a sub-agent",
              "suggest_skills": "is not available now: no skill is left to suggest (each one is on, or the user "
                                "declined it), or nobody is there to answer"}
+
+
+class CapReached(ValueError):
+    """A sub-agent refused because a limit is reached or the profile turned it off: the message names the limit and its
+    number, and the refusal never asks the user. cap: the profile key (per_turn, per_session or write); limit: its number."""
+
+    def __init__(self, msg, cap, limit):
+        super().__init__(msg)
+        self.cap, self.limit = cap, limit
+
+
+class NotWritable(ValueError):
+    """A write refused only because the work session's list doesn't mark the path w: the one refusal the user may
+    undo, so the file tools ask them (an allow proposal) instead of just refusing. path: as the model gave it."""
+
+    def __init__(self, msg, path):
+        super().__init__(msg)
+        self.path = path
 
 
 class Halted(Exception):
@@ -569,11 +630,14 @@ class Gate:
             if kind is None:
                 raise ValueError(f"unknown tool '{name}'")
             if name not in {t["function"]["name"] for t in self.tools()}:     # a tool not offered at this point
-                raise ValueError(f"{name} {UNOFFERED.get(name, 'is not available now')}")
+                raise Gate.cap_reached(self, name) or ValueError(f"{name} {UNOFFERED.get(name, 'is not available now')}")
             return getattr(Gate, kind.build)(self, pid, tc["id"], args, reason, name)
         except (ValueError, OSError) as e:
             p = Proposal(pid, "invalid", tc["id"], tool=name)
             p.error = str(e)
+            if isinstance(e, CapReached):       # logged as every refusal of a sub-agent is; nobody was asked
+                self.audit.log("decision", id=pid, decision="decline", by="agent_refused", tool=name, cap=e.cap,
+                               limit=e.limit, **({"agent": self.agent} if getattr(self, "agent", None) else {}))
             if isinstance(e, (DiskError, OSError)):
                 try:
                     parts = split_rel(args.get("path", "."))
@@ -632,7 +696,31 @@ class Gate:
                 raise ValueError(f"the user declined or switched off skill {n}; don't suggest it again unless they ask")
         return Proposal(pid, "skills", call_id, names=names, about=[index[n] for n in names], reason=reason)
 
+    def cap_reached(self, name):
+        """A CapReached for delegate or delegate_write when the profile's limits forbid starting one now, else None.
+        Nothing here asks the user: a limit reached is a refusal. (One writing sub-agent a turn is not the profile's
+        to change: writer_refusal says it.)"""
+        if name not in ("delegate", "delegate_write") or getattr(self, "agent", None):
+            return None
+        lim = agent_limits(self.profile.agents if self.profile else AGENTS_DEFAULT)
+        if name == "delegate_write" and not lim["write"]:
+            return CapReached("delegate_write is not available now: this profile turned writing sub-agents off "
+                              "(agents 'write' is false)", "write", 0)
+        n = lim["per_session"]
+        if n is not None and self.agents_started >= n:
+            return CapReached(f"{name} is not available now: the profile's per_session limit is reached "
+                              f"({self.agents_started} sub-agents started this session, at most {n} in all)",
+                              "per_session", n)
+        if name == "delegate" and self.agents_this_turn >= lim["per_turn"]:
+            return CapReached(f"delegate is not available now: the profile's per_turn limit is reached "
+                              f"({self.agents_this_turn} sub-agents started this turn, at most {lim['per_turn']} a turn)",
+                              "per_turn", lim["per_turn"])
+        return None
+
     def build_agent(self, pid, call_id, args, reason, name):
+        hit = Gate.cap_reached(self, "delegate")
+        if hit:
+            raise hit
         task = args.get("task")
         if not isinstance(task, str) or not task.strip():
             raise ValueError("task is required: everything the sub-agent needs to know, as it sees nothing else")
@@ -640,9 +728,101 @@ class Gate:
             raise ValueError(f"task is {len(task)} characters; at most {AGENT_TASK_MAX}")
         ep, client, same, listed = self.agent_target(args.get("endpoint"), args.get("model"))
         self.agents_this_turn += 1      # counted when asked for, so one reply can't ask for more than a turn allows
+        self.agents_started += 1        # likewise for the session; a decline gives it back
         return Proposal(pid, "agent", call_id, task=task, endpoint=ep.name, base_url=ep.base_url,
                         model=ep.shown_model(), same_server=same, listed_model=listed, reason=reason,
                         _target=(ep, client))
+
+    def writer_refusal(self, changes):
+        """Why a writing sub-agent can't start now, in plain words for the model, or None: checked before the user is
+        asked, and again when it starts. changes: checkout_changes of the working directory (None: no git repository)."""
+        if self.agent:
+            return "a sub-agent can't start another"
+        if self.work:
+            return ("a writing sub-agent can't start inside a work session (the session's own copy is where its work "
+                    "happens): do the work here, or ask the user to end the session first")
+        if not self.box:
+            return "a writing sub-agent runs its checks in the sandbox, and this profile has none"
+        if self.box.network:
+            return ("the sandbox's network is on, and a writing sub-agent's commands run offline: ask the user to turn "
+                    "it off first (:network off)")
+        if self.writers_this_turn:
+            return ("a writing sub-agent was already started this turn: one at a time, and one per turn. Wait for "
+                    "its report, and start the next in your next turn")
+        if changes:
+            return (f"the checkout has uncommitted changes ({len(changes)} file{'s' if len(changes) != 1 else ''}): "
+                    "ask the user to commit them first, so the sub-agent starts from what they have")
+        return None
+
+    def build_agent_write(self, pid, call_id, args, reason, name):
+        hit = Gate.cap_reached(self, "delegate_write")
+        if hit:
+            raise hit
+        try:
+            changes = checkout_changes(os.getcwd())
+        except HoplonError as e:
+            raise ValueError(f"git could not say whether the checkout has uncommitted changes: {e}") from None
+        why = Gate.writer_refusal(self, changes)
+        if why:
+            raise ValueError(why)
+        task = args.get("task")
+        if not isinstance(task, str) or not task.strip():
+            raise ValueError("task is required: everything the sub-agent needs to know, as it sees nothing else")
+        if len(task) > AGENT_TASK_MAX:
+            raise ValueError(f"task is {len(task)} characters; at most {AGENT_TASK_MAX}")
+
+        def dir_on_disk(rel):
+            st = self.wd.stat(rel or ".")
+            return None if st is None else stat.S_ISDIR(st.st_mode)
+        rules, listed = parse_write_list(args.get("list"), dir_on_disk)
+        in_git = changes is not None
+        for mark, rel, is_dir in rules:
+            line = f"{mark} {list_path(rel, is_dir)}"
+            if mark == "-" and in_git:
+                raise ValueError(f"'{line}': a git checkout is copied whole, from its last commit, so only a folder "
+                                 "that isn't in a git repository can leave paths out; mark paths w or r")
+            blocked = Gate.allow_blocked(self, rel) if mark == "w" else None
+            if blocked:
+                raise ValueError(f"'{line}': no agent may write that: {blocked}")
+        if not any(m == "w" for m, _, _ in rules):
+            raise ValueError("the list marks nothing w: name the files and folders the sub-agent may write")
+        raw = args.get("checks")
+        if raw is None:
+            raw = []
+        if not isinstance(raw, list) or len(raw) > WRITER_CHECKS_MAX:
+            raise ValueError(f"checks must be a list of at most {WRITER_CHECKS_MAX} commands")
+        checks = [clean_check(c) for c in raw]
+        work = self.profile.work if self.profile and self.profile.work else None
+        test = work["test"] if work else None
+        if not checks and not test:
+            raise ValueError("name at least one check, a command that must pass before the work counts: this profile "
+                             "has no test command of its own")
+        ep, client, same, listed_model = self.agent_target(args.get("endpoint"), args.get("model"))
+        steps = work["steps_per_item"] if work else WORK_STEPS
+        lim = agent_limits(self.profile.agents if self.profile else AGENTS_DEFAULT)     # what will really apply
+        seconds, max_tokens = lim["write_seconds"], lim["write_tokens"]
+        self.agents_started += 1
+        self.writers_this_turn += 1     # counted when asked for, so one reply can't ask for two; a decline gives it back
+        card = ["task:", *plain_text(task).strip().splitlines(),
+                "may write: " + (", ".join(list_path(r, d) for m, r, d in rules if m == "w")),
+                "read-only: everything else" + (", but " + ", ".join(list_path(r, d) for m, r, d in rules if m == "-")
+                                                + " is left out" if any(m == "-" for m, _, _ in rules) else ""),
+                "checks: " + ("; ".join(([f"the profile's test ({test})"] if test else []) + checks)),
+                f"limits: {steps} steps, {seconds // 60} minutes, {max_tokens:,} tokens; offline",
+                f"runs on: {ep.shown_model()} at {ep.base_url}",
+                "works on a private copy, on its own branch " + ("(a temporary tree: your folder isn't a git repository)"
+                                                                 if not in_git else "of your repository")
+                + "; nothing reaches your files until you :merge it"]
+        return Proposal(pid, "agent_write", call_id, task=task, list=listed, checks=checks, test=test, steps=steps,
+                        seconds=seconds, max_tokens=max_tokens, endpoint=ep.name, base_url=ep.base_url,
+                        model=ep.shown_model(), same_server=same, listed_model=listed_model,
+                        where="git" if in_git else "folder", reason="\n".join(card), model_says=reason,
+                        _target=(ep, client))
+
+    def perform_agent_write(self, p):
+        """Run the writing sub-agent the user approved (Engine.run_agent, writes): what the model is told is its
+        report, and the branch the work is on."""
+        return self.run_agent(p, writes=True)
 
     def build_sandbox(self, pid, call_id, args, reason, name):
         cmd = args.get("command")
@@ -682,12 +862,101 @@ class Gate:
                              "use propose_memory instead")
         if getattr(self, "work", None) and ".git" in parts:
             raise ValueError("in a work session, nothing under .git can be written: hoplon keeps the copy's git")
-        scratch = getattr(getattr(self, "work", None), "scratch", None)
+        work = getattr(self, "work", None)
+        scratch = getattr(work, "scratch", None) or getattr(work, "listed", None)     # a temporary tree's list, or a writing sub-agent's
         if scratch and not scratch.writable("/".join(parts)):
             writable = [p or "./" for m, p, _ in scratch.rules if m == "w"]
-            raise ValueError(f"{path} is read-only in this work session: the user marked only "
-                             + (", ".join(writable) if writable else "nothing") + " writable. Leave it as it is, "
-                             "and say in your notes if it needs changing")
+            raise NotWritable(f"{path} is read-only in this work session: the user marked only "
+                              + (", ".join(writable) if writable else "nothing") + " writable. Only the user can "
+                              "allow it (they are asked when it can be, or can type /work allow PATH). Leave it as "
+                              "it is, say in your notes what needs changing, and don't suggest ending the session",
+                              path)
+
+    def allow_blocked(self, path):
+        """Why the user can't make this path writable, or None if they can: what is held to its own rules in a work
+        session (memory files, .git, hidden and secret-looking names, pyvenv.cfg, the read-only list) is never
+        offered, and no list line changes that."""
+        if not (split_rel(path) if path else []):
+            return None                 # the folder itself
+        return writable_blocked(path) or Gate.read_only_why(self, path)
+
+    def allow_secret(self, rel):
+        """Why the user can't make this file writable though its name is fine, or None: its contents look secret (and
+        you have not marked it as holding none), so a change to it asks even in a work copy and a new version is never
+        copied back: a list line that said otherwise would only mislead. A folder, a file that isn't there, and one
+        the gate can't check have no such reason: what they hold is still checked at each write. The file looked at is
+        your own, not the copy's: a snapshot leaves such a file out, so the copy has nothing of it to check."""
+        w = getattr(self, "work", None)
+        home = w.home if w else self.wd
+        st = home.stat(rel) if rel else None
+        if st is None or not stat.S_ISREG(st.st_mode) or not Gate.write_scan(self, rel, wd=home):
+            return None
+        return ("its contents look like they hold secrets, so a work copy always asks about a change to it and never "
+                "copies it back; if it holds none, mark it as holding none (:not_secret) first")
+
+    def allow_card(self, pid, call_id, name, args, reason, err):
+        """A write the list alone refused: a proposal asking the user whether to allow it, or the refusal when they
+        can't be asked here (nobody to answer) or it may not be offered (allow_blocked, the read-only list)."""
+        path = err.path
+        Gate.refuse_read_only(self, path)       # the read-only list is checked first, whatever the list says
+        why = Gate.allow_blocked(self, path)
+        if why:
+            raise ValueError(f"{path} is read-only in this work session, and the user can't allow it either: {why}. "
+                             "Leave it as it is, say in your notes what needs changing, and don't suggest ending "
+                             "the session")
+        if not self.ui.performs:
+            raise ValueError(str(err))
+        if Gate.allow_secret(self, path):       # the model is not told why: it can't read this file
+            raise ValueError(f"{path} is read-only in this work session, and the user can't allow it either. "
+                             "Leave it as it is, say in your notes what needs changing, and don't suggest ending "
+                             "the session")
+        parts = split_rel(path)
+        if name in ("edit_file", "delete_file") and self.wd.stat(path) is None:
+            raise ValueError(f"{path} doesn't exist")
+        folder = "/".join(parts[:-1])
+        if Gate.allow_blocked(self, folder):
+            folder = None           # the file may be offered, its folder may not
+        return Proposal(pid, "allow", call_id, path=path, tool=name, reason=reason,
+                        _asks=f"{path} is read-only in this work session and stays so: leave it as it is, say in "
+                              "your notes what needs changing, and don't suggest ending the session; the user can "
+                              "still allow it later",
+                        folder=None if folder is None else (folder + "/" if folder else "./"),
+                        writable=(self.work.scratch or self.work.listed).writable_paths(), _file="/".join(parts),
+                        _dir=folder, _call=(name, args))
+
+    def allow_path(self, path, folder=False, source=":work allow", id=None):
+        """The user makes a file, or a folder and what is under it, writable for the rest of the work session (the
+        list can only grow by this, and only the user calls it: a card they accept, or :work allow). Returns the
+        path as the list writes it. Raises HoplonError if nothing can be allowed, or the path may not be."""
+        w = getattr(self, "work", None)
+        if not w or not w.scratch:
+            raise HoplonError("no work session in a temporary tree is on: only one has a list of writable paths",
+                              EXIT_USAGE, "work_allow")
+        try:
+            parts = split_rel(path)
+        except ValueError as e:
+            raise HoplonError(f"{show_exact(path)}: {e}", EXIT_USAGE, "work_allow") from None
+        rel = "/".join(parts)
+        why = Gate.allow_blocked(self, rel)
+        if why:
+            raise HoplonError(f"{show_exact(path)} can't be allowed: {why}", EXIT_USAGE, "work_allow")
+        why = Gate.allow_secret(self, rel)
+        if why:
+            raise HoplonError(f"{show_exact(path)} can't be allowed: {why}", EXIT_USAGE, "work_allow")
+        st = self.wd.stat(rel) if parts else self.wd.stat(".")
+        is_dir = folder or not parts or (st is not None and stat.S_ISDIR(st.st_mode))
+        if st is None and len(parts) > 1:           # not there yet: its folder has to be
+            above = self.wd.stat("/".join(parts[:-1]))
+            if above is None or not stat.S_ISDIR(above.st_mode):
+                raise HoplonError(f"{show_exact(path)}: there is no such folder in the copy", EXIT_USAGE, "work_allow")
+        if st is not None and not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+            raise HoplonError(f"{show_exact(path)} is not a regular file or a folder", EXIT_USAGE, "work_allow")
+        w.scratch.allow(rel, is_dir)
+        listed = w.scratch.writable_paths()
+        self.audit.log("work_allow", path=rel or ".", scope="folder" if is_dir else "file", by="user", source=source,
+                       writable=listed, **({"id": id} if id else {}))
+        self.ui.work({"state": "allowed", **w.info(), "allowed": ("./" if not rel else rel + ("/" if is_dir else ""))})
+        return rel + "/" if is_dir and rel else ("./" if not rel else rel)
 
     def git_note(self, path, state, previous, fields):
         """Before an edit to a real file, is its current version in git? fields["git"] is "save" (approving saves it
@@ -794,8 +1063,8 @@ class Gate:
             self.own_writes[key] = hashlib.sha256(content.encode("utf-8")).hexdigest()
 
     def read_only_rules(self):
-        """The user's read-only list: the profile's read_only, then the project's .hoplon/read-only (so the project's
-        can exempt one with !). In a work session, the list is the real project's, not the copy's."""
+        """The user's read-only list: the profile's read_only, then the project's .hoplon/read-only (whose ! exempts only the
+        project's own patterns: read_only_match decides each list apart). In a work session, the list is the real project's, not the copy's."""
         w = getattr(self, "work", None)
         wd = w.home if w else getattr(self, "wd", None)
         listed = getattr(getattr(self, "profile", None), "read_only", None)
@@ -805,6 +1074,12 @@ class Gate:
                 rules += read_only_rules(wd.read(READ_ONLY_FILE), READ_ONLY_FILE)
             except (ValueError, OSError):
                 pass
+        for rel, is_dir, mark in getattr(self, "project_marks", ()):    # what you kept read-only for this project
+            if mark == "r":
+                rules.append((re.compile(re.escape(rel) + r"/?\Z"), False, rel + "/" if is_dir else rel,
+                              "this project"))
+        for rel, is_dir in getattr(self, "session_marks", ()):      # what you marked read-only here, for this session
+            rules.append((re.compile(re.escape(rel) + r"/?\Z"), False, rel + "/" if is_dir else rel, "this session"))
         return rules
 
     def read_only_why(self, path):
@@ -852,6 +1127,304 @@ class Gate:
                            source=source)
         return pattern
 
+    # -- the permissions screen: the rules in force, and the one place you change them for this session
+
+    HIDDEN_KINDS = ["names starting with a dot", "names that look secret (id_rsa, *.key, .env and the like)",
+                    ".hoplon/memory", ".git in a work copy", "a pyvenv.cfg"]
+
+    CONTENT_SECRET = ("files whose contents look secret (marked !): reading one asks, an edit to it asks even in a work "
+                      "copy, and a work copy's version is never copied back; mark it as holding none to lift that")
+
+    def permissions_info(self):
+        """The rules in force as the gate holds them, never a copy: for your folder, and for the work copy when a
+        session is on, what is writable, read-only, hidden and data; and the commands and edits settings. Each
+        writable path says where it comes from in writable_from (hoplon's default, this project, this session, or the
+        list the session started with), each read-only rule in its source, and project lists what you kept."""
+        read_only = [{"pattern": r[2], "source": r[3]} for r in Gate.read_only_rules(self)]
+        w = getattr(self, "work", None)
+        listed = w and (w.scratch or w.listed)
+        places = [{"place": "folder", "label": "your folder", "writable": ["./"], "asks": True,
+                   "writable_from": [{"path": "./", "source": "hoplon's default"}]}]
+        if w:
+            paths = listed.writable_paths() if listed else ["./"]
+            places.append({"place": "work_copy", "label": f"work copy ({w.tree.branch})", "writable": paths,
+                           "asks": False, "writable_from": [{"path": x, "source": Gate.writable_source(self, x, w)}
+                                                            for x in paths]})
+        for pl in places:
+            pl.update(read_only=read_only, hidden=list(self.HIDDEN_KINDS), data=[], content_secret=self.CONTENT_SECRET)
+        box = getattr(self, "box", None)
+        commands = {"sandboxed": bool(box and not box.problem()), "runs_itself": self.can_run(),
+                    "offline": None if not box else not box.network,
+                    "engine": (box.engine or box.conf["engine"]) if box else None}
+        prof = Gate.profile_work(self)
+        profile = [{"path": x, "mark": m, "source": "your profile",
+                    **({"effect": "does nothing in this release (kept for a later one)"} if m == "d" else {})}
+                   for m, key in (("w", "writable"), ("-", "leave_out"), ("d", "data")) for x in prof.get(key) or ()]
+        saved = [{"path": list_path(p, d), "mark": m, "source": "this project"}
+                 for p, d, m in getattr(self, "project_marks", ())]
+        saved += [{"path": list_path(p, d), "mark": m, "source": "this project", "ignored": why}
+                  for p, d, m, why in getattr(self, "project_ignored", ())]
+        return {"files": places, "commands": commands, "edits": self.edits_info(),
+                "profile": profile,
+                "project": {"saved": saved, "can_keep": Gate.can_keep(self),
+                            "first_time": Gate.first_ask_due(self)},
+                "own": "commands you run yourself (the shell, !) are not held to these rules"}
+
+    def writable_source(self, path, w):
+        """Where a writable path in the work copy comes from: this project (you kept it), this session (you allowed
+        it after the session started), or the list the session started with."""
+        if not w.scratch:
+            return "the plan you approved"
+        rel = "" if path in ("./", ".") else path.rstrip("/")
+        started = {p for p in ((w.setup or {}).get("writable") or [])}
+        if rel not in started:
+            return "this session"
+        if any(p == rel and m == "w" for p, _, m in getattr(self, "project_marks", ())):
+            return "this project"
+        if any(work_path(x)[0] == rel for x in Gate.profile_work(self).get("writable") or ()):
+            return "your profile"
+        if rel == "" and Gate.profile_work(self).get("writable") is None and not Gate.project_writable(self):
+            return "hoplon's default"
+        return "the list the session started with"
+
+    # -- what you keep for this project: outside the project, so nothing in it (a tool, the sandbox, a work copy) can
+    #    read or change it; loaded at startup into the rules the gate reads (read_only_rules, the start list)
+
+    def can_keep(self):
+        return getattr(self, "cfg", None) is not None and getattr(self, "project_home", None) is not None
+
+    def project_load(self):
+        """At startup: what you kept for this project. A kept r joins the read-only rules. A kept w is used only if
+        it could be made writable now (allow_blocked: hidden and secret-looking names, .git, memory files, a
+        pyvenv.cfg, and what the read-only lists hold, this project's kept ones included): otherwise it is refused
+        here and said so, and stays in the file for you to see and remove."""
+        self.project_marks, self.project_ignored, self.project_asked, self.project_saved = [], [], None, False
+        self.project_home = os.path.realpath(self.wd.root)
+        cfg = getattr(self, "cfg", None)
+        if cfg is None:
+            return
+        try:
+            choices, self.project_saved = load_project_choices(cfg, self.project_home)
+        except HoplonError as err:
+            self.project_saved = True           # there is a file: not asked again over it, and not used
+            self.ui.notice(f"the permissions you kept for this project can't be read, so none apply: {err}")
+            return
+        self.project_asked = choices["asked"]
+        self.project_marks = [m for m in choices["marks"] if m[2] == "r"]
+        for rel, is_dir, mark in choices["marks"]:
+            if mark != "w":
+                continue
+            why = Gate.allow_blocked(self, rel)
+            if why:
+                self.project_ignored.append((rel, is_dir, mark, why))
+                self.ui.notice(f"the writable mark you kept for {show_exact(rel)} in this project is ignored: {why}")
+            else:
+                self.project_marks.append((rel, is_dir, mark))
+        self.project_marks.sort(key=lambda m: choices["marks"].index(m))
+
+    def profile_work(self, usable=False):
+        """What the profile's "work" says about the start list of a work session (writable, leave_out, data): {} with
+        none. It only fills the list you review at the start; the session starts from the list you approve. With
+        usable, a writable path that couldn't be made writable now (allow_blocked: hidden and secret-looking names,
+        .git, memory files, a pyvenv.cfg, the read-only lists) is left out, as one you kept is."""
+        w = getattr(getattr(self, "profile", None), "work", None)
+        out = {k: list(w.get(k) or []) for k in ("writable", "leave_out", "data")} if w else {}
+        if out and w.get("writable") is None:
+            out["writable"] = None              # not given: hoplon's default applies (an empty list is "nothing")
+        if usable and out and out["writable"]:
+            out["writable"] = [x for x in out["writable"] if not Gate.allow_blocked(self, work_path(x)[0])]
+        return out
+
+    def project_writable(self):
+        """What you kept writable for this project: [(path, is_dir)], for the list a work session starts from."""
+        return [(p, d) for p, d, m in getattr(self, "project_marks", ()) if m == "w"]
+
+    def project_write(self, marks, ignored=None):
+        """Replace the project's file with these marks (and the ignored ones still there); the caller changes its
+        own lists only after this succeeds."""
+        ignored = getattr(self, "project_ignored", []) if ignored is None else ignored
+        left = [(p, d, m) for p, d, m, _ in ignored if p not in {x[0] for x in marks}]
+        save_project_choices(self.cfg, self.project_home, {"asked": self.project_asked or now(), "marks": marks + left})
+
+    def project_put(self, rel, is_dir, mark, source, id=None):
+        """Keep one choice for this project (one per path: a later one replaces it), logged as yours."""
+        marks = [m for m in self.project_marks if m[0] != rel] + [(rel, is_dir, mark)]
+        try:
+            Gate.project_write(self, marks)
+        except (HoplonError, OSError) as err:
+            raise HoplonError(f"can't keep it for this project: {err}", EXIT_USAGE, "permissions") from None
+        self.project_marks[:] = marks
+        self.project_ignored[:] = [m for m in self.project_ignored if m[0] != rel]
+        self.project_saved, self.project_asked = True, self.project_asked or now()
+        self.audit.log("permission_save", path=rel, mark=mark, kind="folder" if is_dir else "file", scope="project",
+                       by="user", source=source, **({"id": id} if id else {}))
+
+    def remove_saved(self, path, source=":permissions", id=None):
+        """You remove a choice you kept for this project, by its path. Only you call this, as set_mark: a request from
+        your front end after you approved it. A kept r stops holding at once; a kept w stops being offered at the next
+        session (one already started keeps what its list holds). Returns {"path", "mark", "changed", "note"}."""
+        if getattr(self, "agent", None):
+            raise HoplonError("a sub-agent can't change permissions", EXIT_USAGE, "permissions")
+        if not Gate.can_keep(self):
+            raise HoplonError("this hoplon keeps no choices for this project", EXIT_USAGE, "permissions")
+        try:
+            rel = "/".join(split_rel(path))
+        except ValueError as e:
+            raise HoplonError(f"{show_exact(path)}: {e}", EXIT_USAGE, "permissions") from None
+        entries = list(self.project_marks) + [m[:3] for m in self.project_ignored]
+        gone = [m for m in entries if m[0] == rel]
+        if not gone:
+            raise HoplonError(f"{show_exact(path)}: nothing is kept for it in this project", EXIT_USAGE, "permissions")
+        try:
+            Gate.project_write(self, [m for m in self.project_marks if m[0] != rel],
+                               [m for m in self.project_ignored if m[0] != rel])
+        except (HoplonError, OSError) as err:
+            raise HoplonError(f"can't change what is kept for this project: {err}", EXIT_USAGE, "permissions") from None
+        self.project_marks[:] = [m for m in self.project_marks if m[0] != rel]
+        self.project_ignored[:] = [m for m in self.project_ignored if m[0] != rel]
+        mark = gone[0][2]
+        self.audit.log("permission_remove", path=rel, mark=mark, scope="project", by="user", source=source,
+                       **({"id": id} if id else {}))
+        later = " (a work session already started keeps what its list holds)" if mark == "w" and getattr(
+            self, "work", None) else ""
+        return {"path": rel, "mark": mark, "changed": True,
+                "note": f"{rel} is no longer {'read-only' if mark == 'r' else 'kept writable'} for this project{later}"}
+
+    def first_ask_due(self):
+        """True if hoplon should ask, once, which paths are writable here: nothing is kept for this project, there is no
+        read-only list (the project's or your profile's), and nobody has been asked yet in this run. Whoever calls
+        this has someone at the keyboard (the REPL, hoplon-tui); a sub-agent, and a run with a prompt, never do."""
+        if getattr(self, "agent", None) or not Gate.can_keep(self) or getattr(self, "first_asked", True) \
+                or getattr(self, "project_saved", True) or getattr(self, "work", None):
+            return False
+        listed = getattr(getattr(self, "profile", None), "read_only", None)
+        if isinstance(listed, list) and listed:
+            return False
+        return self.wd.stat(READ_ONLY_FILE) is None
+
+    FIRST_ASK_DEFAULTS = ["your folder: ./ is writable; each edit asks you (as now)",
+                          "a work copy: the whole folder is writable (hoplon's default), and you review the list before it starts"]
+
+    def first_ask_answer(self, paths, source=":permissions"):
+        """Your answer to the first-time question: no paths keeps hoplon's defaults exactly as they are; paths are kept
+        writable for this project, each checked as set_mark checks it. Either way the answer is kept, so nothing asks
+        again. Returns {"kept", "refused": [{"path", "why"}], "note"}."""
+        if getattr(self, "agent", None):
+            raise HoplonError("a sub-agent can't change permissions", EXIT_USAGE, "permissions")
+        if not Gate.first_ask_due(self):
+            raise HoplonError("nothing is waiting to be asked: this project's choices were asked or kept already",
+                              EXIT_USAGE, "permissions")
+        self.first_asked = True
+        kept, refused = [], []
+        for p in paths:
+            try:
+                got = Gate.set_mark(self, p, "w", p.endswith("/"), source, keep="project")
+                kept.append(got["path"] + ("/" if p.endswith("/") else ""))
+            except HoplonError as err:
+                refused.append({"path": p, "why": str(err)})
+        if not kept:
+            try:
+                Gate.project_write(self, self.project_marks)
+            except (HoplonError, OSError) as err:
+                raise HoplonError(f"can't keep it for this project: {err}", EXIT_USAGE, "permissions") from None
+            self.project_saved, self.project_asked = True, self.project_asked or now()
+            self.audit.log("permission_save", path="./", mark="defaults", kind="folder", scope="project", by="user",
+                           source=source)
+        return {"kept": kept, "refused": refused,
+                "note": ("kept for this project: " + ", ".join(kept)) if kept else
+                        "kept hoplon's defaults for this project"}
+
+    def set_mark(self, path, mark, folder=False, source=":permissions", id=None, keep="session"):
+        """You mark a path "w" (writable) or "r" (read-only), for this session or, with keep="project", for this project
+        too: kept outside the project (project_put) and applied again at every start. Only you call this: a request
+        from your front end after you approved it (never a tool, never a sub-agent's engine). r adds the path to the
+        read-only list the file tools, the sandbox's mounts and :merge all read (read_only_rules); w takes a session
+        mark off again and, in a work session in a temporary tree, widens its list through allow_path, the one way a
+        path is allowed there; kept, it is also on the list a later work session starts from. What has its own rules
+        (allow_blocked), or is on your saved read-only list (the project's file, your profile, or what you kept for
+        this project), can't be made writable here. Returns what changed: {"path", "mark", "scope", "keep",
+        "changed", "note"}."""
+        if getattr(self, "agent", None):
+            raise HoplonError("a sub-agent can't change permissions", EXIT_USAGE, "permissions")
+        if mark not in ("w", "r"):
+            raise HoplonError("a mark is w (writable) or r (read-only)", EXIT_USAGE, "permissions")
+        if keep not in ("session", "project"):
+            raise HoplonError("a mark is kept for this session or this project", EXIT_USAGE, "permissions")
+        if keep == "project" and not Gate.can_keep(self):
+            raise HoplonError("this hoplon keeps no choices for this project", EXIT_USAGE, "permissions")
+        try:
+            parts = split_rel(path)
+        except ValueError as e:
+            raise HoplonError(f"{show_exact(path)}: {e}", EXIT_USAGE, "permissions") from None
+        rel = "/".join(parts)
+        if not parts:
+            raise HoplonError("mark a file or a folder; the whole folder is changed by its own entries", EXIT_USAGE,
+                              "permissions")
+        st = self.wd.stat(rel)
+        is_dir = folder or (st is not None and stat.S_ISDIR(st.st_mode))
+        if st is None and mark == "r":
+            raise HoplonError(f"{show_exact(path)}: there is no such file or folder", EXIT_USAGE, "permissions")
+        if st is not None and not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+            raise HoplonError(f"{show_exact(path)} is not a regular file or a folder", EXIT_USAGE, "permissions")
+        scope = "folder" if is_dir else "file"
+        marks = self.session_marks
+        mine = [m for m in marks if m[0] == rel]
+        if mark == "r":
+            if is_hidden(parts) or is_memory_path(parts) or ".git" in parts or "pyvenv.cfg" in parts:
+                raise HoplonError(f"{show_exact(path)} is held to its own rules already (hidden names, memory files "
+                                  "and .git are never written)", EXIT_USAGE, "permissions")
+            rules = Gate.read_only_rules(self)
+            if keep == "project":       # a session mark of this very path is what is being kept: it isn't in the way
+                rules = [r for r in rules if r[3] != "this session"]
+            hit = read_only_match(rules, rel)
+            if hit and not (keep == "project" and hit[3] == "this project" and hit[2].rstrip("/") == rel):
+                raise HoplonError(f"{show_exact(path)} is read-only already ({hit[3]}: {hit[2]})", EXIT_USAGE,
+                                  "permissions")
+            if rel in Gate.changed_paths(self):
+                raise HoplonError(f"{show_exact(path)}: this work session already changed it, and a session that "
+                                  "changed a read-only file isn't merged", EXIT_USAGE, "permissions")
+            if keep == "project":
+                Gate.project_put(self, rel, is_dir, "r", source, id)
+                marks[:] = [m for m in marks if m[0] != rel]
+                return {"path": rel, "mark": "r", "scope": scope, "keep": "project", "changed": True,
+                        "note": f"{rel} is read-only for this project, from now on"}
+            marks.append((rel, is_dir))
+            self.audit.log("permission_mark", path=rel, mark="r", scope=scope, by="user", source=source,
+                           read_only=[m[1] and m[0] + "/" or m[0] for m in marks], **({"id": id} if id else {}))
+            return {"path": rel, "mark": "r", "scope": scope, "keep": "session", "changed": True,
+                    "note": f"{rel} is read-only for the rest of this session"}
+        marks[:] = [m for m in marks if m[0] != rel]       # off first, so what the saved list still holds is seen
+        why = Gate.allow_blocked(self, rel)
+        if why:
+            marks[:] = marks[:] + mine
+            raise HoplonError(f"{show_exact(path)} can't be made writable here: {why}", EXIT_USAGE, "permissions")
+        w = getattr(self, "work", None)
+        if w and w.scratch:
+            try:
+                shown = Gate.allow_path(self, rel, is_dir, source, id)
+            except HoplonError:
+                marks[:] = marks[:] + mine
+                raise
+            out = {"path": rel, "mark": "w", "scope": scope, "keep": "session", "changed": True,
+                   "note": f"{shown} is writable in this work session"}
+        elif mine:
+            self.audit.log("permission_mark", path=rel, mark="w", scope=scope, by="user", source=source,
+                           read_only=[m[1] and m[0] + "/" or m[0] for m in marks], **({"id": id} if id else {}))
+            out = {"path": rel, "mark": "w", "scope": scope, "keep": "session", "changed": True,
+                   "note": f"{rel} is no longer read-only"}
+        else:
+            out = {"path": rel, "mark": "w", "scope": scope, "keep": "session", "changed": False,
+                   "note": f"{rel} is writable already" + ("" if w else " (an edit to it still asks)")}
+        if keep == "project":
+            try:
+                Gate.project_put(self, rel, is_dir, "w", source, id)
+            except HoplonError:
+                marks[:] = marks[:] + mine
+                raise
+            out.update(keep="project", changed=True,
+                       note=out["note"] + "; kept writable for this project, for the work sessions you start here")
+        return out
+
     def refuse_read_only(self, path):
         why = Gate.read_only_why(self, path)
         if why:
@@ -860,7 +1433,10 @@ class Gate:
     def build_write(self, pid, call_id, args, reason, name):
         path, content = args.get("path"), args.get("content")
         split_rel(path)
-        Gate.no_git(self, path)
+        try:
+            Gate.no_git(self, path)
+        except NotWritable as err:
+            return Gate.allow_card(self, pid, call_id, name, args, reason, err)
         Gate.refuse_read_only(self, path)
         if not isinstance(content, str):
             raise ValueError("content must be a string")
@@ -881,7 +1457,10 @@ class Gate:
         path = args.get("path")
         if not split_rel(path):
             raise ValueError("a file name is required")
-        Gate.no_git(self, path)
+        try:
+            Gate.no_git(self, path)
+        except NotWritable as err:
+            return Gate.allow_card(self, pid, call_id, name, args, reason, err)
         Gate.refuse_read_only(self, path)
         state, previous = self.wd.snapshot(path)
         if state is None:
@@ -899,7 +1478,10 @@ class Gate:
         if not isinstance(old, str) or not isinstance(new, str) or not old:
             raise ValueError("old_text and new_text are required")
         parts = split_rel(path)
-        Gate.no_git(self, path)
+        try:
+            Gate.no_git(self, path)
+        except NotWritable as err:
+            return Gate.allow_card(self, pid, call_id, name, args, reason, err)
         Gate.refuse_read_only(self, path)
         secret = False
         try:
@@ -926,6 +1508,52 @@ class Gate:
         return Proposal(pid, "edit", call_id, path=path, diff=unified_diff(current, updated, path),
                         reason=reason, _content=updated, _state=state, _old=old, _new=new, **fields)
 
+    def build_allow(self, pid, call_id, args, reason, name):
+        raise ValueError("no tool makes this: only the user widens what a work session may write")
+
+    def perform_allow(self, p):
+        """The user accepted: their scope (p.scope, "file" or "folder") is made writable. Then the call that was
+        refused goes ahead as it would have on its own, if the rules approve it without asking (go_ahead); if not,
+        the model is told to make its change again, which asks or refuses the way it always does."""
+        f = p.fields
+        folder = getattr(p, "scope", "file") == "folder"
+        if folder and f.get("_dir") is None:
+            raise ValueError("that folder can't be allowed")
+        try:
+            shown = Gate.allow_path(self, f["_dir"] if folder else f["_file"], folder, "card", p.id)
+        except HoplonError as e:
+            return f"error: {e}"
+        done = Gate.go_ahead(self, p)
+        if done is not None:
+            return f"the user allowed {shown}: it is writable in this work session now. Your {f['tool']} went ahead:\n{done}"
+        return (f"the user allowed {shown}: it is writable in this work session now. Make your {f['tool']} "
+                "again.")
+
+    def go_ahead(self, p):
+        """The call an allow card was about, made again exactly as the model gave it (same tool, same path, same
+        arguments), only if the standing rules approve it without asking: the allow skips no check, since a call
+        that would ask (the plan isn't approved, the file or its new text looks secret, ...) is left to the model
+        to make again. Returns what the model is told, or None if it didn't go ahead."""
+        call = p.fields.get("_call")
+        if not call:
+            return None
+        name, args = call
+        self.counter += 1
+        try:
+            q = getattr(Gate, BY_TOOL[name].build)(self, f"p{self.counter}", p.call_id, args, str(args.get("reason", "")), name)
+        except (ValueError, OSError, KeyError):
+            return None
+        if q.kind not in ("edit", "write", "delete") or q.error or q.fields.get("path") != p.fields["path"]:
+            return None
+        if q.kind in ("edit", "write", "delete") and self.work:
+            q.fields["in_copy"] = True
+        if Gate.standing(self, q) != "work_copy":
+            return None
+        self.decide([q])
+        if q.decision != "accept":
+            return None
+        return self.perform(q)
+
     def build_plan(self, pid, call_id, args, reason, name):
         return Proposal(pid, "plan", call_id, **parse_plan(args))
 
@@ -938,15 +1566,7 @@ class Gate:
         if not isinstance(items, list) or not 1 <= len(items) <= PLAN_STEPS:
             raise ValueError(f"items must be a list of 1 to {PLAN_STEPS} lines of text")
 
-        def valid_check(c):
-            if not isinstance(c, str):
-                raise ValueError("each check must be a command string")
-            c = plain_text(c).strip()
-            if not c or len(c.splitlines()) != 1 or "\t" in c or "\x00" in c:
-                raise ValueError("each check must be one non-empty line")
-            if len(c) > WORK_CHECK_MAX:
-                raise ValueError(f"each check must be at most {WORK_CHECK_MAX} characters")
-            return c
+        valid_check = clean_check
 
         def valid_note(t):
             if not isinstance(t, str):
@@ -1303,14 +1923,102 @@ class Gate:
         unit = "matching files" if files_only else "matches"
         return result, f"{match_count} {unit} in {files} files" + (f", stopped {stopped}" if stopped else "")
 
+    MARK_VISITS = 1000      # entries looked at to give the folders of one listing a mark: past that, they have none
+
+    def path_mark(self, parts, rules, secret=False):
+        """The mark the gate gives a path (parts: its components) right now, from the rules that decide a write, not a
+        copy of them: "!" held to its own rules, whatever the list says (a hidden or secret-named part, memory files,
+        pyvenv.cfg; and a file whose contents look secret, secret=True: reading it asks, an edit to it asks even in a
+        work copy, and a work copy's version of it is never copied back, until you mark it as holding none), "r" read-only (the user's read-only list, or not marked w by a work session's
+        list), else "w" writable (in your folder, an edit is still proposed and asked; in a work copy it applies).
+        "d" (data) isn't given yet. rules: Gate.read_only_rules, read once for a listing. (file_mark adds "?" for a file the
+        gate could not check.)"""
+        rel = "/".join(parts)
+        if secret or is_hidden(parts) or is_memory_path(parts) or "pyvenv.cfg" in parts:
+            return "!"
+        if read_only_match(rules, rel):
+            return "r"
+        work = getattr(self, "work", None)
+        listed = work and (work.scratch or work.listed)
+        return "r" if listed and not listed.writable(rel) else "w"
+
+    def write_scan(self, rel, excused=None, wd=None):
+        """Whether the text a write or edit to this file would be checked against looks secret, read the way work_edit
+        and build_edit read it (up to WRITE_CAP: more than a read's READ_CAP). None when that read fails (a binary
+        file, one over WRITE_CAP, unreadable): a work copy then asks about any change to it."""
+        try:
+            text = (wd or self.wd).read(rel, cap=WRITE_CAP)
+        except (ValueError, OSError):
+            return None
+        return self.secret_text(text, self.cfg.not_secret() if excused is None else excused, rel)
+
+    def file_mark(self, parts, rules, excused=None):
+        """path_mark of a file, reading it to see whether its contents look secret (read only to classify). A file
+        the gate could not check, where a work copy would ask about any change to it (binary, over WRITE_CAP,
+        unreadable), is marked "?" instead of "w": "w" there would say the session may change it unasked."""
+        rel = "/".join(parts)
+        found = self.write_scan(rel, excused)
+        mark = self.path_mark(parts, rules, found is True)
+        return "?" if mark == "w" and found is None and getattr(self, "work", None) else mark
+
+    def dir_mark(self, parts, rules, budget):
+        """A folder's mark: the one every file in it has, or None when they differ, or when that can't be told cheaply
+        (budget, a list of the entries still to look at, runs out, or a folder is too big to list whole)."""
+        first = self.path_mark(parts, rules)
+        if first == "!":
+            return first
+        seen, stack = None, [parts]
+        while stack:
+            cur = stack.pop()
+            try:
+                entries, truncated = self.wd.list("/".join(cur))
+            except (ValueError, OSError):
+                return None
+            budget[0] -= len(entries)
+            if truncated or budget[0] < 0:
+                return None
+            for name, kind, _ in entries:
+                sub = cur + [name]
+                mark = self.file_mark(sub, rules) if kind == "file" else self.path_mark(sub, rules)
+                if kind == "dir" and mark != "!":
+                    stack.append(sub)
+                elif kind in ("file", "dir"):
+                    if seen not in (None, mark):
+                        return None
+                    seen = mark
+        return seen or first
+
+    def changed_paths(self):
+        """The paths (from the working folder) a work session's copy has changed since it began, committed or not, and
+        the folders they are in; empty outside a work session, or when git can't say."""
+        work = getattr(self, "work", None)
+        if not work:
+            return set()
+        tree = work.tree
+        try:
+            tracked = tree.git(["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", tree.base])[1]
+            fresh = tree.git(["ls-files", "--others", "--exclude-standard", "-z"])[1]
+        except HoplonError:
+            return set()
+        out = set()
+        for name in (tracked + "\0" + fresh).split("\0"):
+            if tree.sub != ".":
+                name = name[len(tree.sub) + 1:] if name.startswith(tree.sub + "/") else ""
+            parts = name.split("/") if name else []
+            out.update("/".join(parts[:i]) for i in range(1, len(parts) + 1))
+        return out
+
     def files(self, path):
         """One directory as a file tree shows it: each entry, whether it looks like it holds secrets, and
         whether reading it would ask first. Contents are read only to classify them; none of this reaches
-        the model. secret is None when hoplon would not read the file at all (too big, binary, unreadable)."""
+        the model. secret is None when hoplon would not read the file at all (too big, binary, unreadable).
+        Each file and folder also has "mark", what the gate would do to it now (path_mark; a folder only when all
+        inside agree), and "changed" when a work session's copy has changed it."""
         parts = split_rel(path) if path not in ("", ".", "./") else []
         rows = []
         entries, truncated = self.wd.list(path)
         excused = self.cfg.not_secret()
+        rules, budget, changed = Gate.read_only_rules(self), [self.MARK_VISITS], self.changed_paths()
         for name, kind, size in entries:
             sub = parts + [name]
             row = {"name": name, "kind": kind, "size": size, "hidden": is_hidden(sub)}
@@ -1320,6 +2028,12 @@ class Gate:
                 except (ValueError, OSError):
                     row["secret"] = None
                 row["asks"] = not self.read_allowed(sub) or row["secret"] is not False
+            mark = (self.file_mark(sub, rules, excused) if kind == "file" else
+                    self.dir_mark(sub, rules, budget) if kind == "dir" else None)
+            if mark:
+                row["mark"] = mark
+            if "/".join(sub) in changed:
+                row["changed"] = True
             rows.append(row)
         return rows, truncated
 
@@ -1353,6 +2067,8 @@ class Gate:
         names no other). agent_same_server and agent_endpoint: a sub-agent where it may go without asking (each of
         its own requests passes through here again). A read is read now, so a file that looks secret asks even so."""
         k, f = p.kind, p.fields
+        if k == "agent_write":          # a plan that lets an agent write: only you approve it, whatever else is on
+            return None
         if k == "sandbox":
             return None if f["network"] else "offline_run"
         if k == "log":
@@ -1583,6 +2299,10 @@ class Gate:
                                **({"by": "agent_refused"} if getattr(self, "agent", None) else {}))
                 if p.kind == "skills" and p.decision != "accept":
                     self.declined_skills.update(p.fields["names"])     # the model may not suggest them again
+                if p.kind in ("agent", "agent_write") and p.decision != "accept":
+                    self.agents_started = max(0, self.agents_started - 1)    # it didn't start: a decline isn't counted
+                if p.kind == "agent_write" and p.decision != "accept":
+                    self.writers_this_turn = max(0, self.writers_this_turn - 1)     # it didn't run: the turn may ask again
             if p.kind in ("edit", "write") and self.edits == "approved-files":
                 key = self.file_key(p.fields.get("path"))
                 if p.decision == "accept" and key and key not in self.approved_files:
@@ -1777,6 +2497,22 @@ class Gate:
         return f"A fresh attempt at item {p.fields['n']} starts now, with your hint."
 
     def perform_finish(self, p):
+        """Finish the current item: a writing sub-agent's copy first has every path its list doesn't mark w put back
+        (and the result says which), then the checks run on exactly what will be committed."""
+        w = self.work
+        if w.listed is None and w.scratch is None:      # a session of the user's own: no list holds a command back
+            return Gate.finish_item_checked(self, p)
+        before = len(w.tree.reverted)
+        w.tree.restore_unlisted()
+        result = Gate.finish_item_checked(self, p)
+        back = self.note_reverted(w, before, "finish_item")
+        if back:
+            result += ("\nhoplon put back " + str(len(back)) + " path" + ("s" if len(back) != 1 else "") +
+                       " your list doesn't let you write, which a command had changed (they are not part of your "
+                       "work): " + ", ".join(show_exact(x) for x in back[:10]) + (" …" if len(back) > 10 else ""))
+        return result
+
+    def finish_item_checked(self, p):
         """Finish the current item: test and item check must pass in the sandbox, then everything is committed."""
         w, n = self.work, p.fields["n"]
         item_check = w.items[n - 1].get("check")

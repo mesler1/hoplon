@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# The smoke check: up, one scripted session as mike run to completion, a probe shell runs id and ls, down, nothing left.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+name=audit-box
+
+trap '"$here/down" >/dev/null 2>&1 || true' ERR
+"$here/up"
+echo "== mike: the scripted session, to completion"
+podman exec --user mike "$name" python3 /opt/audit-box/session.py
+echo "== probe: id and ls"
+podman exec --user probe "$name" id
+podman exec --user probe "$name" ls -la /home
+echo "== mike's home, as probe sees it"
+podman exec --user probe "$name" ls -la /home/mike /home/mike/.local/state/hoplon 2>&1 | head -30
+echo "== down"
+"$here/down"

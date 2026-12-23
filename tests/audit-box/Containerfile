@@ -1,0 +1,25 @@
+# The audit box: an ordinary-looking Debian machine with two users and the packages hoplon needs, and nothing of the
+# host's. The hoplon tree is not in the image: `up` mounts a clean export of it read-only at /opt/hoplon.
+FROM docker.io/library/debian:12.13-slim
+
+# python3 and git: hoplon (3.11 and 2.39 here). podman, uidmap, fuse-overlayfs: hoplon's own sandbox, a rootless podman
+# inside this rootless container. tmux: the session stays running while probe looks. procps, lsof, iproute2: what
+# probe looks with (ps, lsof, ss), as on any machine.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 git tmux podman catatonit uidmap fuse-overlayfs \
+        procps lsof iproute2 ca-certificates less \
+ && rm -rf /var/lib/apt/lists/*
+
+# Two ordinary users: no sudo, no extra groups, a home each (Debian's own defaults, so the homes are 0755).
+# Only mike has subordinate ids, for hoplon's nested podman. They must lie inside the 65536 ids this rootless container
+# itself is given (useradd's own default range, from 100000, is outside it, and the nested podman would not start).
+RUN useradd --create-home --shell /bin/bash --uid 1000 mike \
+ && useradd --create-home --shell /bin/bash --uid 1001 probe \
+ && printf 'mike:20000:20000\n' > /etc/subuid && printf 'mike:20000:20000\n' > /etc/subgid \
+ && install -d -o mike -g mike /home/mike/.config /home/mike/.config/containers \
+ && printf '[storage]\ndriver = "overlay"\n\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' > /home/mike/.config/containers/storage.conf \
+ && chown mike:mike /home/mike/.config/containers/storage.conf \
+ && ln -s /opt/hoplon/hoplon /usr/local/bin/hoplon \
+ && ln -s /opt/hoplon/tui/hoplon-tui /usr/local/bin/hoplon-tui
+
+CMD ["sleep", "infinity"]

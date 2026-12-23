@@ -7,6 +7,15 @@ import time
 from . import Feature
 
 
+def allow_arg(arg):
+    """The PATH of `allow PATH`, or None: exactly one word after allow, so a task that begins with it is a task."""
+    words = arg.split()
+    return words[1] if len(words) == 2 and words[0] == "allow" else None
+
+
+ABORT_WORDS = ("abort", "stop", "cancel")      # alone after /work, they end the session like "end"
+
+
 def items_of(ev):
     """The plan's items from an event, keeping only well-formed ones: hoplon sends a list of objects."""
     items = ev.get("items")
@@ -42,11 +51,13 @@ def word(v):
 class Work(Feature):
     name = "work"
     commands = {"/work": "TASK: the model plans, then codes, tests and commits each item on a branch of its own "
-                         "· /work shows it · /work end stops it, even mid-reply",
-                "/merge": "the last work session's branch into yours, once git finds no conflict · /merge diff first"}
+                         "· /work shows it · /work end (or abort, stop, cancel) stops it, even mid-reply "
+                         "· /work allow PATH makes a file or folder/ writable (a temporary tree)",
+                "/merge": "a finished work session's branch into yours, once git finds no conflict · /merge diff "
+                          "first · /merge BRANCH when several wait"}
     needs = "work"
     cant = "run work sessions"
-    events = ("work", "merge", "work_setup")
+    events = ("work", "merge", "work_setup", "agent", "done")
     actions = ("work_diff", "work_setup_edit")
 
     def __init__(self):
@@ -57,21 +68,32 @@ class Work(Feature):
         self.since = None          # time.monotonic() when the session started
         self.item_since = None     # ... and when the current item did
         self.took = {}             # item number -> seconds it took, once it moved on
-        self.waiting = None        # the ended session's branch, while hoplon can merge it: branch, commands
+        self.waiting = []          # the ended sessions' branches, while hoplon can merge them, newest last: branch, commands
         self.setup = None          # a folder that isn't a git repository, being set up: task, mode, offers
 
     def command(self, m, cmd, arg):
         core = self.core
         if cmd == "/merge":
-            if arg not in ("", "diff"):
-                m.note("usage: /merge, or /merge diff to look first", core.R)
+            words = arg.split()
+            diff = bool(words) and words[0] == "diff"
+            names = words[1:] if diff else words
+            if len(names) > 1:
+                m.note("usage: /merge [BRANCH], or /merge diff [BRANCH] to look first", core.R)
             elif "merge" not in ((m.hello or {}).get("features") or []):
                 m.note("this hoplon can't merge a work session's branch: merge it yourself", core.R)
+            elif not names and len(self.waiting) > 1:
+                self.which(m, diff)
             elif m.busy:
                 m.wait_for_reply(f"/merge {arg}".strip())
             else:
-                m.send({"type": "merge", **({"diff": True} if arg else {})})
+                m.send({"type": "merge", **({"diff": True} if diff else {}), **({"branch": names[0]} if names else {})})
             return
+        path = allow_arg(arg)
+        if path is not None:
+            self.allow(m, path)
+            return
+        if arg.lower() in ABORT_WORDS:      # never a task: they end the session, or say none is on
+            arg = "end"
         if not arg:
             self.show(m)
         elif arg == "end" and self.info is None and not self.starting:
@@ -94,11 +116,37 @@ class Work(Feature):
             self.starting = True
             m.send({"type": "work", "task": arg})
 
+    def asked(self):
+        """The newest branch to end that you haven't answered the merge question for, or None."""
+        return next((w for w in reversed(self.waiting) if not w.get("kept")), None)
+
+    def which(self, m, diff):
+        """/merge with several branches waiting and none named: list them and say how to choose; never guess."""
+        m.note(f"{len(self.waiting)} branches are waiting to merge, oldest first:", self.core.W)
+        for w in self.waiting:
+            m.note(f"  {self.core.one_row(w['branch'])}")
+        m.note(f"/merge{' diff' if diff else ''} BRANCH picks one", self.core.Q)
+
+    def allow(self, m, path):
+        """/work allow PATH: you make a file, or a folder (PATH/), writable for the rest of the session."""
+        core = self.core
+        if "work_allow" not in ((m.hello or {}).get("features") or []):
+            m.note("this hoplon can't allow a path during a work session", core.R)
+        elif self.info is None:
+            m.note("no work session is on", core.Q)
+        elif not self.info.get("writable") and self.info.get("writable") != []:
+            m.note("this work session isn't in a temporary tree: there is no list of writable paths", core.Q)
+        elif m.busy and m.exited is None:
+            m.wait_for_reply(f"/work allow {path}")
+        else:
+            m.send({"type": "work_allow", "path": path})
+
     def show(self, m):
         core, w = self.core, self.info
         if w is None:
             m.note("no work session is on · /work TASK starts one" if self.last is None else
                    f"the last work session ended: {self.last}", core.Q)
+            self.show_waiting(m)
             return
         m.note(f"work session on branch {core.one_row(w.get('branch', '?'))} · {self.status(w)}", core.A)
         for it in items_of(w):
@@ -106,7 +154,16 @@ class Work(Feature):
             chk = it.get("check")
             if isinstance(chk, str) and chk.strip():
                 m.note(f"      check: {core.one_row(chk)}", core.Q)
+        if isinstance(w.get("writable"), list):
+            m.note("writable: " + ", ".join(core.one_row(str(x)) for x in w["writable"][:30]) +
+                   " · /work allow PATH adds one", core.Q)
         m.note("/work end stops it; what's committed stays on the branch", core.Q)
+        self.show_waiting(m)
+
+    def show_waiting(self, m):
+        if self.waiting:
+            m.note(f"waiting to merge ({len(self.waiting)}): "
+                   + ", ".join(self.core.one_row(w["branch"]) for w in self.waiting) + " · /merge BRANCH", self.core.Q)
 
     def status(self, w):
         items = items_of(w)
@@ -137,10 +194,18 @@ class Work(Feature):
     def merged(self, m, ev):
         """hoplon's answer to merge: the diff to look at, or the branch merged."""
         core = self.core
+        keep = ev.get("waiting")        # hoplon's own list of what is waiting, after this answer
+        if isinstance(keep, list) and all(isinstance(x, str) for x in keep):
+            self.waiting = [w for w in self.waiting if w["branch"] in {core.clean(x) for x in keep}]
         if "diff" in ev:
+            outside = [core.one_row(str(x)) for x in ev["outside"]] if isinstance(ev.get("outside"), list) else []
+            if outside:     # the diff itself starts with this too; said here as well so it isn't only in the pager
+                m.note(f"[!] NOT MERGEABLE: {core.one_row(str(ev.get('branch', '?')))} changes {len(outside)} "
+                       f"path{'s' if len(outside) != 1 else ''} its plan didn't let the sub-agent write: "
+                       + ", ".join(outside[:10]) + (" …" if len(outside) > 10 else "") + " · /merge refuses it", core.R)
             m.actions.append(("work_diff", str(ev["diff"])))
             return
-        self.waiting = None
+        self.waiting = [w for w in self.waiting if w["branch"] != core.clean(str(ev.get("branch", "")))]
         if isinstance(ev.get("copied"), list):
             self.copied(m, ev)
         else:
@@ -183,8 +248,14 @@ class Work(Feature):
                if st["mode"] == "scratch" else
                "  + in the repository · – left out (.gitignore) · ! always left out (looks secret, or .git)", core.Q)
         self.tree(m, o, st["mode"])
-        if st["mode"] == "scratch" and not o.get("writable"):
-            m.note("nothing is writable yet: e edits the list; mark with w what the work may change", core.W)
+        if self.bare(st):
+            m.note("nothing is writable yet: w makes the whole folder writable, e edits the list, r goes ahead "
+                   "read-only", core.W)
+
+    def bare(self, st):
+        """A temporary tree whose list marks nothing w: a session would run unable to change anything."""
+        o = (st["offers"] or {}).get(st["mode"]) or {}
+        return st["mode"] == "scratch" and not o.get("writable")
 
     def tree(self, m, o, mode):
         row = self.core.one_row
@@ -218,13 +289,15 @@ class Work(Feature):
     def ask_setup(self, m):
         st = self.setup
         if st and not m.ask:
-            m.ask = {"kind": "work_setup", "mode": st["mode"],
-                     "question": "Start the work session with a temporary tree? Your folder isn't touched; you are "
+            bare = self.bare(st)
+            m.ask = {"kind": "work_setup", "mode": st["mode"], "bare": bare,
+                     "question": "Nothing in the temporary tree is writable: the work could read it and change "
+                                 "nothing. How should it start?" if bare else "Start the work session with a temporary tree? Your folder isn't touched; you are "
                                  "asked before work is copied back." if st["mode"] == "scratch" else
                                  "Start the work session after git init here, committing what the list keeps?"}
 
     def ask_merge(self, m):
-        w = self.waiting
+        w = self.asked()
         if w and not m.ask:
             if w.get("folder"):
                 n = w.get("copies", 0)
@@ -239,7 +312,15 @@ class Work(Feature):
         if not st:
             m.ask = None
             return
-        if k == "s":
+        bare = self.bare(st)
+        if k == "s" and bare:
+            m.note("nothing is writable yet: choose w (the whole folder), e (edit the list) or r (read-only)",
+                   self.core.W)
+        elif k == "w" and bare:
+            m.ask = None
+            o = st["offers"][st["mode"]]
+            m.send({"type": "work_setup", "mode": st["mode"], "list": o.get("list", ""), "all_writable": True})
+        elif k == "s" or (k == "r" and bare):
             m.ask, self.setup = None, None
             o = st["offers"][st["mode"]]
             m.busy, self.starting = True, True
@@ -262,16 +343,16 @@ class Work(Feature):
         if m.ask and m.ask.get("kind") == "work_setup":
             self.answer_setup(m, k)
             return
-        core, w = self.core, self.waiting
+        core, w = self.core, self.asked()
         if k not in ("m", "d", "k", "n", "\x1b") or not w:
             return
         m.ask = None
         if k == "m":
-            m.send({"type": "merge"})
+            m.send({"type": "merge", "branch": w["branch"]})
         elif k == "d":
-            m.send({"type": "merge", "diff": True})
+            m.send({"type": "merge", "diff": True, "branch": w["branch"]})
         else:
-            self.waiting = None
+            w["kept"] = True        # not asked again, but /merge still lists it
             m.note(f"kept {w['branch']}: /merge merges it later, or yourself:", core.Q)
             for c in w["commands"]:
                 m.note(f"    {core.one_row(c)}")
@@ -292,8 +373,45 @@ class Work(Feature):
         app.view_text(f"{self.core.clean(action[1])}\n")
         self.ask_merge(app.m)
 
+    def agent(self, m, ev):
+        """A writing sub-agent's last event: the branch it left (hoplon's event for its end carries it only when the end
+        kept one) joins the list of branches waiting to merge, with every other. Nothing is asked here: a sub-agent's
+        end comes in the middle of a turn. The question is put once, by offer, when the turn is over and you aren't
+        typing; until then (and after you keep it) the branch waits until you /merge it."""
+        branch = ev.get("branch")
+        if (ev.get("kind") != "agent_write" or ev.get("state") not in ("waiting", "done", "limit", "stopped", "error")
+                or not isinstance(branch, str) or not branch.strip()
+                or "merge" not in ((m.hello or {}).get("features") or [])):
+            return
+        branch = self.core.clean(branch)
+        old = next((x for x in self.waiting if x["branch"] == branch), None)
+        copies = ev.get("copies")
+        new = {"branch": branch, "commands": [f"git merge {branch}"], "kept": True,
+               "by": self.core.one_row(str(ev.get("id", "?"))),
+               "offer": old.get("offer", True) if old else True}
+        if type(copies) is int and copies > 0:      # a writer in a folder that isn't a git repository
+            new.update(folder="your folder", copies=copies)
+        self.waiting = [x for x in self.waiting if x["branch"] != branch] + [new]
+
+    def offer(self, m):
+        """Ask the merge question for the newest writing sub-agent's branch not yet asked about, once: only when
+        nothing else is asked or waiting for you, hoplon isn't replying, and you aren't typing a message (the
+        question takes the keys the box would). Called when a turn ends and when the box empties."""
+        if m.ask or m.pending or m.busy or m.typing or m.exited is not None:
+            return
+        w = next((x for x in reversed(self.waiting) if x.get("offer")), None)
+        if w:
+            w["offer"], w["kept"] = False, False
+            self.ask_merge(m)
+
     def event(self, m, ev):
         core = self.core
+        if ev.get("type") == "agent":
+            self.agent(m, ev)
+            return
+        if ev.get("type") == "done":
+            self.offer(m)
+            return
         if ev.get("type") == "merge":
             self.merged(m, ev)
             return
@@ -347,6 +465,8 @@ class Work(Feature):
             if isinstance(pl, dict):
                 m.note(f"  plans with {clean(str(pl.get('model', '?')))} on {clean(str(pl.get('endpoint', '?')))}",
                        core.Q)
+        elif state == "allowed":
+            m.note(f"{core.one_row(str(ev.get('allowed', '?')))} is writable now: you allowed it", core.D)
         elif state == "plan":
             m.note(f"plan approved: {len(items_of(ev))} items", core.D)
         elif state == "item":
@@ -412,19 +532,20 @@ class Work(Feature):
                              f"{core.one_row(what)}", "w" if what in ("copy", "delete") else "-")
         if isinstance(ev.get("commands"), list) and ev["commands"]:
             if "merge" in ((m.hello or {}).get("features") or []) and (not sc or copies):
-                self.waiting = {"branch": branch, "commands": [str(c) for c in ev["commands"]],
-                                **({"folder": core.one_row(str(sc.get("folder", "?"))), "copies": copies}
-                                   if sc else {})}
+                self.waiting = [x for x in self.waiting if x["branch"] != branch] + [
+                    {"branch": branch, "commands": [str(c) for c in ev["commands"]],
+                     **({"folder": core.one_row(str(sc.get("folder", "?"))), "copies": copies} if sc else {})}]
                 self.ask_merge(m)
                 if m.ask and m.ask.get("kind") == "work_merge":
                     return
-            m.note("  review and merge it yourself" + (" (or /merge):" if self.waiting else ":"), core.Q)
+            m.note("  review and merge it yourself" + (f" (or /merge {branch}):" if self.waiting else ":"), core.Q)
             for c in ev["commands"]:
                 m.note(f"    {core.one_row(c)}")
 
     def error(self, m, ev):
         if ev.get("code") == "merge" and self.waiting:      # refused: nothing changed, and the branch is still there
-            m.note(f"{self.core.clean(ev.get('message', ''))}. /merge tries again", self.core.R)
+            text = self.core.clean(str(ev.get("message", ""))).replace(":merge ", "/merge ")
+            m.note(text + ("" if " is not merged: it changes " in text else ". /merge tries again"), self.core.R)
             return True
         if ev.get("code") == "not_running" and self.ending:     # the answer to /work end: no session is on
             self.info, self.ending = None, False
@@ -447,6 +568,9 @@ class Work(Feature):
             m.note(f"{self.core.clean(ev.get('message', ''))}: the list is as it was", self.core.R)
             self.ask_setup(m)
             return True
+        if ev.get("code") == "work_allow":
+            m.note(f"{self.core.clean(ev.get('message', ''))}", self.core.R)
+            return True
         if ev.get("code") == "work_refused":
             self.starting = False
             m.note(f"no work session: {self.core.clean(ev.get('message', ''))}", self.core.R)
@@ -467,6 +591,8 @@ class Work(Feature):
                f"is there, and the copy is at {row(str(w.get('path', '?')))}", self.core.W)
 
     def snapshot(self, m, view):
+        if self.waiting:      # every branch waiting, a work session's and a sub-agent's, beside the agents
+            view["merges"] = [{"branch": self.core.one_row(w["branch"]), "by": w.get("by")} for w in self.waiting]
         w = self.info
         if w is None:
             return

@@ -12,6 +12,7 @@ Standard library only; Python 3.10 or newer.
 
 import argparse
 import curses
+import hashlib
 import json
 import locale
 import os
@@ -38,6 +39,7 @@ HOPLON = os.environ.get("HOPLON_BIN") or os.path.join(os.path.dirname(os.path.di
                                                     "hoplon")
 HOST_OS = "this host's OS"     # what a sandbox with no image runs on
 CARD_BODY_LINES = 12
+WRITER_CARD_LINES = 24         # a writing sub-agent's card is the plan you approve: room for its whole list and checks
 OUTPUT_LINES = 8               # last lines of a sandboxed run's output shown in its card
 INPUT_MAX_LINES = 8
 CMD_LINES = 4                  # lines of a command shown in a run question; a longer one is viewed in full first
@@ -555,6 +557,8 @@ class UserMsg(Block):
     def __init__(self, text, queued=False, attachments=()):
         super().__init__()
         self.text, self.queued, self.attachments = text, queued, tuple(attachments)
+        self.qid = None            # while queued: what the prompt pane names it by, to edit it
+        self.mark = ""             # "editing": being edited in the prompt box; "withdrawn": taken back, never sent
 
     def lines(self, w):
         out = [[]] + para(clean(self.text), "", w, "› ", "  ", first_role=A)
@@ -562,8 +566,12 @@ class UserMsg(Block):
             label = clean(attachment["label"])
             lines = attachment["text"].count("\n") + 1
             out.append([("  ", Q), (fit(f"[attached: {label}, {lines} lines]", w - 2), Q)])
-        if self.queued:
+        if self.queued and self.mark == "editing":
+            out.append([("  queued, being edited: Enter replaces it, Esc leaves it as it was", Q)])
+        elif self.queued:
             out.append([("  queued: sends when the current reply ends", Q)])
+        elif self.mark == "withdrawn":
+            out.append([("  withdrawn: this one will not be sent", Q)])
         return out
 
 
@@ -721,6 +729,90 @@ def parse_plan_edit(text, steps):
 
 
 MARK = {R: "✗", W: "⚠", D: "✓"}      # notes: the symbol before one in that role (a plain note has none)
+def seconds_text(n):
+    return f"{n // 60} minutes" if isinstance(n, int) and n >= 60 and n % 60 == 0 else \
+        f"{n} s" if isinstance(n, int) else "?"
+
+
+def agent_end_lines(ev):
+    """How a writing sub-agent's run ended, as card lines from its last "agent" event: what it asked for when it needed
+    you, the branch it left (the only thing :merge takes), or that it left none, and where its copy was kept when
+    ending it failed. A branch is never named unless hoplon's event for the end carries one."""
+    state = ev.get("state")
+    if ev.get("kind") != "agent_write" or state not in ("waiting", "done", "limit", "stopped", "error"):
+        return []
+    out, row = [], one_row
+    asked = [row(str(a)) for a in ev["asked"]] if isinstance(ev.get("asked"), list) else []
+    if state == "waiting" or asked:
+        out.append(("▲ it ended: it needed you. It asked for:", R))
+        out += [("    " + a, R) for a in asked] or [("    (hoplon didn't say what)", R)]
+        out.append(("a sub-agent never asks you, so nothing was done", Q))
+    if state == "stopped" and ev.get("why"):
+        out.append((f"stopped: {row(str(ev['why']))}", W))
+    if state == "error" or (ev.get("error") and state != "waiting"):
+        out.append((f"failed: {row(str(ev.get('error') or ev.get('why') or 'no reason given'))}", R))
+    branch = ev.get("branch")
+    if isinstance(branch, str) and branch:
+        b = row(branch)
+        out.append((f"its work is on branch {b}", D))
+        n, c = ev.get("commits"), ev.get("copies")
+        if type(c) is int and c >= 0:
+            out.append((f"  {c} file{'s' if c != 1 else ''} would be copied back into your folder on /merge", Q))
+        elif type(n) is int and n >= 0:
+            out.append((f"  {n} commit{'s' if n != 1 else ''}", Q))
+        out.append((f"  /merge {b} merges it; /merge diff {b} looks first", Q))
+    elif not ev.get("copy"):
+        out.append(("it left no branch: nothing it did was kept", Q))
+    if ev.get("copy"):
+        out.append((f"▲ ending its work session failed: its copy was kept at {row(str(ev['copy']))} "
+                    "(/leftovers lists it)", R))
+    return out
+
+
+def writer_plan_lines(ev, waiting):
+    """(text, role) lines of a writing sub-agent's plan, the card you approve, from hoplon's fields: where what it reads
+    goes, where it writes, the list (what it may write first, then what is only named read-only or left out), the checks,
+    its limits and its task last, so that a long task is what gets cut. None when the fields aren't usable (then the card
+    shows hoplon's own text of the plan instead)."""
+    lst, checks, task = ev.get("list"), ev.get("checks"), ev.get("task")
+    if not (isinstance(lst, list) and all(isinstance(x, str) for x in lst) and isinstance(checks, list)
+            and all(isinstance(x, str) for x in checks) and isinstance(task, str)):
+        return None
+    marks = {"w": [], "r": [], "-": [], "?": []}
+    for line in lst:
+        mark, _, path = line.strip().partition(" ")
+        marks[mark if mark in ("w", "r", "-") else "?"].append(one_row(path.strip() if mark in ("w", "r", "-") else line))
+    out = []
+    if waiting:
+        out.append((f"▲ what it reads goes to {one_row(str(ev.get('base_url', '?')))}", R if not ev.get("same_server") else W))
+        if ev.get("listed_model"):
+            out.append(("▲ a model the server lists, not one you named", R))
+    out.append((f"runs on {one_row(str(ev.get('model', '?')))} at endpoint {one_row(str(ev.get('endpoint', '?')))}", Q))
+    out += [("writes in a private copy, on its own branch" if ev.get("where") == "git" else
+             "writes in a temporary tree: your folder isn't a git repository" if ev.get("where") == "folder" else
+             "writes in a private copy", A),
+            ("nothing reaches your files until you /merge it", Q)]
+    out.append((f"may write ({len(marks['w'])}):", A))
+    out += [("  " + p, A) for p in marks["w"]]
+    out.append(("everything else is read-only" + (" except what is left out" if marks["-"] else ""), Q))
+    if marks["r"]:
+        out.append(("  named read-only: " + ", ".join(marks["r"]), Q))
+    if marks["-"]:
+        out.append(("  left out of its copy: " + ", ".join(marks["-"]), Q))
+    out += [("  ? " + p, W) for p in marks["?"]]
+    test = ev.get("test")
+    kept = ([f"the profile's test: {one_row(test)}"] if isinstance(test, str) and test else []) \
+        + [one_row(c) for c in checks]
+    out.append(("checks (offline; it can't change or skip them):", Q))
+    out += [("  " + c, "") for c in kept] or [("  none", W)]
+    n, secs, tok = ev.get("steps"), ev.get("seconds"), ev.get("max_tokens")
+    out.append((f"limits: {n if isinstance(n, int) else '?'} steps · {seconds_text(secs)} · "
+                f"{f'{tok:,}' if isinstance(tok, int) else '?'} tokens · offline", Q))
+    out.append(("task:", Q))
+    out += [("  " + ln, "") for ln in clean(task).split("\n")]
+    return out
+
+
 RUNS = ("sandbox", "finish")     # kinds of card that run something in the sandbox: a clock, and /stop stops them
 STATE_MARK = {"waiting": "◆", "shown": "▸", "running": "…", "accepted": "✓", "done": "✓", "ran": "✓",
               "declined": "⊘", "cancelled": "⊘", "error": "✗", "auto": "↳", "stopped": "■"}
@@ -745,6 +837,7 @@ class Card(Block):
         self.shown_secs = None     # the elapsed seconds last drawn
         self.limit = None          # a command in the shell pane: the seconds it may run (None: no limit)
         self.agent_progress = ""   # a sub-agent's card: its steps and tokens so far ("agent" events)
+        self.agent_end = []        # a writing sub-agent's card, once its run ended: (text, role) lines saying how
 
     def start(self, stoppable=True):
         self.state, self.started, self.stoppable = "running", time.monotonic(), stoppable
@@ -773,10 +866,12 @@ class Card(Block):
         what = {"read": path, "list": path or ".", "edit": path, "delete": path,
                 "search": f"{s_pat} in {path or '.'}" + (f" ({', '.join(s_opts)})" if s_opts else ""),
                 "write": f"{'overwrite' if ev.get('exists') else 'create'} {path}",
+                "allow": f"{row(ev.get('tool', '?'))} of {path}",
                 "skills": "switch on " + ", ".join(row(n) for n in (ev.get("names") or [])[:5]
                                                    if isinstance(ev.get("names"), list)),
                 "tool": "read-only" if ev.get("access") == "read" else "",
                 "agent": f"{row(ev.get('model', '?'))} on {row(ev.get('endpoint', '?'))}",
+                "agent_write": f"WRITES · {row(ev.get('model', '?'))} on {row(ev.get('endpoint', '?'))}",
                 "plan": f"{count(ev.get('steps'))} steps",
                 "work_plan": f"{count(ev.get('items'))} items",
                 "finish": f"item {row(ev.get('n', '?'))}: {row(ev.get('summary', ''))}",
@@ -800,8 +895,14 @@ class Card(Block):
             out.append((f"step {ev.get('plan_step')} of the plan", Q))
         elif ev.get("off_plan"):
             out.append(("NOT in the plan you approved", W))
-        if ev.get("reason"):
-            out += [(ln, A if k == "plan" else Q) for ln in clean(ev["reason"]).split("\n")]
+        plan_lines = writer_plan_lines(ev, self.state == "waiting") if k == "agent_write" else None
+        if ev.get("reason") and plan_lines is None:
+            out += [(ln, A if k == "plan" else Q) for ln in clean(str(ev["reason"])).split("\n")]
+        if plan_lines is not None:
+            out += plan_lines
+            if self.agent_progress:
+                out.append((self.agent_progress, A if self.state == "running" else Q))
+            out += self.agent_end
         if ev.get("secret"):
             out.append(("this file looks like it contains secrets", R))
         if ev.get("flagged"):
@@ -813,6 +914,12 @@ class Card(Block):
                 d = about[i] if i < len(about) and isinstance(about[i], str) else ""
                 out.append((f"{one_row(str(n))[:48]}" + (f": {one_row(d)[:160]}" if d else ""), ""))
             out += [("Yes: the model gets their text from now on.", Q), ("Only you switch skills on or off.", Q)]
+        if k == "allow":
+            wr = ev.get("writable") if isinstance(ev.get("writable"), list) else []
+            out += [(f"{one_row(str(ev.get('path', '')))} is read-only in this work session.", W),
+                    ("writable now: " + (", ".join(one_row(str(x)) for x in wr[:12]) or "nothing"), Q),
+                    ("Allowing makes it writable for the rest of the session, and :merge copies it back. The call goes "
+                     "ahead at once if the rules approve it without asking; otherwise the model makes it again.", Q)]
         if k == "samples":
             out += [(ln, "") for ln in clean(str(ev.get("what", ""))).split("\n")]
             files = ev.get("files") if isinstance(ev.get("files"), list) else []
@@ -1005,7 +1112,8 @@ class Card(Block):
         fill = max(w - 2 - width(head) - width(tail), 1)
         out = [[], [("╭" + head + "─" * fill + tail + "╮", role)]]
         body = self.body()
-        shown = body if len(body) <= CARD_BODY_LINES + 1 else body[:CARD_BODY_LINES]
+        most = WRITER_CARD_LINES if self.ev.get("kind") == "agent_write" else CARD_BODY_LINES
+        shown = body if len(body) <= most + 1 else body[:most]
         rows = title_rows + [(fit(t, inner), r) for t, r in shown]
         self.cut = head_cut or len(shown) < len(body) or any(width(t) > inner for t, _ in shown)
         if len(shown) < len(body):
@@ -1092,11 +1200,13 @@ class Model:
         self.blocks = []
         self.cards = {}
         self.pending = []          # cards waiting for a decision, oldest first
+        self.agents = {}           # sub-agent id -> its last "agent" event, and when it came ("at"); the whole session
         self.reply = None          # the reply being streamed
         self.busy = False          # a turn is running
         self.busy_since = None     # monotonic timestamp when the current turn started
         self.turn_saw = False      # whether hoplon emitted any reply, proposal or notice during this turn
         self.queued = []           # messages typed while busy
+        self.queue_serial = 0      # the next UserMsg.qid
         self.outbox = []           # messages for hoplon
         self.next_attachments = [] # reviewed shell context for the next prompt the user submits
         self.hello = None
@@ -1120,6 +1230,7 @@ class Model:
         self.skills = None         # hoplon's skill list, once asked for
         self.show_skills = False   # print the next skill list in the conversation (the user typed /skills)
         self.ask = None            # a question of ours in place of the input box: run or share
+        self.typing = False        # the prompt box holds text of yours: no question takes its keys meanwhile
         self.actions = []          # things for the screen to do: ("share", "last"), ("focus_shell",)
         self.panes = []            # messages for the other panes: (role, message)
         self.recent = []           # the shell pane's latest commands, for the info panel
@@ -1194,6 +1305,25 @@ class Model:
                         "question": f"Do all {n} file{'s' if n != 1 else ''} you saw in {folder}/ hold no real secrets? "
                                     "Then the sandbox stops hiding them and reads of them stop asking, until each "
                                     "changes. (n marks none of them; s on one file marks just that one.)"}
+        elif kind == "permission" and isinstance(ev, dict) and ev.get("mark") in ("w", "r") \
+                and isinstance(ev.get("path"), str) and ev["path"]:
+            what = "read-only" if ev["mark"] == "r" else "writable"
+            shown = clean(ev["path"]) + ("/" if ev.get("folder") and not ev["path"].endswith("/") else "")
+            project = ev.get("scope") == "project"
+            self.ask = {"kind": kind, "mark": ev["mark"], "path": ev["path"], "folder": ev.get("folder") is True,
+                        "scope": "project" if project else "session", "what": shown,
+                        "question": f"Make {shown} {what}, "
+                                    + ("for this project, kept outside it for every later run?" if project
+                                       else "for this session?")
+                                    + " (Only you can: a tool or sub-agent can't ask this, and it is logged.)"}
+        elif kind == "permission_remove" and isinstance(ev, dict) and isinstance(ev.get("path"), str) and ev["path"]:
+            self.ask = {"kind": kind, "path": ev["path"], "what": clean(ev["path"]),
+                        "question": f"Stop keeping the choice for {clean(ev['path'])} in this project? (Only you can, "
+                                    "and it is logged.)"}
+        elif kind == "permission_first":
+            self.ask = {"kind": kind, "what": "this project's defaults",
+                        "question": "First time in this project. Keep hoplon's defaults, and not ask again? "
+                                    + " ".join(clean(str(x)) + "." for x in (ev or {}).get("defaults") or [])}
         elif kind == "leftovers_clean" and isinstance(ev, dict) and isinstance(ev.get("ids"), list) and ev["ids"]:
             n = len(ev["ids"])
             self.ask = {"kind": kind, "ids": [i for i in ev["ids"] if isinstance(i, str)],
@@ -1266,15 +1396,22 @@ class Model:
             else:
                 self.pending.append(card)
         elif t == "agent":
+            if isinstance(ev.get("id"), str):
+                self.agents[ev["id"]] = dict(ev, at=time.monotonic())
             card = self.cards.get(ev.get("id"))
             if card:
                 num = lambda k: ev[k] if isinstance(ev.get(k), int) else 0      # noqa: E731
                 done = {"done": "reported", "limit": "reported at its limit", "stopped": "stopped",
                         "error": "failed"}.get(ev.get("state"))
+                done = done or ("ended, needs you" if ev.get("state") == "waiting" else None)
                 card.agent_progress = (f"step {num('step')}/{num('max_steps')} · {num('tokens'):,} tokens"
                                        if not done else
                                        f"{done}: {num('step')} steps, {num('tokens'):,} tokens, {num('seconds')} s")
+                card.agent_end = agent_end_lines(ev)
                 card.changed()
+            for f in self.features:
+                if "agent" in f.events:
+                    f.event(self, ev)
         elif t == "result":
             card = self.cards.get(ev.get("id"))
             if card:
@@ -1319,6 +1456,7 @@ class Model:
             self.busy_since = None
             self.turn_saw = False
             self.doing = None
+            self.agents_over("stopped before it reported: the turn ended")
             if self.gen and self.gen[0]:
                 self.note(gen_text(*self.gen))
             self.gen = None
@@ -1333,6 +1471,9 @@ class Model:
             elif was_busy and ev.get("reason") == "reply" and not saw:
                 self.note("the model returned no reply (/raw shows what the endpoint sent)", W)
             self.next_queued()
+            for f in self.features:
+                if "done" in f.events:
+                    f.event(self, ev)
         elif t == "context":
             self.context = (ev.get("used"), ev.get("limit"))
             self.take_context(ev)
@@ -1352,6 +1493,7 @@ class Model:
                 self.busy_since = None
                 self.turn_saw = False
                 self.doing = self.gen = None
+                self.agents_over("stopped before it reported: the turn ended with an error")
                 if self.pending:
                     self.retire("the turn ended with an error")
                 self.next_queued()
@@ -1431,6 +1573,49 @@ class Model:
         if src in LIMIT_SOURCES:
             self.limit_source = src
 
+    def agents_over(self, why):
+        """A turn or hoplon has ended, so no sub-agent is still working: one whose own end event never came is shown
+        as stopped, never as running."""
+        for r in self.agents.values():
+            if r.get("state") == "running":     # a "waiting" one has ended already: it needs you, and says what for
+                r.update(state="stopped", doing=None, why=why)
+                if r.get("kind") == "agent_write":
+                    # hoplon never said how its session ended: the branch it was working on isn't known to be kept
+                    r.pop("branch", None)
+                    r["unseen"] = True
+                    r["why"] = why
+
+    def agent_rows(self):
+        """The agents tree for the info panel: the main agent, then each sub-agent in the order it started, from
+        hoplon's own "agent" events (what it is doing now is hoplon's view of it, never its own words). A delegate
+        waiting for your answer is listed too, as waiting for you."""
+        now, h = time.monotonic(), self.hello or {}
+        ep = h.get("endpoint") or {}
+        cards = [c for c in self.pending if c.ev.get("kind") in ("agent", "agent_write")]
+        asking = bool(self.pending)
+        run = self.running_card()
+        working = [r for r in self.agents.values() if r.get("state") == "running" and isinstance(r.get("id"), str)]
+        doing = (f"running {clean(run.id)}" if run else self.doing if isinstance(self.doing, str) else
+                 f"waiting for sub-agent {one_row(working[-1]['id'])}" if working and self.busy else
+                 "waiting for the model" if self.busy else None)
+        main = {"id": "main", "parent": None, "task": "", "model": ep.get("model"), "endpoint": ep.get("name"),
+                "state": "waiting" if asking else "running" if self.busy else "idle",
+                "doing": "waiting for your answer" if asking else doing}
+        rows = [main]
+        for r in self.agents.values():
+            row = {k: r.get(k) for k in ("id", "parent", "task", "model", "endpoint", "state", "step", "max_steps",
+                                         "tokens", "doing", "error", "why", "kind", "branch", "asked", "copy", "unseen")}
+            secs = r.get("seconds") if isinstance(r.get("seconds"), int) else 0
+            row["secs"] = secs + (int(now - r["at"]) if r.get("state") == "running" else 0)
+            rows.append(row)
+        for c in cards:
+            if c.id not in self.agents:
+                rows.append({"id": c.id, "parent": "main", "task": one_row(str(c.ev.get("task", "")))[:80],
+                             "kind": c.ev.get("kind"),
+                             "model": c.ev.get("model"), "endpoint": c.ev.get("endpoint"), "state": "waiting",
+                             "doing": "waiting for your answer", "secs": 0})
+        return rows
+
     def running_card(self):
         """The sandboxed run going on now, if any."""
         return next((c for c in reversed(list(self.cards.values()))
@@ -1459,6 +1644,9 @@ class Model:
         elif not card and self.busy and self.can_halt() and self.exited is None:
             self.note("stopping hoplon's turn: its reply ends at the next words, and what is waiting is declined…", W)
             self.send({"type": "stop"})
+        elif not card and any(r.get("state") == "running" for r in self.agents.values()):
+            self.note("a sub-agent is working; this hoplon can't stop a turn. It ends at its limits, and what it did stays "
+                      "on its branch.", R)
         elif not card:
             self.note("nothing is running in the sandbox. A command in the shell pane stops with Ctrl-C there "
                       "(/shell shows it).")
@@ -1590,6 +1778,7 @@ class Model:
 
     def exit(self, code, err=""):
         self.exited, self.busy, self.busy_since, self.turn_saw = code, False, None, False
+        self.agents_over("stopped before it reported: hoplon exited")
         for card in self.cards.values():
             if card.ev.get("kind") in RUNS and card.state == "running":
                 card.state, card.detail = "error", "hoplon exited before it finished"
@@ -1618,10 +1807,48 @@ class Model:
         if self.exited is not None:
             self.note("hoplon is not running", R)
         elif self.busy:
-            self.queued.append(self.add(UserMsg(text, queued=True, attachments=attachments)))
+            msg = self.add(UserMsg(text, queued=True, attachments=attachments))
+            self.queue_serial += 1
+            msg.qid = self.queue_serial
+            self.queued.append(msg)
         else:
             self.turn += 1
             self.send_turn(self.add(UserMsg(text, attachments=attachments)))
+
+    def last_queued_message(self):
+        """The newest message still waiting for the reply to end (a queued command isn't one), or None."""
+        for item in reversed(self.queued):
+            if isinstance(item, UserMsg):
+                return item
+        return None
+
+    def editing_queued(self, qid):
+        """The prompt box holds the queued message qid for editing (or, with None, no longer does): its card says so."""
+        for item in self.queued:
+            if isinstance(item, UserMsg) and item.mark == "editing" and item.qid != qid:
+                item.mark = ""
+                item.changed()
+        msg = self.last_queued_message()
+        if qid is not None and msg is not None and msg.qid == qid and msg.mark != "editing":
+            msg.mark = "editing"
+            msg.changed()
+
+    def edit_queued(self, qid, text):
+        """What you sent after recalling the queued message qid: its text becomes text, or, text being empty, it is
+        withdrawn. False when it is no longer the last one queued (it was sent meanwhile): the caller then treats
+        text as a new message, so nothing typed is lost."""
+        msg = self.last_queued_message()
+        if msg is None or msg.qid != qid:
+            return False
+        msg.mark = ""
+        if text.startswith("/") and not text.startswith("//") or not text.strip():
+            self.queued.remove(msg)               # emptied, or turned into a command: the message is taken back
+            msg.queued, msg.mark = False, "withdrawn"
+            msg.changed()
+            return bool(not text.strip())
+        msg.text = text[1:] if text.startswith("//") else text
+        msg.changed()
+        return True
 
     def can_look(self):
         """hoplon answers commands that only look even while it is replying."""
@@ -1849,6 +2076,7 @@ class Model:
             "proposals": [{"id": c.id, "title": c.title(), "state": c.state, "detail": clean(c.detail)}
                           for c in self.cards.values() if c.state != "auto"],
             "commands": self.recent,
+            "agents": self.agent_rows(),
             "plan": self.plan and {"goal": clean(self.plan.get("goal", "")), "auto": self.plan_auto,
                                    "steps": [{"n": st.get("n"), "text": step_text(st), "status": st.get("status")}
                                              for st in self.plan.get("steps") or []]},
@@ -1935,7 +2163,7 @@ class Model:
             msg["edits"] = {str(n): c for n, c in edits.items()}
         self.send(msg)
 
-    def decide(self, accept, not_secret=False, edited_text=None):
+    def decide(self, accept, not_secret=False, edited_text=None, scope=None):
         """not_secret: you allowed a secret-looking read and said it holds none, so hoplon won't ask about it again
         until the file changes. An accept of a card whose drawing left something out, which you haven't viewed in
         full, is refused (False): approving what you couldn't see isn't a review."""
@@ -1962,6 +2190,8 @@ class Model:
             extra["not_secret"] = True
         if accept and isinstance(edited_text, str) and card.ev.get("kind") == "memory":
             extra["edited_text"] = edited_text
+        if accept and card.ev.get("kind") == "allow":
+            extra["scope"] = scope or "file"
         self.send(answer(card, "decision", decision="accept" if accept else "decline", **extra))
         return True
 
@@ -2306,8 +2536,24 @@ class Shell:
         return cls(pane) if pane and os.environ.get("TMUX") else None
 
     def tmux(self, *args, data=None, check=False):
-        r = subprocess.run(["tmux", *args], input=data, capture_output=True, text=True, timeout=5, check=check)
+        """Run a tmux command. Any user on this host can list its arguments, so text from the conversation, the shell
+        or a file goes in as data (its stdin), never as an argument."""
+        r = subprocess.run(["tmux", *args], input=data, capture_output=True, encoding="utf-8",
+                           errors="surrogateescape", timeout=5, check=check)
         return r.stdout
+
+    def send_text(self, pane, text):
+        """Send text to a pane as if typed (a newline is Enter), through a buffer that is gone afterwards. Without
+        paste-buffer's -p, so the program there gets no bracketed-paste codes around it."""
+        try:
+            self.tmux("load-buffer", "-b", "hoplon-type", "-", ";",
+                      "paste-buffer", "-d", "-b", "hoplon-type", "-t", pane, data=text, check=True)
+        except BaseException:
+            try:
+                self.tmux("delete-buffer", "-b", "hoplon-type")
+            except (OSError, subprocess.SubprocessError):
+                pass
+            raise
 
     def opt(self, name):
         return self.tmux("show", "-gv", name).strip()
@@ -2412,7 +2658,7 @@ class Shell:
 
     def copy(self, text):
         """To tmux's buffer and, through the terminal (OSC 52), the system clipboard where the terminal allows it."""
-        self.tmux("set-buffer", "-w", "-b", "hoplon-copy", "--", text)
+        self.tmux("load-buffer", "-w", "-b", "hoplon-copy", "-", data=text)
 
     def popup_menu(self, *args):
         """tmux's display-menu in this pane, without waiting for it to close. Titles, names and commands are tmux
@@ -2672,6 +2918,13 @@ class App:
             if ask["kind"] == "work_setup":
                 other = ("g", " git here instead   ") if ask.get("mode") == "scratch" else \
                     ("t", " temporary tree instead   ")
+                if ask.get("bare"):         # nothing is writable: starting needs a choice
+                    return ([[(ask["question"], W)], [("  w", A), (" make the whole folder writable   ", ""),
+                                                       ("e", A), (" edit the list   ", ""), ("r", A),
+                                                       (" go ahead read-only   ", ""), (other[0], A), (other[1], ""),
+                                                       ("c", A), (" cancel", "")]], None,
+                            f"w whole folder writable · e edit the list · r read-only · {other[0]} "
+                            f"{other[1].strip()} · c or Esc cancel")
                 return ([[(ask["question"], W)], [("  s", A), (" start   ", ""), (other[0], A), (other[1], ""),
                                                    ("e", A), (" edit the list   ", ""), ("c", A), (" cancel", "")]],
                         None, f"s start · {other[0]} {other[1].strip()} · e edit the list · c or Esc cancel")
@@ -2679,8 +2932,10 @@ class App:
                 return ([[(ask["question"], W)], [("  s", A), (" save them, then quit   ", ""), ("d", A),
                                                    (" discard them and quit   ", ""), ("c", A), (" stay", "")]], None,
                         "s save, then quit · d discard and quit · c or Esc stay")
-            if ask["kind"] in ("fixtures_use", "fixtures_clear", "leftovers_clean", "not_secret", "memory_forget"):
-                yes = {"fixtures_use": "use them", "fixtures_clear": "delete it",
+            if ask["kind"] in ("fixtures_use", "fixtures_clear", "leftovers_clean", "not_secret", "memory_forget",
+                               "permission", "permission_remove", "permission_first"):
+                yes = {"fixtures_use": "use them", "fixtures_clear": "delete it", "permission": "make it so",
+                       "permission_remove": "forget it", "permission_first": "keep the defaults",
                        "not_secret": "they hold none" if len(ask.get("marks") or ()) > 1 else "it holds none",
                        "memory_forget": "forget it"}.get(ask["kind"], "remove them")
                 return ([[(ask["question"], A)], [("  y", A), (f" {yes}   ", ""), ("n", A), (" no", "")]], None,
@@ -2725,6 +2980,9 @@ class App:
             if c.ev.get("kind") == "work_plan":
                 lines.append([("  Once approved, each item is coded, tested and committed on the session's branch "
                                "without asking.", Q)])
+            if c.ev.get("kind") == "agent_write":
+                lines.append([("  It writes only what the plan lists, in a copy, and its checks must pass; what it does "
+                               "reaches your files only when you /merge it.", Q)])
             if c.ev.get("kind") in ("sandbox", "tool") and (found := card_non_ascii(c.ev)):
                 lines.append([(f"  non-ASCII characters: {', '.join(found)}", W)])
             if c.cut and not c.seen:
@@ -2740,6 +2998,12 @@ class App:
                 return lines, None, "y send it once · a send it, and stop asking until it changes · n or Esc don't send it · v view"
             elif isinstance(c.ev.get("to"), str):
                 lines.append([(f"  Allowing sends it to the planner, at {one_row(c.ev['to'])}", W)])
+            if c.ev.get("kind") == "allow":
+                fo = c.ev.get("folder")
+                lines.append([("  y", A), (" allow this file   ", "")]
+                             + ([("f", A), (f" allow its folder {one_row(str(fo))}   ", "")] if fo else [])
+                             + [("n", A), (" no", "")])
+                return lines, None, "y allow this file · " + ("f allow its folder · " if fo else "") + "n or Esc no"
             if c.ev.get("kind") == "memory":
                 lines.append([("  y", A), (" save & bless   ", ""), ("e", A), (" edit first   ", ""),
                               ("n", A), (" no   ", ""), ("v", A), (" view it all", "")])
@@ -2837,7 +3101,10 @@ class App:
             return
         if self.prompt and isinstance(k, str) and k.isprintable() and not (m.pending or m.ask):
             self.shell.tmux("select-pane", "-t", self.prompt)    # typing belongs in the prompt pane
-            self.shell.tmux("send-keys", "-t", self.prompt, "-l", k)
+            try:
+                self.shell.send_text(self.prompt, k)
+            except subprocess.CalledProcessError:
+                pass                                             # the prompt pane is gone
             return
         if m.ask and not m.pending:
             if isinstance(k, str):
@@ -2865,6 +3132,9 @@ class App:
             if k in ("y", "Y"):
                 if self.ready(m.pending[0]):
                     m.decide(True)
+            elif k in ("f", "F") and m.pending[0].ev.get("kind") == "allow" and m.pending[0].ev.get("folder"):
+                if self.ready(m.pending[0]):
+                    m.decide(True, scope="folder")
             elif k in ("e", "E") and m.pending[0].ev.get("kind") == "memory":
                 self.edit_memory_card()
             elif k in ("a", "A") and m.pending[0].ev.get("secret"):
@@ -2954,7 +3224,15 @@ class App:
                 "running": self.m.running_card() is not None or self.m.shell_run is not None,
                 "halt": self.m.busy and self.m.can_halt() and self.m.exited is None,
                 "status": " · ".join(status), "exited": self.m.exited is not None,
-                "q": self.question()}
+                "q": self.question(), "queued": self.queued_view()}
+
+    def queued_view(self):
+        """The newest queued message, as the prompt pane can tell it from its own history: its id, and a digest of its
+        text (never the text itself, which can be long). None when nothing is waiting."""
+        msg = self.m.last_queued_message()
+        if msg is None:
+            return None
+        return {"id": msg.qid, "sum": hashlib.sha256(msg.text.encode("utf-8", "replace")).hexdigest()[:16]}
 
     def question(self):
         """An id for the question showing in the prompt pane. An answer must name it, so an answer meant for a
@@ -2984,8 +3262,12 @@ class App:
         """What the prompt pane sends: typed messages, answers, scrolling, quitting."""
         t = msg.get("type") if isinstance(msg, dict) else None
         if t == "input" and isinstance(msg.get("text"), str):
-            self.m.submit(msg["text"])
+            qid = msg.get("edit")
+            if not (type(qid) is int and self.m.edit_queued(qid, msg["text"])):
+                self.m.submit(msg["text"])
             self.scroll = 0
+        elif t == "edit" and (msg.get("id") is None or type(msg.get("id")) is int):
+            self.m.editing_queued(msg.get("id"))
         elif t == "key" and isinstance(msg.get("key"), str) and len(msg["key"]) <= 3:
             if msg.get("q") != self.question() or self.question() is None:
                 return True                                # an answer to a question that isn't showing
@@ -2998,6 +3280,12 @@ class App:
                     self.answer("n")
             elif self.m.pending or self.m.ask:
                 self.key(k)
+        elif t == "draft" and isinstance(msg.get("typing"), bool):
+            self.m.typing = msg["typing"]
+            if not self.m.typing:       # the box emptied (sent, or cleared): a question that waited for it can come now
+                for f in self.m.features:
+                    if "done" in f.events:
+                        f.event(self.m, {"type": "done"})
         elif t == "scroll" and msg.get("bottom") is True:
             self.follow()
         elif t == "scroll":
@@ -3369,6 +3657,23 @@ class App:
                 m.send({"type": "not_secret", "marks": ask["marks"]})
             else:
                 m.note(f"{clean(ask['what'])}: not marked")
+        elif ask["kind"] == "permission":
+            m.ask = None
+            pf = m.feature("permissions")
+            if k == "y" and pf:
+                pf.answered(m, ask)
+            else:
+                m.note(f"{clean(ask['what'])}: not changed")
+        elif ask["kind"] in ("permission_remove", "permission_first"):
+            m.ask = None
+            pf = m.feature("permissions")
+            if k == "y" and pf:
+                pf.answered(m, ask)
+            elif ask["kind"] == "permission_first":
+                m.note("not kept: hoplon asks again next time · /permissions project w PATH keeps a path writable "
+                       "for this project", Q)
+            else:
+                m.note(f"{clean(ask['what'])}: kept")
         elif ask["kind"] == "memory_forget":
             m.ask = None
             if k == "y":

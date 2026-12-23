@@ -135,9 +135,16 @@ remembered.
 *LLM06, ASI02, AML.T0053, AML.T0101.* The causes OWASP names are too much functionality, too
 much permission and too much autonomy.
 
-- **Functionality.** Six tools: propose a command, read a file, list a directory, write a
-  file, edit a file, propose a plan. No delete, no fetch, no execute on your system. A seventh,
-  `run_in_sandbox`, exists only in coding mode with a profile's sandbox (section 5). Tool sets you bless and enable add their tools (below).
+- **Functionality.** Eight tools always: propose a command (shown, never run), read a file, list a
+  directory, search files, write a file, edit a file, delete one file (not a directory), propose a
+  plan. Every one but the command asks you first, except where a rule below lets a read, listing or
+  search of what isn't hidden or secret-looking go ahead in coding mode. No fetch, no execute on your
+  system. `hoplon_state` and the memory tools (`read_memory` for a memory you blessed, `propose_memory`)
+  come with them where someone is there to answer. Others are offered only when their condition holds:
+  `run_in_sandbox` and `request_samples` in coding mode with a profile's sandbox (section 5);
+  `suggest_skills` when blessed skills are left to suggest; `delegate` and `delegate_write` below;
+  `hoplon_log` only after you unlock log access for the session. A work session offers its own set
+  (section 5). Tool sets you bless and enable add their tools (below).
   `hoplon_state` reads this session's own settings (endpoint and model, context use, profile, coding
   mode, edits and its approved files, the read-only list, the sandbox, skills and tool sets on, a plan or work session) so
   the model can answer questions about your setup; it runs without asking (rule `state_read`) because
@@ -160,6 +167,48 @@ much permission and too much autonomy.
   steps, 10 minutes (a reply, a wait to retry or a run still going then is cut off, keep-alive
   comments or not) and 200,000 tokens (counted before each request is sent, as it will carry them, and
   estimated when the server reports none), and a turn at most four. Its refusals are logged as `decision` records with `by: "agent_refused"`.
+  A profile's `agents.per_turn` (0 to 4) and `agents.per_session` (1 to 100, in all, of either kind) can only
+  lower how many start: past either, the call is refused with the limit and its number (a `decision` record
+  with `by: "agent_refused"`, the `cap` and its `limit`) and nobody is asked. A proposal still waiting for
+  your answer counts, and a decline gives its place back. They are in the profile's hash, so changing one
+  means blessing again.
+- **Writing sub-agents.** In coding mode, with a sandbox, `delegate_write` proposes a sub-agent that may
+  write. It is a separate tool and proposal kind (`agent_write`) from `delegate`, and **the proposal is
+  the plan you approve**: the task, the files and folders it may write (everything else is read-only),
+  the checks it must pass, its limits (the profile's steps per item, 20 by default; 30 minutes; 200,000 tokens; offline: the
+  card shows the ones that will apply) and the model and endpoint. Nothing is made, run or written before you accept, and no auto rule or standing approval can
+  accept it (`gate.py` alone decides; `standing()` names the kind and answers none). It is refused before
+  asking you when a work session is running, when the checkout is a git repo with uncommitted changes to tracked
+  files (untracked files are not in its copy, so they neither count nor reach it),
+  when the sandbox's network is on, or when one already started this turn; it is never offered to a
+  sub-agent or in a work session. Accepted, it runs its own work session in a private copy, on its own
+  `hoplon/work-N` branch (a temporary tree outside a git repo), with the plan's list and the same rules
+  as the main agent: read-only and secret files, `.git` and files outside the list are refused, and it
+  has no `propose_work_plan`, so the checks can't be changed or skipped. Anything that would ask you,
+  an allow card included, is not performed and nothing is routed to you: the run ends, its state says it
+  needs you, and its report and the audit log (`agent_asked`) say what it asked for. It always ends,
+  never pauses; when it is done, stopped (Ctrl-C reaches it), at a limit or on an error, its work
+  session is ended in a `finally`: what it did is committed, published to its branch and, when the branch
+  was published and has commits, joins `:merge`'s waiting list, and the copy is removed. If a commit, the
+  publishing or the removal fails, the copy is kept on purpose (`:leftovers` lists it, with its age),
+  the run ends as an error, never as done, and its report, its agent row and the audit log say what
+  failed, the branch if there is one and where the copy is; a run that changed nothing queues nothing and
+  names no branch. A profile can only lower its limits, never raise them: `agents.write_minutes` (1 to
+  30) and `agents.write_tokens` (1,000 to 200,000) are validated against those ceilings when the profile
+  loads, the plan carries the numbers that apply and the run is held to the plan's, and `agents.write:
+  false` removes the tool (a call is refused, never asked). Writers stay one a turn whatever the profile
+  says. Your
+  checkout and its branch, and the main agent's sandbox root, approved files and work state, are
+  unchanged: only you merge. The list binds commands as well as the file tools: a command in its sandbox
+  can change any file in the copy, so before its checks run, and before every commit (the end of its
+  run included), hoplon puts back every changed path the list doesn't mark `w`: a tracked one from the
+  copy's last commit, an untracked one removed (ignored files are not committed; the paths are read
+  with `git status -z`, so no name passes for another). The checks run on exactly what is committed,
+  the sub-agent is told which paths were put back, and so are the main model (in its report) and the
+  audit log (`work_reverted`). A second check at `:merge`: a waiting branch from a writing sub-agent
+  carries its list, and `:merge` refuses (and `:merge diff` says so first) when the branch's diff from
+  where it started names a path the list doesn't mark `w`, even if the first had a hole (audit:
+  `work_merge_refused`). In a folder that isn't a git repository, copying back takes only `w` paths.
 - **Permission.** File tools take relative paths only. `..`, absolute paths and `~` are
   rejected, and each path is walked one component at a time with `O_NOFOLLOW`, so a symlink
   anywhere in it is refused. Reads refuse FIFOs, devices and binary files. New files are
@@ -338,7 +387,44 @@ in between.
   (as in `.gitignore`) mark files the model may not change. Its edits, writes and deletes of them are refused
   outright, never asked about, so no hasty approval undoes it; sandboxed runs mount them read-only;
   and a work session whose branch changed one is not merged. The list file itself is always
-  read-only to the model; only you add to it (`:readonly add`, `/readonly add`, or your editor).
+  read-only to the model; only you add to it (`:readonly add`, `/readonly add`, or your editor). Each list decides
+  for itself: a `!` line in the project's file exempts only that file's own patterns, and never cancels a rule of
+  your profile's `read_only` or a path you marked read-only for the project or the session, so a cloned project's
+  `!*` leaves your list standing.
+- **Permissions are changed only by you.** `:permissions` (`/permissions`, the JSON `permissions`) shows the rules in force
+  from the gate's own state, says where each comes from (hoplon's default, this project, this session), and says that
+  commands you run yourself (the shell, `!`) are not held to them. `:permissions r PATH` adds a path to a read-only
+  list for this session, which the file tools, the sandbox's read-only mounts and `:merge` read like your saved one;
+  `w` takes that mark off and, in a work session in a temporary tree, widens its list by the same `allow_path` as
+  `:work allow`. Each change is asked of you at the keyboard (hoplon-tui's files pane only sends the question), is
+  logged as `permission_mark` (or `work_allow`) with `by: "user"` and its source, and lasts until hoplon exits. No
+  tool the model can call does it, and a sub-agent's engine refuses it. A path that keeps its own rules (hidden and
+  secret-looking files, `.git`, memory files, a `pyvenv.cfg`) or is on your saved read-only list can't be made
+  writable this way.
+- **What you keep for a project lives outside it.** `:permissions project w PATH` or `project r PATH` also keeps the
+  choice for this project, and `:permissions remove PATH` forgets one; each is asked of you, and logged as
+  `permission_save` or `permission_remove` with `by: "user"`, its source and `scope: "project"`. The choices are one
+  small file per project (0600), named from the project's real path, in hoplon's own config directory
+  (`~/.config/hoplon/projects/`), never in the project: the model's file tools take only paths inside the project
+  (absolute paths, `..` and `~` are refused, and a link in the project that leads out is refused), a sandbox run is
+  given a copy of the project and nothing from the config directory, and a work copy is made from the project's files
+  alone, so nothing an agent can write changes them. They are read at startup into the same rules the gate reads: a
+  kept `r` is a read-only rule (source "this project"), and a kept `w` only adds a line to the list a work session
+  in a temporary tree starts from, which you still review. Your profile's `work` block can do the same, and is read
+  the same way: its `writable` and `leave_out` paths only fill that list (after what you kept, before hoplon's own
+  suggestions), never skip your review of it, and never reach a path a kept `w` couldn't (hidden and secret-looking
+  names, `.git`, memory files, a `pyvenv.cfg`, a read-only list), a file that looks secret, or a path the project
+  doesn't have. Without a `writable` list (and nothing kept writable), hoplon's own default `w ./` fills the list, held
+  to the same rules: a secret-looking file is left out, `.git`, memory files and a `pyvenv.cfg` are never written, a
+  write to a hidden name still asks you each time, and every read-only list still wins over it. The profile's `data` paths are stored and have no effect in this
+  release (kept for a later one). A kept `w` never beats the rules above: one on a hidden or
+  secret-looking name, under `.git`, a memory file, a `pyvenv.cfg`, or on a read-only list (the project's file, your
+  profile, or what you kept) is refused when loaded, said once, and shown as ignored until you remove it. The first
+  time in a project with nothing kept and no read-only list, hoplon asks once what is writable, with its defaults
+  filled in, only with you at the keyboard (the REPL, hoplon-tui): never in a run with a prompt, never by a sub-agent;
+  accepting the defaults changes nothing about what the gate does. (If you start hoplon in your home directory or
+  above it, with `--coding-anywhere`, the config directory is inside what the file tools can name, as the rest of
+  hoplon's config is: those are hidden names, which always ask.)
 - **Your version is kept before an edit.** When you approve an edit, write or delete of a file whose current
   version git doesn't have (uncommitted changes, or untracked), hoplon first saves that version as a
   commit on `refs/hoplon/saved`, off every branch: your branch, index and other files are untouched,
@@ -356,15 +442,19 @@ in between.
   the one place hoplon executes model output without a person in between, so the container
   carries the safety instead:
   - It never runs where coding mode is refused (section 7), and `--coding-anywhere` doesn't
-    change that: the overlay would copy your whole home directory, or a credential directory,
+    change that: the overlay (or Apptainer's copy) would hold your whole home directory, or a credential directory,
     into a container that runs commands without asking.
   - With no `image`, the root is an empty tree made for the run, with only the host's `/usr` and `/etc`
     (and top-level `/bin`, `/lib` and the like) mounted read-only, as in `sandbox/run`: no home
     directory, `/opt`, `/var` or `/run`. With an `image`, that image, never pulled.
-  - The project is a copy-on-write overlay (`-v DIR:/work:O`). Whatever the command writes,
-    including `.git`, build files and test configuration, is discarded with the container, so it
-    can't leave behind something you later run on the host. Real changes are only the edits and
-    writes you approve.
+  - Under podman the project is a copy-on-write overlay (`-v DIR:/work:O`). Apptainer has no such
+    mount, so hoplon makes a private throwaway copy of the project instead (mode 0700, symlinks not
+    followed, at most 512 MiB, a larger project is refused), in which a secret-looking file is an
+    empty file and a hidden directory an empty one, so those bytes are never copied, and the same
+    covering and guard below apply as well. Either way, whatever the command writes,
+    including `.git`, build files and test configuration, is discarded with the container (or the
+    copy), so it can't leave behind something you later run on the host. Real changes are only the
+    edits and writes you approve.
   - Secret-looking files and directories (by name, or by contents, including the endpoint key)
     are covered by `/dev/null` or an empty read-only directory. A guard inside the container
     checks each of them is empty before the command starts, and the run is refused if one
@@ -400,10 +490,13 @@ in between.
     can read your history, other branches or tags, including a secret that was committed once and
     removed. Your own files and branch are never written; you merge the branch yourself, with git.
   - In a folder that isn't a git repository, nothing is made until you have seen the list of what
-    each way would hold and chosen one. A temporary tree is a snapshot under
+    each way would hold and chosen one. A temporary tree's list starts with the whole folder writable
+    (`w ./`, hoplon's default, shown as such on `/permissions`) unless your profile's `work.writable` or a path you kept
+    writable for the project says otherwise (`"writable": []` starts it read-only), and you review it before anything is
+    made; nothing reaches your folder until `:merge`, and the default adds no way past the rules below. A temporary tree is a snapshot under
     `~/.local/state/hoplon/scratch/` without the files you leave out, secret-looking files or
     `.git` folders, and without following symlinks; the model's edits to anything you didn't mark
-    writable are refused. Your folder is written only by `:merge`, which copies back only writable
+    writable ask you first (below): only you can widen that list, never the model, by any tool. Your folder is written only by `:merge`, which copies back only writable
     files not on your read-only list, and only one you haven't changed since the snapshot (compared byte for byte, again just before each is written), whose
     new version doesn't look secret, with no symlink on its way; each file is written to a
     temporary name beside it and renamed into place. Git here writes `.gitignore` (appending to
@@ -426,7 +519,7 @@ in between.
     copy's git directory, all `GIT_*` variables from the environment dropped, and
     `core.hooksPath=/dev/null`, `core.fsmonitor=false`, signing, external diff and textconv, and
     bare-repository discovery off. No file tool may write under `.git`, and the sandbox still runs
-    on a throwaway overlay of the copy, so a test can't leave anything behind. The copy's git
+    on a throwaway overlay (under Apptainer, a private copy) of the copy, so a test can't leave anything behind. The copy's git
     directory is beside its files, not among them, and the sandbox mounts only the files: the
     git directory holds every file of the commit, the ones the sandbox hides as secrets too.
   - Edits, writes and deletes (`delete_file`, one regular file, never a directory or a symlink) apply
@@ -441,6 +534,20 @@ in between.
     can change, so a large file is checked like any other rather than always asking. When one of
     these edits is declined, the model is told why it had to ask, unless the reason is that the
     file or the change looks secret: then it hears only that it was declined.
+  - In a temporary tree, a write, edit or delete the list alone refuses is not applied: a card asks you
+    whether to allow that file, allow its folder, or not. Only a choice of yours, on that card or with
+    `:work allow PATH` (`/work allow PATH`, the JSON `work_allow`), widens the list; no tool the model can call
+    does, and the card is not a tool. Each widening is logged as `work_allow` (the path, whether a file or
+    a folder, the whole list now, `by: "user"` and where it came from). It adds only that path to what
+    `:merge` may copy back, and every other check is unchanged: hidden and secret-looking files, `.git`, memory
+    files and a `pyvenv.cfg` are never offered and `:work allow` refuses them (so does a file whose contents look
+    secret, until you mark it as holding none: its card is not offered to the model either), the read-only list
+    (`.hoplon/read-only` and the profile's) still refuses a path whatever the list says, a change you
+    made in your folder since the snapshot still stops its copy back, and a new version that looks secret
+    still isn't copied. Allowing makes nothing run by itself: the call the card was about (the same tool, path and
+    arguments) is made again at once, and goes ahead only if the rules that would approve it in the copy approve it
+    now (the plan is approved, nothing is hidden or looks secret, the usual checks); a call that would ask is not
+    made, and the model is told to make its change again, which asks as it always did.
   - The sandbox still hides secrets and runs offline: a session can't start with the network on,
     the network can't be turned on during one, and a finish test checks again before it runs.
     Per-item checks approved with the plan run offline in the sandbox on `finish_item` just like
@@ -462,8 +569,12 @@ in between.
     and removing the copy. If git fails while ending, or a file the model wrote is not in its
     commits (git ignores it, or it is inside a submodule's directory), the copy is not deleted;
     what is committed still goes to the branch. A hoplon killed outright (SIGKILL, a
-    crash) leaves its copy in `~/.local/state/hoplon/work/`; your repository has whatever reached
-    the branch. Once a plan, finish or retry takes effect, the rest of
+    crash) leaves its copy in `~/.local/state/hoplon/work/` (a writing sub-agent's copy too, as it
+    runs a work session of its own) or, in a folder that isn't a git repository, its temporary tree in
+    `~/.local/state/hoplon/scratch/`; your repository has whatever reached the branch. The next hoplon
+    lists what it finds with its age, and `:leftovers` lists them again. `:leftovers save` puts a work
+    copy's work on a new `NAME-kept` branch, never replacing a branch; a temporary tree is only looked
+    at and copied back by you, never by hoplon on its own; `:leftovers clean` removes the stale ones that are safe to remove. Once a plan, finish or retry takes effect, the rest of
     that reply's calls are not run: they were decided for the state before it.
   - A profile can plan with another model (`work.planner`). On the same endpoint, nothing new
     is trusted. A second endpoint must be blessed like any other, the profile's summary says it
@@ -569,6 +680,18 @@ safe and prompts are rare enough to be read.
   by a rule is logged as a `decision` with `by` naming the rule, the same record your own decisions
   get. `tests/test_invariants.py` checks all of this, and the audit and end-of-input rules above,
   over every row, and that nothing else in hoplon makes a proposal automatic.
+- Every rule that may approve a proposal without asking, and no other (`AUTO_RULES`; each is
+  described where its subject is, and all are here): `offline_run`, a sandboxed run with the network
+  off; `coding_read`, in coding mode a read, listing or search of what isn't hidden or secret-looking;
+  `plan_read`, a read or listing the approved plan names; `plain_tool`, a tool that says it only reads,
+  uses no network and runs as you; `blessed_auto`, a tool you let run without asking when you blessed
+  its set; `work_copy`, an edit, write or delete in a work session's copy; `approved_file`, a further
+  edit to a file you approved one for (`edits: approved-files`); `work_step`, a work session's own
+  finish or retry, which only moves it along; `log_read`, the model's query of the audit log's
+  metadata, only while you have unlocked it for the session; `memory_read`, reading a memory you
+  already blessed; `state_read`, reading hoplon's own settings; `work_defer`, deferring a proposed
+  memory until the work session ends, with nothing written; `blessed_skill`, `agent_same_server` and
+  `agent_endpoint`, as above. A plan to let a sub-agent write (`agent_write`) matches none.
 - An edit that cannot be previewed is not applied.
 - A change is written only if the file is still as it was when the change was made. The one
   exception: an edit made against a file that earlier edits in the same reply have since changed
@@ -581,11 +704,12 @@ safe and prompts are rare enough to be read.
   the whole new content instead, says the file is replaced entirely, and says when it will stay
   executable.
 - Coding mode exists to cut prompt fatigue, and it removes only read prompts. Writes always
-  ask (unless you opt into edits `approved-files`, below). It never applies to hidden files, is tied to the directory it was granted in, and is
+  ask (unless you opt into edits `approved-files`, below, or are in a work session's copy, which has its
+  own rule, `work_copy`: section 5). It never applies to hidden files, is tied to the directory it was granted in, and is
   shown in the banner with where it came from.
 - `"edits": "approved-files"` (opt-in, off by default) is the one exception to "writes always
-  ask". After you approve an edit or write to a file, further ones to that same path apply
-  without asking. A delete always asks: approving an edit to a file never lets a delete of it through. The trade-off: text the model reads (a prompt injection in a file, a web page
+  ask" in your own project, besides a work session's copy (next item). After you approve an edit or write to a file, further ones to that same path apply
+  without asking. A delete asks too: approving an edit to a file never lets a delete of it through. The trade-off: text the model reads (a prompt injection in a file, a web page
   you shared, a tool's output) could then rewrite a file you approved once, without a question.
   What limits it:
   - It covers only files you approved by hand in this process. The set is in memory only, never
@@ -598,6 +722,12 @@ safe and prompts are rare enough to be read.
     The model can't change a file's mode, so that can't happen behind it either.
   - It is independent of plans: approving a plan adds no files to the set (a planned edit you
     then approve counts like any other), and the set doesn't approve plan steps.
+- In a work session's copy (rule `work_copy`) an edit, a write and a delete apply without asking, once the
+  plan is approved and while an item of it is being worked on or reviewed, in the copy only: a branch of
+  its own, or a temporary tree outside a git repository, and a writing sub-agent's copy under its list.
+  Hidden files, a file or new text that looks secret, a `pyvenv.cfg`, a file that can't be shown as a
+  diff and every edit before the plan is approved still ask (a writing sub-agent can't be asked: its run
+  ends, needing you). `approved-files` doesn't apply there. Nothing reaches your own files until `:merge`.
 - Coding mode is refused in your home directory, in any directory that contains it (so `/`),
   in hoplon's own config directory and in the usual credential directories (`~/.ssh`, `~/.gnupg`,
   `~/.aws`, `~/.kube`, `~/.docker`, `~/.password-store`, `~/.config/gcloud`). A project
@@ -641,7 +771,11 @@ when `$TMPDIR` is on a filesystem a cluster shares.
 - A connection from another user is closed: the socket's directory keeps them out, and the
   kernel's peer credentials are checked as well.
 - Each pane connects in a role and may send only that role's messages. The info panel can switch
-  coding mode and blessed skills, as you could by typing; it cannot answer a question.
+  coding mode and blessed skills, as you could by typing, and a click on a shell command there only
+  asks the conversation pane to show you that command's share question: it cannot answer one. The audit
+  pane can only ask for pages of the audit log (`audit_fetch`: which scope, and older entries); the
+  sandbox pane only watches live sandboxed runs and sends nothing; the files pane and `hoplon-share`
+  are below, a tool set's pane and your own panels connect under roles of their own.
 - An answer names the question it answers. One meant for a question that has gone, or not yet
   appeared, is ignored, and keys typed within 0.3 s of a question appearing count as typing.
 - Messages are size-limited; a line that is too long or not JSON ends the connection.
@@ -652,7 +786,12 @@ when `$TMPDIR` is on a filesystem a cluster shares.
   can queue a share too, which it could already do by finding the socket (see below).
 - The file tree pane can only ask the conversation pane to list, view, attach or insert the path of a file.
   Listings and views go through hoplon's checks, and nothing goes to the model except an attachment you
-  reviewed in your editor first.
+  reviewed in your editor first. The mark beside each file and folder (`w` writable, `r` read-only,
+  `!` held to its own rules) is worked out by the gate's own rules for a change of it (`Gate.path_mark`),
+  never a copy of them, so it is what the gate would do: a hidden or secret-named file, and a file whose
+  contents look secret (reading it asks, an edit to it asks even in a work copy, and a work copy's
+  version is never copied back, until you mark it as holding none), are `!`; a folder has a mark only
+  when everything in it has the same one. A mark only shows: no key in the pane changes one.
 - No text from the model goes into a tmux menu, pane title or popup command, where tmux would
   run a `#(...)`.
 - The shell pane's output reaches the conversation pane through a FIFO in that same directory
@@ -740,9 +879,11 @@ descriptions that changed after approval.
   not writable by other users, and so must every directory above it, up to one owned by root.
   A sticky directory such as `/tmp` may hold it. Group write counts as safe only when the group
   is your personal one (named after you, with no other members), as with `umask 002` on
-  user-private-group systems. State files must be regular files, not symlinks. A first run
-  creates any missing parent, such as `~/.config`, private. Each refusal says which `chmod`
-  fixes it.
+  user-private-group systems. State files must be regular files, not symlinks. Every folder
+  hoplon creates, and any missing parent such as `~/.config` or `~/.local/state`, is 0700. The
+  folders of work copies and temporary trees are held to the same checks, and a copy whose `tree`
+  or `git` is a symlink or isn't yours is never committed in or fetched from. Each refusal says
+  which `chmod` fixes it.
 - Blessing a skill scans every file for hidden and control characters and lists what it found
   (`U+E0049 x3`), and says which files are binary and so could not be checked. A skill's text
   goes to the model, so text you cannot see is the risk.
@@ -857,7 +998,13 @@ stall hoplon.
 *NCSC guidance; LLM06.* `~/.config/hoplon/audit.log` records, one JSON object per line: session
 start, every proposal and decision (an automatic one with `by`, the rule that approved it), every file operation and its outcome, each `:run` and its
 exit status, each time output was shared, blessings, coding-mode changes, tool registrations
-and compactions. It records what was proposed and decided, not file contents or command text.
+and compactions; each sandboxed run and `:sandbox shell`; work sessions (`work_*`: plan, items,
+tests and checks, commits, pauses, merges and what a merge refused); sub-agents (`agent_start`,
+`agent_end`, `agent_asked`, and a refusal as a `decision` by `agent_refused`); memory (`memory_*`);
+permission changes (`permission_*`, `read_only_add`, `work_allow`); leftovers (`leftover_saved`,
+`leftover_removed`, `leftover_failed`); and `log_access` when you unlock or lock the model's log
+query, with each `log_query`. It records what was proposed and decided, not file contents or
+command text.
 
 ### 13. Transport
 
@@ -887,7 +1034,7 @@ weakened how truthful or complete that approval was.
 | 7 | Low | **Coding mode's location check was narrow,** and a file that tripped the secret detector was still read automatically. | Fixed. See 7. |
 | 8 | Low | **hoplon did not mask its own key.** | Fixed. Masked by exact value. See 4. |
 | 9 | Low | **Masking was quadratic on some input.** 32,000 characters of `a.a.a.` took about 23 seconds. | Fixed. 256 KB of the same input takes under a tenth of a second. |
-| 10 | Low | **Sandbox hardening.** Open network in `sandbox/run hoplon`, and a base image pinned by tag on a Python that had reached end of life. | Partly. There is no image any more: the sandbox uses this machine's OS. The network is still open where hoplon needs the endpoint. See 5. |
+| 10 | Low | **Sandbox hardening.** Open network in `sandbox/run hoplon`, and a base image pinned by tag on a Python that had reached end of life. | Partly. `sandbox/run hoplon` has no image any more: it uses this machine's OS (a profile's `sandbox.image`, if it names one, is used as it is and never pulled). The network is still open where hoplon needs the endpoint. See 5. |
 
 Smaller notes from the review: the path probe and the uncapped reply size are fixed (see 10 and
 11), and DECISIONS.md is corrected about what part of a skill is sent.
