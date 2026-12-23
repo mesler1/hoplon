@@ -45,8 +45,9 @@ model, default skills, sampling settings and coding mode:
   shows the files, `:edits reset` forgets them, and `:edits ask|approved-files` switches for this
   session. The set is never saved, so a resumed session starts empty. Blessing flags the field.
 - `"read_only"`: files the model may not change in any project, as `.gitignore` lines, such as
-  `["*.h5", "data/raw/"]`. They add to the project's own list, `.hoplon/read-only` (same patterns;
-  it comes after, so a `!` line there can exempt a file this list covers). The model's edits and
+  `["*.h5", "data/raw/"]`. They add to the project's own list, `.hoplon/read-only` (same patterns).
+  A `!` line in the project's file exempts only that file's own patterns: it never lifts a file this
+  list covers, so a cloned project can't turn your list off. The model's edits and
   writes to a listed file are refused without asking (it is told why), sandboxed runs see them
   read-only, and a work session that changed one isn't merged. The list file itself is always
   read-only to the model. `:readonly` (or `/readonly` in hoplon-tui) shows the patterns and where
@@ -57,7 +58,14 @@ model, default skills, sampling settings and coding mode:
   lets it use any model the session's server lists without asking, not only the endpoint's model and
   aliases; `"ask": true` makes every sub-agent ask first. Leave it out and a sub-agent with the
   endpoint's model or an alias starts at once, and anything else asks. Blessing flags `endpoints` and
-  `listed_models`, because what a sub-agent reads goes there.
+  `listed_models`, because what a sub-agent reads goes there. The same object sets the
+  [limits](#sub-agents) of sub-agents, which can only be lowered: `"write": false` turns `delegate_write`
+  off; `"write_minutes"` (1 to 30, default 30) and `"write_tokens"` (1,000 to 200,000, default 200,000) are
+  a writing sub-agent's time and token limits; `"per_turn"` (0 to 4, default 4) is how many read-only
+  sub-agents a turn starts; `"per_session"` (1 to 100, default none) is how many of either kind a session
+  starts in all. A value outside its range or of the wrong type is an error that names the profile. They
+  are part of the profile, so changing one means blessing the profile again, and `hoplon --profiles` shows
+  the ones that differ from the defaults.
 - `"layout"`: which of hoplon-tui's panes start shown, as `{"files": "shown", "panel": "hidden",
   "shell": "shown"}` (any of the three, each `"shown"` or `"hidden"`). Panes it leaves out start as
   they always do. `--files` and `--no-panel` on the command line win over it; `/files`, `/panel` and
@@ -72,7 +80,9 @@ model, default skills, sampling settings and coding mode:
   for this profile; `0`, `false` or `null` turns it off. It overrides config.json's `auto_compact` (default 80;
   see [Configuration](configuration.md)).
 - `"work"`: how [work sessions](work-sessions.md) run under this profile: the `test` command, `steps_per_item`,
-  `time_limit` and the `planner` model.
+  `time_limit` and the `planner` model; and `writable`, `leave_out` and `data` paths that fill the start list of a
+  work session in a temporary tree ([what the profile fills in](work-sessions.md#what-the-profile-fills-in); `data`
+  has no effect yet).
 - Endpoints, profiles and skills are each blessed with `hoplon --bless PATH`. A profile can only use an
   endpoint and skills that are blessed on their own. If any file changes, hoplon refuses it until you
   bless it again.
@@ -180,7 +190,7 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 endpoint or profile (none, unblessed, chan
 
 In coding mode the model can hand a task to a sub-agent: another conversation, with a model of its
 choosing, that only reads, lists and searches the project (and runs offline in the sandbox, when the
-profile has one), and then reports back. It is for research that would fill the main conversation, such
+profile has one), and then reports back. (One that writes is a separate tool, `delegate_write`, below.) It is for research that would fill the main conversation, such
 as "find every place that parses the config, and say how each handles a missing key", or for a task a
 bigger or cheaper model suits. You can ask for one in plain words ("ask a sub-agent on high to check…").
 
@@ -192,20 +202,43 @@ bigger or cheaper model suits. You can ask for one in plain words ("ask a sub-ag
 - **What it can do.** Only what coding mode does without asking: read, list and search, and offline
   sandboxed runs. Anything that would ask you, such as a file that looks like a secret, is refused, and
   the sub-agent is told to say in its report what it needed. A file holding the session's endpoint key
-  counts as a secret here too. It can't write, delete, run anything live, suggest skills or start
-  sub-agents of its own.
+  counts as a secret here too. This one can't write, delete, run anything live, suggest skills or
+  start sub-agents of its own; to change files the model uses `delegate_write` (below).
 - **Limits.** 12 steps, 10 minutes and 200,000 tokens (estimated when the server reports none); near a
   limit it is asked for its report, a request that would take it past its tokens isn't sent, and a
   reply or run still going at 10 minutes is cut off. Ctrl-C in one of its runs stops it, and the runs
   after it in the same reply don't start. Its
   report is masked like everything else and cut at 12 KiB, and the main model is told it is the
-  sub-agent's own text, to check before relying on it. A turn starts at most four. A stop (Ctrl-C, or
+  sub-agent's own text, to check before relying on it. A turn starts at most four (the profile's `agents.per_turn` can lower that, to none), and a
+  session at most `agents.per_session`, when it sets one: a start past either is refused with the limit and
+  its number, is logged (a `decision` with `by: "agent_refused"`, the `cap` and its `limit`), and never asks
+  you. A proposal waiting for your answer counts until you decline it; a decline is not a start. A stop (Ctrl-C, or
   `/stop` in hoplon-tui) stops the sub-agent and the turn.
 - **What you see.** The REPL prints a line when one starts and when it reports, and each read it makes
   as `(sub-agent pN)`. hoplon-tui shows a card with the task, the model and its steps and tokens as it
   works, and its reads below it; a long task is cut on the card until you view it whole. The audit log
   has `agent_start` and `agent_end`; every request, proposal and invalid call it made has `agent` set to
   its id, and what it was refused is a `decision` with `by: "agent_refused"`.
+- **Every agent at a glance.** `:agents` in the REPL (and the `agents` message in the JSON protocol) lists the
+  main agent and each sub-agent of the session: its task in a few words, model and endpoint, state
+  (working, waiting for you, done, stopped or failed), seconds, steps and tokens, and, while it works,
+  what it is doing now: reading a file, listing, searching, editing, running a command, or waiting for its
+  model. That line is hoplon's own view, from the request it sent and the proposal it built, never the
+  agent's account of itself. A finished one stays listed for the session with how it ended (reported, reported
+  at its limit, stopped, failed and why); one that is stopped or failed is never shown as working. In
+  hoplon-tui the info panel has the same as an AGENTS section, once a sub-agent has started: a tree with the main agent on top and the
+  sub-agents under it; an agent waiting for your answer (a `delegate` that asks, and the main agent with it) is
+  marked `▲ WAITING FOR YOU` in red. If a turn or hoplon ends before an agent's own end arrives, the panel
+  shows it as stopped.
+- **A sub-agent that writes.** The model's `delegate_write` (coding mode, with a sandbox) proposes one
+  that works in its own copy, on its own `hoplon/work-N` branch, and never in your checkout. The proposal
+  is the plan: its task, the list of what it may write (`w`, `r`, `-` as in [work sessions](work-sessions.md)),
+  the checks, the limits and the model. It always asks you, and it is refused first when a work session is
+  running, the checkout has uncommitted changes to tracked files or the sandbox's network is on, or when one already ran this
+  turn. Its limits are the profile's steps per item, 30 minutes and 200,000 tokens, which the profile's
+  `agents.write_minutes` and `agents.write_tokens` can lower; the plan card shows the ones that apply, and
+  `agents.write: false` turns it off (it isn't offered, and a call is refused, not asked). What it did stays on its branch until you `:merge` it. See
+  [A writing sub-agent](work-sessions.md#a-writing-sub-agent).
 
 ## Searching files
 

@@ -13,6 +13,8 @@ import time
 import types
 import unittest
 from unittest import mock
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(os.path.dirname(HERE), "hoplon")

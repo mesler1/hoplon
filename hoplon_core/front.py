@@ -8,7 +8,11 @@
 # --------------------------------------------------------------------------
 # Front ends
 
-AGENT_ENDS = {"done": "reported", "limit": "reported at its limit", "stopped": "was stopped", "error": "failed"}
+AGENT_ENDS = {"done": "reported", "limit": "reported at its limit", "stopped": "was stopped", "error": "failed",
+              "waiting": "ended: it needs you"}
+# The agents view's word for each state an agent event carries (hoplon-tui's info panel uses the same words).
+AGENT_STATES = {"idle": "idle", "running": "working", "waiting": "waiting for you", "done": "done",
+                "limit": "done, at its limit", "stopped": "stopped", "error": "failed"}
 
 
 class PlainUI:
@@ -52,6 +56,9 @@ class PlainUI:
 
     def generated(self, stats):
         pass
+
+    def place(self, ev):
+        """Where the main agent's files are now, or a writing sub-agent's copy (nothing to show without a front end)."""
 
     def agent(self, ev):
         """A sub-agent's progress (Engine.run_agent): its start and its end; hoplon-tui shows each step."""
@@ -371,6 +378,23 @@ class TtyUI(PlainUI):
                 self.out.flush()
                 p.decision = "accept" if ask_yes(f"Approve {p.id} and start?") else "decline"
                 continue
+            elif p.kind == "allow":
+                self.out.write(f"\n\033[1m[{p.id}] allow\033[0m — {one_line(f.get('reason', ''))[0]}\n"
+                               f"The model's {one_line(str(f.get('tool', '?')))[0]} of {path} is refused: the work session's "
+                               "list has it read-only (writable now: "
+                               f"{', '.join(one_line(str(x))[0] for x in f.get('writable') or []) or 'nothing'}).\n"
+                               "Allowing makes it writable for the rest of the session, and it can be copied back with "
+                               ":merge. The call goes ahead at once if the rules approve it without asking; "
+                               "otherwise the model makes it again.\n")
+                self.out.flush()
+                p.decision, p.scope = ask_allow_choice(f"Allow {p.id}?", f.get("folder"))
+                continue
+            elif p.kind == "agent_write":
+                self.out.write(f"\n\033[1m[{p.id}] writing sub-agent\033[0m — the plan to approve\n"
+                               + margin("\n".join(write_plan_lines(f))) + "\n")
+                self.out.flush()
+                p.decision = "accept" if ask_yes(f"Approve {p.id}, and let it write on its own branch?") else "decline"
+                continue
             elif p.kind == "agent":
                 head = (f"Start a sub-agent on endpoint {one_line(f['endpoint'])[0]} ({one_line(f['base_url'])[0]}), "
                         f"model {one_line(f['model'])[0]}?\n"
@@ -432,6 +456,9 @@ class TtyUI(PlainUI):
         elif state == "item" and ev["current"]:
             it = ev["items"][ev["current"] - 1]
             eprint(f"hoplon: next, item {it['n']} of {len(ev['items'])}: {one_line(it['title'])[0]}")
+        elif state == "allowed":
+            eprint(f"hoplon: {show_exact(ev['allowed'])} is writable now; writable: "
+                   + ", ".join(show_exact(x) for x in ev.get("writable") or []))
         elif state == "context":
             who = f"item {ev['item']}" if ev["role"] == "item" else f"the planner, to review item {ev['item']}"
             eprint(f"hoplon: a fresh context for {who} ({ev['why']})")
@@ -451,10 +478,12 @@ class TtyUI(PlainUI):
             if sc:
                 eprint(f"  in the temporary tree; copying back into {show_exact(sc['folder'])} would do this:\n"
                        + "\n".join(scratch_plan_text([(p["status"], p["path"], p["what"]) for p in sc["plan"]]))
-                       + "\n  :merge copies it back (:merge diff to look first). To look yourself:\n"
+                       + f"\n  :merge {one_line(ev['branch'])[0]} copies it back (:merge diff {one_line(ev['branch'])[0]} to look "
+                       "first). To look yourself:\n"
                        + "\n".join(f"    {c}" for c in ev["commands"]))
                 return
-            eprint("  :merge merges it into your branch (:merge diff to look first), or yourself:\n"
+            eprint(f"  :merge {one_line(ev['branch'])[0]} merges it into your branch (:merge diff {one_line(ev['branch'])[0]} "
+                   "to look first), or yourself:\n"
                    + "\n".join(f"    {c}" for c in ev["commands"]))
 
     def result(self, p, status, note, output=None, **extra):
@@ -581,6 +610,9 @@ class JsonUI:
     def agent(self, ev):
         self.emit({"type": "agent", **ev})
 
+    def place(self, ev):
+        self.emit({"type": "place", **ev})
+
     def generated(self, stats):
         self.emit({"type": "generated", "tokens": stats["tokens"], "estimated": stats["estimated"],
                    "seconds": round(stats["seconds"], 2)})
@@ -693,6 +725,12 @@ class JsonUI:
                         p.decision = "decline"
                         self.error(f"{pid}: edited_text must be non-empty text; the memory proposal was declined",
                                    "bad_message")
+                if p.kind == "allow" and p.decision == "accept":
+                    p.scope = msg.get("scope", "file")
+                    if p.scope not in ("file", "folder") or (p.scope == "folder" and not p.fields.get("folder")):
+                        p.decision = "decline"
+                        self.error(f"{pid}: scope must be \"file\" or \"folder\" (a folder only if the proposal "
+                                   "offers one); it was declined", "bad_message")
                 if p.kind == "plan" and p.decision == "accept" and not plan_choice(p, msg):
                     p.decision = "decline"
                     self.error(f"{pid}: approve must list step numbers, and edits map a command step's number to "
@@ -713,6 +751,8 @@ class JsonUI:
                 log_shell_event(self.engine, self, msg)
             elif t == "stop":
                 self.error("nothing is running in the sandbox", "not_running")
+            elif t == "work_allow":         # the engine waits for these decisions: nothing else is changing the list
+                self.work_allow(msg)
             elif self.answer_now(msg):
                 pass
             else:
@@ -720,6 +760,17 @@ class JsonUI:
         for p in waiting.values():
             p.decision = "declined" if p.kind == "external" else "decline"
             p.result = ""
+
+    def work_allow(self, msg):
+        """work_allow: the user makes a path of the work session writable (Gate.allow_path logs it as theirs)."""
+        path = msg.get("path")
+        if not isinstance(path, str) or not path.strip():
+            self.error("work_allow needs 'path': a file or folder of the session to make writable", "bad_message")
+            return
+        try:
+            self.engine.allow_path(path, msg.get("folder") is True or path.endswith("/"), "wrapper")
+        except HoplonError as err:
+            self.error(str(err), err.kind)
 
     def queue_attach(self, msg):
         text = msg.get("text")
@@ -794,7 +845,8 @@ class JsonUI:
         """A message that only reads (INSPECT, or a FrontCommand form it .looks calls so): answered even while busy."""
         t = msg.get("type") if isinstance(msg, dict) else None
         c = FRONT_COMMANDS.get(t)
-        return self.engine is not None and (t in INSPECT or c is not None and c.check(msg) and c.looks(msg))
+        return self.engine is not None and (t in INSPECT or c is not None and c.check(msg) and c.looks(msg)
+                                            or t == "files" and isinstance(msg.get("agent"), str))
 
     def look(self):
         """Answer, in order, what listen() read during a reply that only looks."""
@@ -810,7 +862,9 @@ class JsonUI:
         t = msg["type"]
         c = FRONT_COMMANDS.get(t)
         try:
-            if c is None:
+            if t == "files":
+                list_files(self.engine, self, msg)
+            elif c is None:
                 inspect(self.engine, self, msg)
             else:
                 json_command(c, self.engine, self, msg)
@@ -855,6 +909,24 @@ EDITOR_HEADER = """# {title}
 # Lines starting with '#' are removed. What is left is {what}.
 # Save an empty file to {cancel}.
 """
+
+
+def make_all_writable(text):
+    """A temporary tree's list with the whole folder marked w: the line for the folder itself (r ./) becomes w ./, and
+    one is added if there is none. Other lines stay, so a longer path still wins."""
+    out, done = [], False
+    for line in text.splitlines():
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            words = []
+        if len(words) == 2 and words[0] in ("w", "r", "-") and words[1] in (".", "./"):
+            if not done:
+                out.append("w  ./")
+                done = True
+            continue
+        out.append(line)
+    return "\n".join(out if done else ["w  ./"] + out) + "\n"
 
 
 def editor_cmd():
@@ -926,6 +998,30 @@ def ask_memory_choice(prompt, fields):
         fields["_edited_text"] = edited
         return "accept"
     return "decline"
+
+
+def ask_allow_choice(question, folder):
+    """[y] this file, [f] its folder (when it may be offered), or [n]o: (decision, scope)."""
+    try:
+        ans = input(f"{question} [y] this file" + (f", [f] its folder {show_exact(folder)}" if folder else "")
+                    + ", [n]o: ").strip().lower()
+    except EOFError:
+        return "decline", "file"
+    if ans in ("y", "yes", "file"):
+        return "accept", "file"
+    if ans in ("f", "folder") and folder:
+        return "accept", "folder"
+    return "decline", "file"
+
+
+def allow_arg(arg):
+    """The path in `allow PATH` (after :work or /work), or None if arg is anything else. It takes exactly one word,
+    so a task that begins with "allow" is still a task."""
+    try:
+        words = shlex.split(arg)
+    except ValueError:
+        return None
+    return words[1] if len(words) == 2 and words[0] == "allow" else None
 
 
 def review_output(engine, source, lead, text, title):
@@ -1004,21 +1100,73 @@ def profile_act(e, m, front):
     return dict(profile_state(e), **more)
 
 
+def waiting_branches(e):
+    return [r["branch"] for r in e.merges_waiting]
+
+
+def merge_pick(e, name):
+    """The waiting branch to merge: the named one, or the only one. Never a guess between several."""
+    waiting = waiting_branches(e)
+    if name is None:
+        if not waiting:
+            raise HoplonError("no work session's branch is waiting: none ended with commits, or it is merged",
+                              EXIT_USAGE, "merge")
+        if len(waiting) > 1:
+            raise HoplonError(f"{len(waiting)} branches are waiting to merge: {', '.join(waiting)}; say which one "
+                              "(:merge BRANCH, or :merge diff BRANCH to look first)", EXIT_USAGE, "merge")
+        return e.merges_waiting[0]
+    for r in e.merges_waiting:
+        if r["branch"] == name:
+            return r
+    raise HoplonError(f"{name} is not waiting to merge; " + (f"waiting: {', '.join(waiting)}" if waiting else
+                      "no work session's branch is waiting: none ended with commits, or it is merged"),
+                      EXIT_USAGE, "merge")
+
+
+def merge_done(e, r):
+    e.merges_waiting.remove(r)
+
+
+def outside_the_plan(r):
+    """The paths a writing sub-agent's branch changes that its plan's list doesn't mark w (the branch's own diff from
+    where it started, read with -z): [] for any other branch. Defence in depth: nothing outside the plan reaches
+    your checkout even if the copy let it onto the branch."""
+    listed = r.get("listed")
+    if listed is None:
+        return []
+    out = run_git(["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", f"{r['base']}..{r['head']}"],
+                  r["top"], {"GIT_LITERAL_PATHSPECS": "1"})[1]
+    sub, bad = r.get("sub", "."), []
+    for path in out.split("\0"):
+        if not path:
+            continue
+        under = path if sub == "." else (path[len(sub) + 1:] if path.startswith(sub + "/") else None)
+        if under is None or not listed.writable(under):
+            bad.append(path)
+    return bad
+
+
 def merge_act(e, m, front):
-    if not (r := e.merge_ready):
-        raise HoplonError("no work session's branch is waiting: none ended with commits, or it is merged", EXIT_USAGE,
-                          "merge")
+    r = merge_pick(e, m.get("branch"))
     sc = r.get("scratch")
+    outside = outside_the_plan(r) if not sc else []
+    if outside and not m.get("diff"):
+        e.audit.log("work_merge_refused", branch=r["branch"], outside=outside[:50], count=len(outside))
+        raise HoplonError(f"{r['branch']} is not merged: it changes {len(outside)} path{'s' if len(outside) != 1 else ''} "
+                          "the plan's list doesn't let the sub-agent write: "
+                          + ", ".join(show_exact(x) for x in outside[:10]) + (" …" if len(outside) > 10 else "")
+                          + f". Nothing outside the plan reaches your checkout; look at it with :merge diff {r['branch']}",
+                          EXIT_USAGE, "merge")
     protected = lambda names: e.read_only_among(names, r.get("sub", "."))    # noqa: E731
     if sc and m.get("diff"):
-        plan = scratch_plan_text(sc.plan(r["head"], protected))
+        plan = scratch_plan_text(sc.plan(r["head"], protected, e.cfg.not_secret))
         text = run_git(["log", "-p", "--stat", "--no-ext-diff", "--no-textconv", "--reverse",
                         f"{sc.base}..{r['head']}"], sc.top)[1]
-        return {"branch": r["branch"], "diff": f"Copying back into {sc.folder}:\n" + "\n".join(plan) + "\n\n"
-                + text[:2_000_000]}
+        return {"branch": r["branch"], "waiting": waiting_branches(e),
+                "diff": f"Copying back into {sc.folder}:\n" + "\n".join(plan) + "\n\n" + text[:2_000_000]}
     if sc:
-        done, skipped = sc.copy_back(r["head"], protected)
-        e.merge_ready = None
+        done, skipped = sc.copy_back(r["head"], protected, e.cfg.not_secret)
+        merge_done(e, r)
         kept = None
         if skipped:
             kept = sc.top
@@ -1027,15 +1175,56 @@ def merge_act(e, m, front):
         e.audit.log("work_copy_back", folder=sc.folder, copied=[rel for _, rel in done],
                     skipped=[rel for rel, _ in skipped], kept=kept)
         return {"branch": r["branch"], "folder": sc.folder, "copied": [[st, rel] for st, rel in done],
-                "skipped": [[rel, why] for rel, why in skipped], "kept": kept}
+                "skipped": [[rel, why] for rel, why in skipped], "kept": kept, "waiting": waiting_branches(e)}
     if m.get("diff"):
         text = run_git(["log", "-p", "--stat", "--no-ext-diff", "--no-textconv", "--reverse", f"HEAD..{r['head']}"],
                        r["top"])[1]
-        return {"branch": r["branch"], "diff": text[:2_000_000] or "(your branch already has all of it)\n"}
+        head = (f"[!] NOT MERGEABLE: this branch changes {len(outside)} path{'s' if len(outside) != 1 else ''} the "
+                f"plan's list doesn't let the sub-agent write: " + ", ".join(show_exact(x) for x in outside[:10])
+                + "\n\n") if outside else ""
+        return {"branch": r["branch"], "waiting": waiting_branches(e), **({"outside": outside} if outside else {}),
+                "diff": head + (text[:2_000_000] or "(your branch already has all of it)\n")}
     into, commit = merge_work(r["top"], r["branch"], r["head"], protected=protected)
-    e.merge_ready = None
+    merge_done(e, r)
     e.audit.log("work_merge", branch=r["branch"], into=into, commit=commit)
-    return {"branch": r["branch"], "merged": into, "commit": commit}
+    return {"branch": r["branch"], "merged": into, "commit": commit, "waiting": waiting_branches(e)}
+
+
+def merge_words(t):
+    """"" , "diff", "BRANCH", "diff BRANCH": a branch name has no spaces."""
+    w = t.split()
+    if len(w) > 2 or not w:
+        return {} if not w else None
+    if w[0] == "diff":
+        return {"diff": True, **({"branch": w[1]} if len(w) == 2 else {})}
+    return {"branch": w[0]} if len(w) == 1 else None
+
+
+def merge_ask(e, m):
+    """Several branches waiting and none named: list them and ask which; never guess."""
+    waiting = waiting_branches(e)
+    if m.get("branch") or len(waiting) < 2:
+        return m
+    print(f"{len(waiting)} branches are waiting to merge, oldest first:")
+    for i, name in enumerate(waiting, 1):
+        print(f"  {i}. {one_line(name)[0]}")
+    try:
+        ans = input("Which one? (number or branch, Enter for none) ").strip()
+    except EOFError:
+        return None
+    if ans.isdigit() and 1 <= int(ans) <= len(waiting):
+        ans = waiting[int(ans) - 1]
+    return dict(m, branch=ans) if ans else None
+
+
+def merge_lines(e, m, r):
+    more = [f"still waiting to merge: {', '.join(one_line(b)[0] for b in r['waiting'])}"] if r.get("waiting") else []
+    if "diff" in r:
+        return [exact(r["diff"])[0]] + more
+    if "copied" in r:
+        return copy_back_lines(r) + more
+    return [f"merged {one_line(r['branch'])[0]} into {one_line(r['merged'])[0]} ({r['commit']}), and deleted it"] \
+        + more
 
 
 def copy_back_lines(r):
@@ -1117,6 +1306,102 @@ def readonly_show(e, m, r):
 def edits_show(e, m, r):
     return [f"edits: {r['mode']}" + ("" if r["mode"] == "ask" else "; applied without asking: "
                                      + (", ".join(one_line(f)[0] for f in r["files"]) or "none yet"))]
+
+
+def permissions_words(t):
+    w = t.split(None, 1)
+    keep = "session"
+    if w and w[0] == "project" and len(w) == 2:
+        keep, w = "project", w[1].split(None, 1)
+    if not w:
+        return {} if keep == "session" else None
+    if w[0] in ("w", "r") and len(w) == 2:
+        return {"mark": w[0], "path": w[1].strip(), "folder": w[1].strip().endswith("/"),
+                **({"scope": "project"} if keep == "project" else {})}
+    if w[0] == "remove" and len(w) == 2 and keep == "session":
+        return {"remove": w[1].strip()}
+    return None
+
+
+def permissions_check(m):
+    if m.get("first") is not None:
+        return (isinstance(m["first"], list) and all(isinstance(x, str) and x.strip() for x in m["first"])
+                and m.get("mark") is None and m.get("path") is None and m.get("remove") is None)
+    if m.get("remove") is not None:
+        return isinstance(m["remove"], str) and m["remove"].strip() != "" and m.get("mark") is None
+    return (((m.get("mark") is None and m.get("path") is None and m.get("scope") is None)
+             or (m.get("mark") in ("w", "r") and isinstance(m.get("path"), str) and m["path"].strip() != ""
+                 and isinstance(m.get("folder", False), bool) and m.get("scope", "session") in ("session", "project"))))
+
+
+def permissions_ask(e, m):
+    """The REPL asks what hoplon-tui asks before it sends a change: you, at the keyboard, every time."""
+    if m.get("first") is not None:
+        return m
+    if m.get("remove") is not None:
+        return m if ask_yes(f"Stop keeping the choice for {show_exact(m['remove'])} in this project?") else None
+    if m.get("mark") is None:
+        return m
+    what = "read-only" if m["mark"] == "r" else "writable"
+    work = " in this work session" if m["mark"] == "w" and e.work and e.work.scratch else ""
+    when = "for this project, from now on" if m.get("scope") == "project" else "for this session"
+    return m if ask_yes(f"Make {show_exact(m['path'])} {what}{work}, {when}?") else None
+
+
+def permissions_act(e, m, front):
+    out = e.permissions_info()
+    src = ":permissions" if front.repl else front.source
+    if m.get("first") is not None:
+        out["result"] = e.first_ask_answer(m["first"], src)
+        out.update(e.permissions_info())
+    elif m.get("remove") is not None:
+        out["result"] = e.remove_saved(m["remove"], src)
+        out.update(e.permissions_info())
+    elif m.get("mark"):
+        out["result"] = e.set_mark(m["path"], m["mark"], m.get("folder") is True or m["path"].endswith("/"), src,
+                                   keep=m.get("scope", "session"))
+        out.update(e.permissions_info())
+    return out
+
+
+PROFILE_MARKS = {"w": "writable", "-": "left out", "d": "data"}
+
+
+def permissions_lines(r):
+    lines = ["files:"]
+    for pl in r["files"]:
+        lines.append(f"  {one_line(pl['label'])[0]}:")
+        src = {x["path"]: x["source"] for x in pl.get("writable_from") or []}
+        lines.append("    writable: " + ", ".join(one_line(x)[0] + (f" ({one_line(src[x])[0]})" if x in src else "")
+                                                   for x in pl["writable"])
+                     + (" (each edit asks)" if pl.get("asks") else " (applied without asking)"))
+        ro = pl["read_only"]
+        lines.append("    read-only: " + ("; ".join(f"{one_line(x['pattern'])[0]} ({one_line(x['source'])[0]})" for x in ro)
+                                          or "none yet"))
+        lines.append("    hidden (always): " + ", ".join(pl["hidden"]))
+        if pl.get("content_secret"):
+            lines.append("    looks secret: " + one_line(pl["content_secret"])[0])
+        lines.append("    data: does nothing in this release (kept for a later one)")
+    c = r["commands"]
+    lines.append("commands: " + ("run in the sandbox" + (f" ({one_line(str(c['engine']))[0]})" if c.get("engine") else "")
+                                  + ("; the model runs them itself" if c["runs_itself"] else "; you run what it proposes")
+                                  + ("; offline" if c["offline"] else "; network ON, each run asks")
+                                  if c["sandboxed"] else "not sandboxed: the model proposes, you run"))
+    lines.append(f"edits: {r['edits']['mode']}" + (" (every edit and write asks)" if r["edits"]["mode"] == "ask"
+                                                    else ": further edits to approved files apply without asking"))
+    if r.get("profile"):
+        lines.append("from your profile, for the start list of a work session (you review it first): "
+                     + "; ".join(f"{one_line(x['path'])[0]} {PROFILE_MARKS[x['mark']]} ({x['source']})"
+                                 + (f", {one_line(x['effect'])[0]}" if x.get("effect") else "") for x in r["profile"]))
+    kept = (r.get("project") or {}).get("saved") or []
+    lines.append("kept for this project (outside it; :permissions remove PATH forgets one): "
+                 + ("; ".join(f"{'writable' if x['mark'] == 'w' else 'read-only'} {one_line(x['path'])[0]}"
+                              + (f" (ignored: {one_line(x['ignored'])[0]})" if x.get("ignored") else "") for x in kept)
+                    or "nothing"))
+    lines.append(r["own"])
+    if r.get("result"):
+        lines.insert(0, one_line(r["result"]["note"])[0])
+    return lines
 
 
 def network_act(e, m, front):
@@ -1275,6 +1560,63 @@ SECRETS_GROUPS = (           # why, heading, what you can do about it
 )
 
 
+def write_plan_lines(f):
+    """The card for a writing sub-agent's plan, from the proposal's own fields: what the user approves, whole."""
+    test, checks = f.get("test"), f.get("checks") or []
+    return ([f"Start a writing sub-agent on endpoint {one_line(str(f.get('endpoint')))[0]} "
+             f"({one_line(str(f.get('base_url')))[0]}), model {one_line(str(f.get('model')))[0]}.",
+             "What it reads and writes goes to that server."
+             + (" [!] The model is one the server lists, not the endpoint's or an alias you named."
+                if f.get("listed_model") else ""),
+             "The task:"] + ["    " + ln for ln in plain_text(str(f.get("task", ""))).splitlines()]
+            + ["The list (everything not named is read-only):"]
+            + ["    " + one_line(str(x))[0] for x in f.get("list") or []]
+            + ["Checks, run offline when it finishes; it can't change or skip them:"]
+            + (["    the profile's test: " + show_exact(test)] if test else [])
+            + ["    " + show_exact(c) for c in checks]
+            + [f"Limits: {f.get('steps')} steps, {int(f.get('seconds') or 0) // 60} minutes, "
+               f"{int(f.get('max_tokens') or 0):,} tokens; its commands run offline.",
+               "It works on a private copy, on a branch of its own"
+               + (" (a temporary tree: this folder isn't a git repository)" if f.get("where") == "folder" else "")
+               + "; nothing reaches your files until you :merge it.",
+               "Anything outside this plan that would ask you ends its run; you decide afterwards."])
+
+
+def agent_lines(rows):
+    """:agents: the main agent, then its sub-agents as a tree; each with its state, task, model and endpoint, time,
+    steps and tokens, and, while it works, what hoplon sees it do (never what it says it does)."""
+    subs = [r for r in rows if r.get("parent")]
+    out = [f"{len(rows) - len(subs)} main agent, {len(subs)} sub-agent{'s' if len(subs) != 1 else ''} this session"]
+    for r in rows:
+        sub = bool(r.get("parent"))
+        left = "└ " if sub else ""
+        state = AGENT_STATES.get(r["state"], one_line(str(r["state"]))[0])
+        out.append(f"{'  ' if sub else ''}{left}{one_line(r['id'])[0]}  {state.upper() if r['state'] == 'waiting' else state}"
+                   + ("  (writes)" if r.get("kind") == "agent_write" else "")
+                   + (f"  {one_line(r['task'])[0]}" if r.get("task") else ""))
+        pad = "    " if sub else "  "
+        facts = [f"{one_line(str(r['model']))[0]} on endpoint {one_line(str(r['endpoint']))[0]}"]
+        if sub:
+            facts += [f"{r.get('seconds', 0)} s", f"{r.get('step', 0)}/{r.get('max_steps', '?')} steps",
+                      f"{r.get('tokens', 0):,} tokens"]
+        out.append(pad + " · ".join(facts))
+        if r["state"] == "running" or (r["state"] == "waiting" and r.get("doing")):
+            out.append(pad + f"now: {one_line(str(r.get('doing') or 'waiting for the model'))[0]}  (hoplon's own view)")
+        elif sub and r["state"] == "error" and r.get("error"):
+            out.append(pad + f"ended: failed: {one_line(str(r['error']))[0]}")
+        elif sub:
+            out.append(pad + f"ended: {AGENT_ENDS.get(r['state'], r['state'])}"
+                       + (f" ({one_line(str(r['why']))[0]})" if r.get("why") else ""))
+        if sub and r.get("copy"):
+            out.append(pad + f"copy kept at {show_exact(str(r['copy']))}: :leftovers lists it, as made by "
+                       f"{one_line(r['id'])[0]}")
+        if sub and r.get("branch"):
+            out.append(pad + f"its work is on branch {one_line(str(r['branch']))[0]}: :merge {one_line(str(r['branch']))[0]}")
+    if not subs:
+        out.append("  no sub-agent has started yet (the model starts one with delegate, in coding mode)")
+    return out
+
+
 def secrets_act(e, m, front):
     return {"files": e.secret_report(source=front.source)}
 
@@ -1313,10 +1655,19 @@ def secrets_show(e, m, r):
 
 
 def leftovers_ask(e, m):
-    if m.get("action") != "clean":
+    if m.get("action") not in ("clean", "save"):
         return m
     items = leftovers(e.cfg, [e.wd.root])
-    print("\n".join(leftover_lines(items, ":leftovers clean")))
+    print("\n".join(skipped_lines(skipped_homes()) + leftover_lines(items, ":leftovers clean", ":leftovers save")))
+    if m["action"] == "save":
+        ids = [i["id"] for i in items if i["stale"] and i.get("saveable")]
+        if not ids:
+            print("No copy holds work a branch lacks.")
+            return None
+        if not ask_yes(f"Save the work of {len(ids)} cop{'y' if len(ids) == 1 else 'ies'} to new branches?"):
+            print("Nothing saved.")
+            return None
+        return dict(m, ids=ids)
     safe = [i["id"] for i in items if i["safe"]]
     if not safe:
         return None
@@ -1327,15 +1678,76 @@ def leftovers_ask(e, m):
 
 
 def leftovers_act(e, m, front):
-    done = clean_leftovers(e.cfg, m["ids"], e.audit, front.source, [e.wd.root]) if m.get("action") else {}
-    return {"items": leftovers(e.cfg, [e.wd.root]), **done}
+    done = {}
+    if m.get("action") == "clean":
+        done = clean_leftovers(e.cfg, m["ids"], e.audit, front.source, [e.wd.root])
+    elif m.get("action") == "save":
+        done = save_leftovers(e.cfg, m["ids"], e.audit, front.source, [e.wd.root])
+    return {"items": leftovers(e.cfg, [e.wd.root]), "unsafe_homes": skipped_homes(), **done}
+
+
+def saved_lines(r):
+    lines = [f"Saved {len(r['saved'])}." if r["saved"] else "Nothing saved."]
+    for x in r["saved"]:
+        lines.append("  " + (f"on branch {show_exact(x['branch'])}" if x["branch"] else "already on a branch")
+                     + (" (uncommitted changes committed first)" if x["committed"] else "")
+                     + f": {show_exact(x['path'])}")
+        if x.get("left_out"):
+            lines.append("    left out, outside its list (still in the copy until you remove it): "
+                         + ", ".join(show_exact(q) for q in x["left_out"][:10])
+                         + (f" and {len(x['left_out']) - 10} more" if len(x["left_out"]) > 10 else ""))
+    lines += [f"  couldn't save {f['id']}: {show_exact(f['error'])}" for f in r["failed"]]
+    lines += [f"  not saved {s['id']}: {show_exact(s['why'])}" for s in r["skipped"]]
+    return lines
 
 
 def leftovers_show(e, m, r):
+    if m.get("action") == "save":
+        return saved_lines(r)
     if not m.get("action"):
-        return leftover_lines(r["items"], ":leftovers clean")
+        return skipped_lines(r.get("unsafe_homes") or []) + leftover_lines(r["items"], ":leftovers clean", ":leftovers save")
     return [f"Removed {len(r['removed'])}." + "".join(f"\n  couldn't remove {f['id']}: {show_exact(f['error'])}"
                                                      for f in r["failed"])]
+
+
+def crash_offer(cfg, audit, items, extra, source):
+    """The REPL's answer to copies a hoplon that is gone left: say what was found, then ask what to do with them, one
+    line: s saves their work to branches (all, or the numbers after it), r removes the ones that are safe, anything
+    else leaves them. Nothing is removed without the answer and a yes to the count, and a copy holding work its
+    branch lacks is never removed here until that work has been saved."""
+    print("\n".join(crash_lines(items)))
+    while items:
+        try:
+            ans = input("Save their work to branches (s), remove the ones that are safe (r), or leave them (l)? "
+                        "Add numbers to pick some, e.g. s 1 3. [l] ").split()
+        except (EOFError, KeyboardInterrupt):
+            ans = []
+        if not ans or ans[0].lower() not in ("s", "r"):
+            print("Left as they are: :leftovers lists them again, :leftovers save and :leftovers clean act on them.")
+            return
+        try:
+            picked = [items[int(n) - 1] for n in ans[1:]] if ans[1:] else list(items)
+            if any(int(n) < 1 for n in ans[1:]):
+                raise IndexError
+        except (ValueError, IndexError):
+            print("Numbers from the list, please.")
+            continue
+        ids = [i["id"] for i in picked]
+        if ans[0].lower() == "s":
+            r = save_leftovers(cfg, ids, audit, source, extra)
+            print("\n".join(saved_lines(r)))
+        safe = [i["id"] for i in leftovers(cfg, extra) if i["id"] in ids and i["safe"]]
+        if safe and ask_yes(f"Remove the {len(safe)} cop{'y' if len(safe) == 1 else 'ies'} whose work is on a branch "
+                            "(the files in it are deleted)?"):
+            r = clean_leftovers(cfg, safe, audit, source, extra)
+            print(f"Removed {len(r['removed'])}." + "".join(f"\n  couldn't remove {f['id']}: {show_exact(f['error'])}"
+                                                           for f in r["failed"]))
+        elif not safe and ans[0].lower() == "r":
+            print("None of those is safe to remove: save their work first (s).")
+        left = {i["id"] for i in leftovers(cfg, extra)}
+        items = [i for i in items if i["id"] in left]
+        if not items:
+            return
 
 
 def named_on_off(text):
@@ -1592,6 +2004,13 @@ FRONT_COMMANDS = {c.name: c for c in [
                  readonly_act, readonly_show, ":readonly or :readonly add PATTERN",
                  "readonly takes nothing to list, or 'add': a pattern, as a .gitignore line",
                  looks=lambda m: m.get("add") is None),
+    FrontCommand("permissions", permissions_words, permissions_check, permissions_act,
+                 lambda e, m, r: permissions_lines(r), ":permissions, :permissions [project] w PATH, "
+                 ":permissions [project] r PATH (PATH/ for a folder) or :permissions remove PATH",
+                 "permissions takes nothing to show, or 'mark' (\"w\" or \"r\") with 'path' (and 'folder', and 'scope': "
+                 "\"session\" or \"project\"), or 'remove' (a kept path), or 'first' (the paths for the first-time "
+                 "question)", ask=permissions_ask,
+                 looks=lambda m: m.get("mark") is None and m.get("remove") is None and m.get("first") is None),
     FrontCommand("network", lambda t: on_off(t, {}), lambda m: m.get("on") is None or isinstance(m["on"], bool),
                  network_act, lambda e, m, r: [box_line(e) if e.box else "no sandbox: the profile has no 'sandbox'"],
                  ":network, :network on or :network off", "network needs 'on': true or false, or nothing to ask",
@@ -1601,16 +2020,19 @@ FRONT_COMMANDS = {c.name: c for c in [
                  "fixtures takes 'action' (add with 'paths' and 'cwd', use with the listing's 'digest', drop or "
                  "clear), or nothing to list", ask=fixtures_ask,
                  looks=lambda m: not m.get("action")),
-    FrontCommand("leftovers", lambda t: {"": {}, "clean": {"action": "clean"}}.get(t),
-                 lambda m: m.get("action") in (None, "clean") and isinstance(m.get("ids") or [], list)
+    FrontCommand("leftovers", lambda t: {"": {}, "clean": {"action": "clean"}, "save": {"action": "save"}}.get(t),
+                 lambda m: m.get("action") in (None, "clean", "save") and isinstance(m.get("ids") or [], list)
                  and all(isinstance(x, str) and x for x in m.get("ids") or [])
-                 and (m.get("action") == "clean") == bool(m.get("ids")),
-                 leftovers_act, leftovers_show, ":leftovers or :leftovers clean",
-                 "leftovers takes nothing to list, or 'action': 'clean' with the listing's 'ids'", ask=leftovers_ask,
+                 and (m.get("action") in ("clean", "save")) == bool(m.get("ids")),
+                 leftovers_act, leftovers_show, ":leftovers, :leftovers save or :leftovers clean",
+                 "leftovers takes nothing to list, or 'action': 'save' or 'clean' with the listing's 'ids'",
+                 ask=leftovers_ask,
                  looks=lambda m: not m.get("action")),
     FrontCommand("not_secret", not_secret_words, not_secret_check, not_secret_act, not_secret_show,
                  ":not_secret PATH…", "not_secret needs 'marks': a list of {'path', 'sha256'} from file events",
                  ask=not_secret_ask, partial=True),
+    FrontCommand("agents", nothing, lambda m: True, lambda e, m, front: {"agents": e.agent_rows()},
+                 lambda e, m, r: agent_lines(r["agents"]), ":agents", "", looks=lambda m: True),
     FrontCommand("secrets", nothing, lambda m: True, secrets_act, secrets_show, ":secrets", ""),
     FrontCommand("skills", nothing, lambda m: True, lambda e, m, front: {"skills": e.skill_rows()},
                  lambda e, m, r: skill_lines(r["skills"], mark=True) or ["no skills found"], ":skills", "",
@@ -1635,11 +2057,11 @@ FRONT_COMMANDS = {c.name: c for c in [
                  and (m.get("name") is None or isinstance(m["name"], str)),
                  profile_act, profile_show, ":profile, :profile save [NAME] or :profile reload",
                  "profile takes 'save': true (and 'name') or 'reload': true", partial=True),
-    FrontCommand("merge", lambda t: {"": {}, "diff": {"diff": True}}.get(t),
-                 lambda m: m.get("diff") is None or isinstance(m["diff"], bool), merge_act,
-                 lambda e, m, r: [exact(r["diff"])[0]] if "diff" in r else copy_back_lines(r) if "copied" in r else
-                 [f"merged {one_line(r['branch'])[0]} into {one_line(r['merged'])[0]} ({r['commit']}), and deleted it"],
-                 ":merge, or :merge diff to look first", "merge takes 'diff': true or nothing"),
+    FrontCommand("merge", merge_words,
+                 lambda m: (m.get("diff") is None or isinstance(m["diff"], bool))
+                 and (m.get("branch") is None or isinstance(m["branch"], str)), merge_act, merge_lines,
+                 ":merge [BRANCH], or :merge diff [BRANCH] to look first",
+                 "merge takes 'diff': true and/or 'branch': a waiting branch, or nothing", ask=merge_ask),
     FrontCommand("panels", nothing, lambda m: True, lambda e, m, front: {"panels": panel_rows(e.cfg), "home": os.path.join(e.cfg.home, "panels")},
                  lambda e, m, r: panel_lines(r["panels"]), ":panels", "", looks=lambda m: True),
     FrontCommand("models", nothing, lambda m: True, models_act, models_show, ":models", partial=True,
@@ -1715,20 +2137,26 @@ Commands (on an empty buffer):
   :sh             open a subshell; :capture on|off to share its output afterwards
   :attach PATH    attach a file, or a PNG or JPEG image, to your next message
   :coding on|off  let the model read and list files here without asking
+  :permissions [project] [w|r PATH]  the rules in force; w or r marks a file or folder/ writable or read-only, for this session (project: and kept for this project)
+  :permissions remove PATH  stop keeping a choice you kept for this project
   :network [on|off]  the sandbox's network, for this session (on: each sandboxed run asks)
   :fixtures [add FILE…|use|drop|clear]  real samples, read-only at /fixtures in sandboxed runs once you approve them
   :secrets        the files a sandboxed run would show empty because they look like secrets, and why
   :not_secret PATH…  shows each file that looks secret and asks: y marks it as holding none, so the sandbox
                   stops hiding it and reads stop asking, until the file changes
   :alerts [on|off]  whether the notify hook runs when hoplon waits for you
-  :leftovers [clean]  what hoplon made for sandboxes and jobs that is still there, what is stale, how to remove it
+  :agents         every agent this session: the main one and its sub-agents, what each is doing now, and how finished ones ended
+  :leftovers [save|clean]  what hoplon made for sandboxes and jobs that is still there, what is stale, how to
+                      remove it; save puts the work in copies a hoplon left behind on new branches
   :edits [ask|approved-files|reset]  approved-files: a further edit to a file you approved applies without asking
   :readonly [add PATTERN]  files the model may not change (as .gitignore lines); add puts one in .hoplon/read-only
   :plan [clear]   show the approved plan and how far it has got, or drop it
   :work TASK      a work session: the model plans, then codes and tests on a git branch of its own without
                   asking; you review and merge the branch. --steps N, --minutes M first override the limits.
-                  :work shows how far it has got, :work end stops it
-  :merge [diff]   merge the last work session's branch into yours, once git finds no conflict; diff: look first
+                  :work shows how far it has got (and what is writable), :work end (or abort, stop, cancel) stops
+                  it; in a temporary tree, :work allow PATH makes a file or folder (PATH/) writable
+  :merge [diff] [BRANCH]  merge a finished work session's branch into yours, once git finds no conflict; diff:
+                  look first; with several waiting, say which
   :compact [-e]   prune old file contents and output; summarize if still large
   :log [unlock|lock]  let the model query audit metadata (requests, 429s, errors) for this session, or lock it
   :context        show how full the context is
@@ -1882,6 +2310,18 @@ class Repl:
             print("  " + HOOK_BANNER.format(short_path(self.e.notifier.path)))
         print("Type :help for commands. A line with only '..' sends.")
 
+    def leftovers_at_start(self):
+        """Say, once, that a hoplon that is gone left copies of work behind, and offer to save them or remove them."""
+        try:
+            items = crash_leftovers()
+        except (HoplonError, OSError):
+            return              # looking is a courtesy: it never stops hoplon from starting
+        notes = skipped_lines(skipped_homes())
+        if notes:
+            print("\n".join(notes))
+        if items:
+            crash_offer(self.e.cfg, self.e.audit, items, [self.e.wd.root], "startup")
+
     def do_sandbox(self, arg=""):
         if arg == "shell":
             self.e.sandbox_shell(":sandbox shell")
@@ -1935,6 +2375,8 @@ class Repl:
         except ImportError:
             pass
         self.banner()
+        self.leftovers_at_start()
+        self.ask_first_time()
         buf = []
         while True:
             try:
@@ -1963,6 +2405,35 @@ class Repl:
                 buf = []
                 continue
             buf.append(line)
+
+    def ask_first_time(self):
+        """The first time here, with nothing kept for this project and no read-only list: ask once which paths are
+        writable, hoplon's defaults filled in. Enter keeps them as they are. Only the REPL, with you at the keyboard,
+        asks this; a run with a prompt never gets here."""
+        e = self.e
+        if not e.first_ask_due():
+            return
+        print("\nFirst time here: hoplon asks once what may be written in this project. Its defaults:")
+        for line in e.FIRST_ASK_DEFAULTS:
+            print(f"  {line}")
+        try:
+            ans = input("Enter keeps them. Or give paths (a trailing / is a folder) to keep writable in work copies "
+                        "for this project, or n to be asked next time: ").strip()
+            words = shlex.split(ans) if ans else []
+        except (EOFError, ValueError):
+            print()
+            return
+        if ans.lower() in ("n", "no", "later"):
+            e.first_asked = True            # not again in this run
+            return
+        try:
+            res = e.first_ask_answer([] if ans.lower() in ("", "y", "yes") else words, ":permissions")
+        except HoplonError as err:
+            print(f"hoplon: {exact(str(err))[0]}")
+            return
+        for r in res["refused"]:
+            print(f"hoplon: {exact(r['why'])[0]}")
+        print(res["note"] + " (:permissions shows them; :permissions remove PATH forgets one)")
 
     def leave_ok(self):
         """Leaving with unsaved changes to the running profile asks first: save them, discard them, or stay."""
@@ -2011,15 +2482,27 @@ class Repl:
             print(f"\n{name} for {show_exact(o['folder'])}  ({SETUP_LEGEND[mode]})")
             for line in setup_lines(o["rows"], o["counts"], mode, color=sys.stdout.isatty()):
                 print(line)
-            if mode == "scratch" and not o["writable"]:
-                print("  nothing is writable yet: [e]dit the list and mark with w what the work may change")
+            bare = mode == "scratch" and not o["writable"]
+            if bare:
+                print("  nothing is writable yet: the work could read this folder and change nothing")
             try:
-                ans = input(("[s]tart with a temporary tree, use [g]it here instead" if mode == "scratch" else
-                             "[s]tart: git init here and commit, use a [t]emporary tree instead")
-                            + ", [e]dit the list, or [c]ancel? ").strip().lower()
+                if bare:
+                    ans = input("make the [w]hole folder writable, [e]dit the list, go ahead [r]ead-only, "
+                                "use [g]it here instead, or [c]ancel? ").strip().lower()
+                else:
+                    ans = input(("[s]tart with a temporary tree, use [g]it here instead" if mode == "scratch" else
+                                 "[s]tart: git init here and commit, use a [t]emporary tree instead")
+                                + ", [e]dit the list, or [c]ancel? ").strip().lower()
             except EOFError:
                 return None
-            if ans in ("g", "t"):
+            if bare and ans == "s":
+                print("[nothing is writable: choose w, e or r]")
+            elif bare and ans == "w":
+                offers[mode] = Folder(o["folder"], self.e.box, self.e.secrets()).offer(
+                    mode, make_all_writable(o["list"]))
+            elif bare and ans == "r" or not bare and ans == "s":
+                return {"mode": mode, "list": o["list"]}
+            elif ans in ("g", "t"):
                 mode = "init" if ans == "g" else "scratch"
             elif ans == "e":
                 text = edit_text(o["list"], f"work session: {name} for {o['folder']}", "the list",
@@ -2029,8 +2512,6 @@ class Repl:
                         offers[mode] = Folder(o["folder"], self.e.box, self.e.secrets()).offer(mode, text + "\n")
                     except HoplonError as err:
                         print(f"[{err}: the list is as it was]")
-            elif ans == "s":
-                return {"mode": mode, "list": o["list"]}
             elif ans in ("c", "n", ""):
                 print("no work session")
                 return None
@@ -2095,9 +2576,22 @@ class Repl:
 
     def do_work(self, arg):
         """:work TASK starts a work session (--steps N and --minutes M before the task override the limits),
-        :work end ends it, and :work alone shows how far it has got."""
+        :work end (or abort, stop, cancel) ends it, :work allow PATH makes a file or folder writable, and :work alone shows how far it has got."""
         w = self.e.work
+        if arg.lower() in ("abort", "stop", "cancel"):      # never a task: they end the session, or say none is on
+            arg = "end"
+        path = allow_arg(arg)
+        if path is not None:
+            if not w:
+                print("no work session is on")
+                return
+            shown = self.e.allow_path(path, path.endswith("/"), ":work allow")
+            print(f"{show_exact(shown)} is writable now (:work shows the list)")
+            return
         if arg == "end":
+            if not w:
+                print("no work session is on")
+                return
             self.e.end_work("ended")
             self.review_pending_memories()
             return
@@ -2106,6 +2600,12 @@ class Repl:
                 print("no work session; :work TASK starts one")
             else:
                 print(f"work session on {w.tree.branch}: " + (show_exact(work_text(w)) if w.items else "no plan yet"))
+                if w.scratch:
+                    print("writable: " + ", ".join(show_exact(x) for x in w.scratch.writable_paths()) +
+                          "  (:work allow PATH adds one)")
+            if (names := waiting_branches(self.e)):
+                print(f"waiting to merge ({len(names)}): {', '.join(one_line(n)[0] for n in names)} "
+                      "(:merge BRANCH, or :merge diff BRANCH to look first)")
             return
         steps = secs = None
         words = arg.split()
@@ -2282,6 +2782,35 @@ def read_attachment(path):
 # --------------------------------------------------------------------------
 # JSON mode driver
 
+def list_files(engine, ui, msg):
+    """files: one directory of the place the files pane shows: the main agent's (your folder, or a work session's
+    copy), or with 'agent' a writing sub-agent's copy, while it exists. The answer says which place it was read from.
+    The listing is the gate's own (Gate.files) on that engine, so nothing is listed that the model could not list. It
+    is answered even while hoplon is busy when it names an agent: the copy is gone by the time the turn ends."""
+    path, agent = msg.get("path", "."), msg.get("agent")
+    if not isinstance(path, str):
+        ui.error("files needs 'path' as a string", "bad_message")
+        return
+    if agent is not None and (not isinstance(agent, str) or not agent or agent == "main"):
+        ui.error("files 'agent' must be a sub-agent's id", "bad_message")
+        return
+    target = engine.writers.get(agent) if agent else engine
+    if target is None or target.work is None and agent:
+        ui.error(f"cannot list {path}: sub-agent {one_line(agent)[0]} has no copy now", "no_copy", path=path,
+                 agent=agent)
+        return
+    place = target.place_info()
+    try:
+        entries, truncated = target.files(path)
+    except (ValueError, OSError) as err:
+        ui.error(f"cannot list {path}: {err}", "bad_path")
+        return
+    if target.place_info() != place:    # the place moved while it was read: what was read is of neither
+        return
+    ui.emit({"type": "files", "path": path, "entries": entries, "truncated": truncated,
+             "place": {k: place[k] for k in ("kind", "agent", "path")}})
+
+
 def inspect(engine, ui, msg):
     """trace, system, and audit: read-only inspection, so allowed while proposals are pending."""
     if msg.get("type") == "system":
@@ -2367,7 +2896,7 @@ def run_json(engine, ui, first_prompt, attachments, after_hello=()):
                           "unregister_tools", "profile", "merge", "agents",
                           "set_coding", "skills", "files", "read", "trace", "system", "plan", "network", "clear",
                           "models", "tool_sets", "interrupt", "edits", "readonly", "stop", "digest", "work", "halt", "progress",
-                          "shell_run", "auto_compact", "log", "run_output", "audit_log", "memory", "work_setup", "busy_reads"],
+                          "shell_run", "auto_compact", "log", "run_output", "audit_log", "memory", "work_setup", "busy_reads", "work_allow", "place", "permissions", "permissions_save"],
              "endpoint": engine.endpoint.info(), "context": engine.context_info(),
              "profile": dict({"name": engine.profile.name, "description": engine.profile.description},
                              **({"layout": engine.profile.layout} if engine.profile.layout else {}))
@@ -2391,7 +2920,18 @@ def run_json(engine, ui, first_prompt, attachments, after_hello=()):
                      sandbox=engine.sandbox, where=engine.runs_in)
     for n in after_hello:
         ui.notice(n)
+    engine.announce_place()         # where the files are to start with
     ui.emit({"type": "tool_sets", "tool_sets": engine.tool_set_rows()})
+    if first_prompt is None:        # someone is there to ask: a run with a prompt is not interactive
+        try:
+            found = crash_leftovers()
+        except (HoplonError, OSError):
+            found = []
+        unsafe = skipped_homes()
+        if found or unsafe:       # the answer is a "leftovers" message with action save or clean and the ids it names
+            ui.emit({"type": "crash_leftovers", "count": len(found), "items": found, "unsafe_homes": unsafe})
+        if engine.first_ask_due():      # once: the answer is a "permissions" message with 'first' (the paths, or none)
+            ui.emit({"type": "permissions_first", "defaults": list(engine.FIRST_ASK_DEFAULTS)})
 
     def turn(text, att, start=None):
         first = getattr(engine.client, "exchanges", 0) + 1
@@ -2465,9 +3005,13 @@ def run_json(engine, ui, first_prompt, attachments, after_hello=()):
                                       EXIT_USAGE, "bad_setup")
                 if not engine.box:
                     raise HoplonError("there is no sandbox: the profile has no 'sandbox'", EXIT_USAGE, "bad_setup")
+                if msg.get("all_writable") is True:
+                    text = make_all_writable(text)
                 ui.emit({"type": "work_setup", **Folder(os.getcwd(), engine.box, engine.secrets()).offer(mode, text)})
             except HoplonError as err:
                 ui.error(str(err), err.kind)
+        elif t == "work_allow":
+            ui.work_allow(msg)
         elif t == "work_end":
             try:
                 engine.end_work("ended")
@@ -2507,15 +3051,7 @@ def run_json(engine, ui, first_prompt, attachments, after_hello=()):
                 ui.emit({"type": "ran", "id": rid, "exit": r["exit"], "output": r["output"], "note": r["note"],
                          "cached": r["cached"] is not None, "ms": r["ms"], "redacted": r["redacted"]})
         elif t == "files":
-            path = msg.get("path", ".")
-            if not isinstance(path, str):
-                ui.error("files needs 'path' as a string", "bad_message")
-                continue
-            try:
-                entries, truncated = engine.files(path)
-                ui.emit({"type": "files", "path": path, "entries": entries, "truncated": truncated})
-            except (ValueError, OSError) as err:
-                ui.error(f"cannot list {path}: {err}", "bad_path")
+            list_files(engine, ui, msg)
         elif t == "read":
             path = msg.get("path")
             if not isinstance(path, str):

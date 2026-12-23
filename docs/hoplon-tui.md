@@ -32,7 +32,7 @@ still saves to the session you name.
 
 You can keep typing while hoplon works. A message waits, marked `queued`, and goes when the reply ends.
 Commands that only look answer at once, even mid-reply: `/skills`, `/tools`, `/panels`, `/edits`,
-`/memory` and `/memory show`, `/leftovers`, `/fixtures`, `/model` (the list), `/log`, `/network`,
+`/memory` and `/memory show`, `/leftovers` (`/leftovers save`, `/leftovers clean`), `/fixtures`, `/model` (the list), `/log`, `/network`,
 `/compact auto`, `/raw` and `/system`, and everything hoplon-tui answers itself (`/help`, `/files`,
 `/copy`, `/view`, `/audit` and the rest). Commands that change something, such as `/model NAME`,
 `/coding on`, `/network off`, `/clear`, `/compact`, `/skill`, `/tools NAME on`, `/attach`, `/merge` or
@@ -41,12 +41,21 @@ meanwhile, marked `queued: runs when the current reply ends`, and run in the ord
 message starts a turn, so whatever was typed after it waits for that turn to end too. Ctrl-C (or `/stop`)
 stops the reply; `/work end` ends a work session's turn and then the session.
 
+A message still waiting can be changed. Press the up arrow: when the newest entry in the box's history is the
+last message still marked `queued`, the box is editing that message and its card says `queued, being edited`.
+Enter replaces its text (it keeps its place in the line; nothing new is queued), Esc leaves it as it was and puts
+back what the box held before, and an emptied box with Enter withdraws it: the card stays, marked `withdrawn:
+this one will not be sent`. Up on a message that has already gone, or on an older one, brings back a copy, as
+it always did; Enter then sends a new message. If the queued message goes while you are editing it (the reply
+ended), the edit ends and your Enter is a new message, so the text you typed is not lost. If you replace it with
+a command (`/...`), the message is withdrawn and the command runs.
+
 ## Sandboxed coding
 
 `--coding` alone lets the model read and edit the project, but every build or test is only proposed: you
 run it. To let the model run them itself, in a container, give it a profile with a sandbox:
 
-You need rootless podman. No image: by default the runs use this host's own OS, with `/usr` and `/etc`
+You need rootless podman (or Apptainer: see [Sandbox](sandbox.md#sandboxed-runs)). No image: by default the runs use this host's own OS, with `/usr` and `/etc`
 read-only, so the tools you have installed are the ones the tests use.
 
 1. **A profile with a sandbox**, in `~/.config/hoplon/profiles/coder-box.json`:
@@ -177,7 +186,35 @@ goes to the next tab, `/tab NAME` to that one, and a click on the border opens a
 screen keeps running, with its scrollback. `/tools NAME pane` on the tab that is on screen takes it out of the
 column (it keeps running; the same command brings it back).
 
-The info panel's sections (WHERE, CONTEXT, PLAN, SKILLS, TOOLS, COMMANDS, PROPOSALS and the rest) fold: a click on
+The info panel's AGENTS section, there once a sub-agent has started, is a tree of every agent of the session: the main agent on top, its sub-agents
+below, each with its state, task, model and endpoint, time, steps and tokens, and what hoplon sees it doing now
+(never its own account). One waiting for you is red and says so; a finished one stays, with how it ended
+([Sub-agents](endpoints-and-profiles.md#sub-agents)). While a sub-agent works, the main agent's row says it is waiting
+for it.
+
+A writing sub-agent ([work-sessions.md](work-sessions.md#a-writing-sub-agent)) is in the tree too, marked `writes`:
+
+- **Before it starts**, its plan is a card in the conversation, and the row says WAITING FOR YOU. The card is the plan
+  you approve, from hoplon's own fields: where it runs, the files and folders it may write, what is only named
+  read-only or left out, its checks (the profile's test too), its steps, time and tokens, and its task last. `y` accepts
+  and `n` declines, as for any card; a decline starts nothing. A plan too long for the card, or a line too wide, ends in
+  `… more lines (v views it all)` and `y` shows it in full before it accepts.
+- **When it ends**, the row says how: done, at its limit, stopped (with why), failed (with the error) or, in red,
+  ENDED, NEEDS YOU, with what it asked for: a sub-agent never asks you, so its run ended and nothing was done. The
+  branch it kept is named with `/merge BRANCH`; a run that kept none says so, and one whose work session could not be
+  ended says where its copy was kept (`/leftovers` lists it, naming the sub-agent that made it). While it works, the branch is shown as the one it writes
+  to, not as one to merge. If hoplon's end for it never came (hoplon exited), the row is stopped and claims no branch.
+
+When a writing sub-agent ends with a branch to merge, hoplon-tui asks the same question as for a work session
+(`m` merges, `d` looks first, `k` keeps it) once, when the turn is over and the prompt box is empty: never
+while you are typing a message. Keeping it leaves it in the list below.
+
+The WAITING TO MERGE section lists every branch that waits for `/merge`: a work session's and each writing sub-agent's,
+with the sub-agent it came from. `/merge BRANCH` merges one and `/merge diff BRANCH` shows it first; with several
+waiting, `/merge` alone lists them and sends nothing. A branch that names a path outside its plan's list is refused:
+its diff starts with `[!] NOT MERGEABLE`, and `/merge` shows hoplon's reason.
+
+The info panel's sections (WHERE, CONTEXT, PLAN, AGENTS, WAITING TO MERGE, SKILLS, TOOLS, COMMANDS, PROPOSALS and the rest) fold: a click on
 a heading shows only the heading, with how many lines it holds (`▸ SKILLS · 18 lines`), and another click opens it
 again. `z` folds them all, or opens them all when they all are. They stay as you left them until hoplon-tui ends;
 `{"panel_folded": ["TOOLS", "PANELS"]}` in `~/.config/hoplon/tui.json` names the ones that start folded.
@@ -212,6 +249,26 @@ to your next message, `i` puts its path in the input box and, on a file marked `
 holding no secrets once you've seen it ([above](#files-that-look-like-secrets)); after `/secrets`, `s` on
 a folder does the same for every flagged file in it, and `!` switches between those files and all. A `⚠` marks a file hoplon thinks holds
 secrets, `⚿` one the model would have to ask about first, and `↪` a symlink, which is not followed.
+
+**Marks.** When hoplon sends them, each row starts with two columns: what hoplon would do to a change of that file
+right now, `w` writable (in your folder an edit still asks; in a work copy it applies), `r` read-only, `!` always
+hidden, or a file whose contents look secret (a folder shows one only when everything in it has it), and `~` for a file the work session has changed. A
+legend line under the header says so. They only show the rules in force: the pane changes none itself. `w` on an
+entry asks you whether to make it writable for this session, `R` whether to make it read-only (the question is the
+conversation's, as `/permissions w PATH` and `/permissions r PATH` ask it; nothing changes until you answer `y`).
+`/permissions project w PATH` (or `r`) asks the same and, on `y`, keeps the choice for this project too, and
+`/permissions remove PATH` asks whether to forget a kept one; `/permissions` lists each rule with where it comes from
+and what is kept. The first time in a project, a card asks once whether to keep hoplon's defaults (`y`; `n` asks
+again next time); it is the only question hoplon-tui shows on its own at start-up. In a work session in a temporary tree, a path the list doesn't mark writable asks on a card (`y` the file, `f` its folder, `n`), and `/work allow PATH` allows one without waiting for the model ([Allowing a file during the session](work-sessions.md#allowing-a-file-during-the-session)).
+
+**Whose files.** The top of the tree names the place it shows, and its path: `your folder`, `work copy
+(hoplon/work-N)` while a work session runs, or `sub-agent NAME's copy`. One place at a time: when a work
+session starts or ends hoplon says so (the `place` event in [json-protocol.md](json-protocol.md)) and the tree
+loads itself again, and a listing read from another place than the header names is dropped, never shown under it.
+`r` reloads the place shown. Click an agent in the info panel's AGENTS tree to show a writing sub-agent's copy
+(files only: you can list and walk it and put a path in the input box, not open or attach from it yet); click the
+main agent to go back. If that copy is gone (the sub-agent ended and its copy was removed), the header says so and
+the tree shows the main agent's place again. A sub-agent that only reads has no copy to show.
 
 Browsing sends nothing to the model. Listings and files come through hoplon, which applies its usual
 checks and masks secrets it recognises. `a` opens the file in your editor first, like shell context:
@@ -292,7 +349,7 @@ whose file has `"vision": true`. The REPL's `:attach PATH` does the same for an 
 
 ## Features
 
-hoplon-tui's `/model`, `/copy`, `/decline`, `/raw`, `/system`, `/files`, `/sandbox`, `/edits`, `/readonly`, `/tools`, `/work` (and `/merge`), `/panels`, `/bless` and `/profile`, and the `hoplon-ssh` handshake, are
+hoplon-tui's `/model`, `/copy`, `/decline`, `/raw`, `/system`, `/files`, `/sandbox`, `/edits`, `/readonly`, `/permissions`, `/tools`, `/work` (and `/merge`), `/panels`, `/bless` and `/profile`, and the `hoplon-ssh` handshake, are
 features, each in its own module under `tui/features/`. To switch some off, list them in
 `~/.config/hoplon/tui.json` (`$XDG_CONFIG_HOME/hoplon/tui.json`):
 
@@ -301,7 +358,7 @@ features, each in its own module under `tui/features/`. To switch some off, list
 ```
 
 or set `HOPLON_TUI_DISABLE=copy,model` for one run. Names are `model`, `copy`, `decline`, `raw`,
-`ssh`, `files`, `sandbox`, `edits`, `tools` (without it, no tool set's pane can connect), `work`, `fixtures`, `leftovers`, `alerts` (without it, no bell), `shared` (without it, hoplon-share sends nothing), `images` (`/attach`), `panels` (`/panel NAME`, `/panels`; without it, no panel can connect), `bless` (`/bless`) and `profile` (`/profile`; without it, quitting doesn't ask about unsaved changes). A disabled feature has no command, help line or menu item, and hoplon-tui's socket
+`ssh`, `files`, `sandbox`, `edits`, `readonly`, `permissions` (`/permissions`; without it, the files pane's `w` and `R` ask nothing, and without hello's `permissions_save` it can't keep a choice or answer the first-time card), `tools` (without it, no tool set's pane can connect), `work`, `fixtures`, `leftovers`, `alerts` (without it, no bell), `shared` (without it, hoplon-share sends nothing), `images` (`/attach`), `panels` (`/panel NAME`, `/panels`; without it, no panel can connect), `bless` (`/bless`) and `profile` (`/profile`; without it, quitting doesn't ask about unsaved changes). A disabled feature has no command, help line or menu item, and hoplon-tui's socket
 refuses its requests. Without `ssh`, a hoplon-ssh session isn't followed. No file means
 everything is on; a file that can't be read is ignored, with a note in the conversation.
 

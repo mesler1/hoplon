@@ -290,12 +290,19 @@ whether it is in use, why it is likely stale, and the exact command that removes
 | What | Where | Likely stale when |
 | --- | --- | --- |
 | samples folder | `fixtures_dir` (`~/.local/state/hoplon/fixtures`) | the hoplon that made it has exited |
-| work session copy | `~/.local/state/hoplon/work` | its session has ended |
+| work session copy (or a writing sub-agent's) | `~/.local/state/hoplon/work` | its session has ended |
 | temporary tree | `~/.local/state/hoplon/scratch` | its session has ended (never marked safe: it holds work that wasn't copied back) |
 | `hoplon/work-N` branch | each repository a work session ran in, and the current one | it is merged into your current branch |
 | sandbox container | `podman ps -a`, named `hoplon-PID-…` | the hoplon that started it has exited |
 | temp file or folder | `$TMPDIR`, `hoplon-*` | it is over an hour old |
 | hoplon-tui folder, tmux server | `$XDG_RUNTIME_DIR/hoplon-tui.*` (else `$TMPDIR`, else `/tmp`; one made on another host is never called stale), `/tmp/tmux-UID/hoplon-tui-*` (tmux's own folder: `$TMUX_TMPDIR`, else `/tmp`) | nothing answers on its socket |
+
+Each copy and temporary tree records which agent made it (`main`, or a writing sub-agent's id), whether it
+was a work session or a writing sub-agent, and the session; `:leftovers` names the sub-agent. A copy is also
+not marked safe while its files hold changes that were never committed (a hoplon killed mid-run leaves such
+changes), or files git ignores (`git status` doesn't show them, and hoplon never commits them, so saving
+does not keep them: the notice counts them and the copy stays until you have looked), not only while it holds
+commits its branch lacks.
 
 Some temp files can hold what you saw or typed: editor buffers you reviewed a command or plan
 in, and `:sh` captures. Many alike (old tmux sockets, say) are listed as one entry with one
@@ -307,3 +314,18 @@ anything in use, a branch that isn't merged (that is your work to review, then m
 delete), or a work copy holding commits its branch doesn't have; those are marked `!` with what
 to do instead, such as the `git fetch` that keeps the commits. Everything is looked at again just
 before it is removed, so what changed since the listing is left alone.
+
+**After a crash.** When hoplon starts for you to talk to (the REPL, or hoplon-tui; not with a prompt on the
+command line), it looks for work session copies and temporary trees whose hoplon is gone, and says so in one
+notice: how many, which project and branch, which agent made each, and whether each holds commits its branch
+lacks or changes that were never committed. A copy whose hoplon is still running is never mentioned. Then it
+offers: `s` saves the work of all (or the numbers after it) to a new branch of the project, `r` removes the
+ones that are safe, anything else leaves them. In hoplon-tui the notice names `/leftovers save` and
+`/leftovers clean`. Saving fetches the copy's last commit into `hoplon/work-N-kept` (`-kept-2` and so on: no
+existing branch is replaced), after committing, in the copy, whatever was changed and never committed (as
+hoplon, saying so in the message). A writing sub-agent's copy records the list it was held to: only what that
+list marks `w` is committed, as while it ran; any other changed file is left out, listed in the answer and the
+audit record, and stays in the copy as it was until you remove it (so such a copy is not marked safe). If the
+list can't be read, hoplon commits nothing for it and says so, with the `git fetch` that keeps its commits. Saving removes nothing; once all its work is on a branch the copy is safe to remove,
+and removing asks first. A temporary tree is never saved or copied back by hoplon: the notice says where it is
+and how to look. The `-kept` branches are yours (look with `git log`, merge, or delete with `git branch -D`); `:leftovers` does not list them. The audit log records each save (`leftover_saved`) and removal (`leftover_removed`).

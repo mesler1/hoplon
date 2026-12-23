@@ -2,6 +2,8 @@
 reviews the branch. A fake podman runs sandboxed commands on the host (see test_sandbox_runner); git is real.
 Run: python3 -m unittest discover -s tests"""
 
+import contextlib
+import io
 import json
 import os
 import signal
@@ -11,6 +13,8 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fakeapi import FakeAPI, call, calls, reply, slow  # noqa: E402
@@ -159,6 +163,63 @@ class WorkTest(FakePodman):
             self.assertEqual(f.read(), "fixed\n")
         self.assertEqual(git(root, "branch", "--list", "hoplon/*"), "")
         self.assertIn("work_merge", [e["event"] for e in self.audit()])
+
+    def two_sessions(self, g):
+        """Two work sessions in one hoplon: a.txt changed on hoplon/work-1, b.txt added on hoplon/work-2."""
+        for task in ("fix a", "add b"):
+            g.send({"type": "work", "task": task})
+            self.approve(g)
+            ended = g.until("work")
+            while ended["state"] != "ended":
+                ended = g.until("work")
+            g.until("done")
+
+    def test_two_sessions_both_wait_and_merge_names_the_one_to_merge(self):
+        turns = [call("propose_work_plan", goal="fix a", items=["change hi to fixed"]),
+                 call("edit_file", path="a.txt", old_text="hi", new_text="fixed", reason="r"),
+                 call("finish_item", n=1, summary="a.txt says fixed"), reply("Done."),
+                 call("propose_work_plan", goal="add b", items=["add b"]),
+                 call("write_file", path="b.txt", content="b\n", reason="r"),
+                 call("finish_item", n=1, summary="b.txt is there"), reply("Done.")]
+        root = self.repo()
+        git(root, "config", "user.name", "t")                           # the second merge is a real merge commit
+        git(root, "config", "user.email", "t@t")
+        with FakeAPI(turns) as api:
+            g = self.start(api)
+            g.until("hello")
+            self.two_sessions(g)
+            g.send({"type": "merge"})                                   # two wait: it doesn't guess
+            err = g.until("error")
+            self.assertEqual(err["code"], "merge")
+            self.assertIn("hoplon/work-1, hoplon/work-2", err["message"])
+            g.send({"type": "merge", "branch": "hoplon/work-9"})        # not one of them
+            err = g.until("error")
+            self.assertEqual(err["code"], "merge")
+            self.assertIn("hoplon/work-9 is not waiting to merge; waiting: hoplon/work-1, hoplon/work-2",
+                          err["message"])
+            g.send({"type": "merge", "diff": True, "branch": "hoplon/work-2"})
+            diff = g.until("merge")
+            self.assertEqual((diff["branch"], diff["waiting"]), ("hoplon/work-2", ["hoplon/work-1", "hoplon/work-2"]))
+            self.assertIn("+b", diff["diff"])
+            self.assertNotIn("fixed", diff["diff"])
+            g.send({"type": "merge", "branch": "hoplon/work-2"})
+            merged = g.until("merge")
+            self.assertEqual((merged["branch"], merged["merged"], merged["waiting"]),
+                             ("hoplon/work-2", "main", ["hoplon/work-1"]))
+            self.assertEqual(git(root, "branch", "--list", "hoplon/*").split(), ["hoplon/work-1"])
+            with open(os.path.join(root, "a.txt")) as f:
+                self.assertEqual(f.read(), "hi\n")                      # the other one is still waiting
+            g.send({"type": "merge", "branch": "hoplon/work-2"})        # merged once only
+            err = g.until("error")
+            self.assertIn("waiting: hoplon/work-1", err["message"])
+            g.send({"type": "merge"})                                   # one left: no name needed
+            self.assertEqual(g.until("merge", "error")["waiting"], [])
+            g.send({"type": "merge", "branch": 5})
+            self.assertEqual(g.until("error")["code"], "bad_message")
+            g.close()
+        with open(os.path.join(root, "a.txt")) as f:
+            self.assertEqual(f.read(), "fixed\n")
+        self.assertEqual(git(root, "branch", "--list", "hoplon/*"), "")
 
     def test_finish_needs_a_passing_test_and_a_change(self):
         turns = [call("propose_work_plan", goal="g", items=["one"]),
@@ -1553,6 +1614,27 @@ class TestCopy(unittest.TestCase):
         with self.assertRaisesRegex(G.HoplonError, "a branch named hoplon"):
             G.Copy.create(root)
 
+    def test_a_name_waiting_from_another_repository_is_not_used_and_this_ones_own_entries_change_nothing(self):
+        root = self.repo()
+        top = os.path.realpath(root)
+        c, _ = G.Copy.create(root, waiting=[{"top": top, "branch": "hoplon/work-1"}])
+        self.addCleanup(c.remove)
+        self.assertEqual(c.branch, "hoplon/work-1")      # its own branches decide: that one is gone from it
+        c, _ = G.Copy.create(root, waiting=[{"top": "/other", "branch": "hoplon/work-1"},
+                                            {"top": "/third", "branch": "hoplon/work-3"}])
+        self.addCleanup(c.remove)
+        self.assertEqual(c.branch, "hoplon/work-2")
+        self.item(c, "b")
+        git(root, "branch", "hoplon/work-2")            # turned up meanwhile: the next name is free of both too
+        c.publish()
+        self.assertEqual(c.branch, "hoplon/work-4")
+
+    def test_an_ended_session_replaces_only_the_entry_for_its_own_repository_and_branch(self):
+        entry = lambda top, head: {"top": top, "branch": "hoplon/work-1", "head": head}    # noqa: E731
+        e = mock.Mock(merges_waiting=[entry("/a", "1"), entry("/b", "2")])
+        G.Engine.wait_for_merge(e, entry("/a", "3"))
+        self.assertEqual(e.merges_waiting, [entry("/b", "2"), entry("/a", "3")])
+
     def test_a_repository_with_git_lfs_files_is_refused(self):
         root = self.repo()
         with open(os.path.join(root, ".gitattributes"), "w") as f:
@@ -1698,7 +1780,7 @@ class TestWorkParts(unittest.TestCase):
     def test_a_sandboxed_run_is_cut_off_at_the_sessions_time(self):
         w = G.Work(None, "t", 5, 60, None, None)
         w.since -= 100
-        e = mock.Mock(work=w)
+        e = mock.Mock(session_marks=[], project_marks=[], work=w)
         p = G.Proposal("p1", "sandbox", "c1", command="sleep 30", network=False, reason="r")
         self.assertIn("min without you", G.Engine.run_sandboxed(e, p))
         e.box.run.assert_not_called()
@@ -1709,7 +1791,7 @@ class TestWorkParts(unittest.TestCase):
         self.assertLessEqual(e.box.run.call_args.kwargs["timeout"], 51)
 
     def test_the_model_is_told_which_files_a_run_hid(self):
-        e = mock.Mock(work=G.Work(None, "t", 5, 60, None, None))
+        e = mock.Mock(session_marks=[], project_marks=[], work=G.Work(None, "t", 5, 60, None, None))
         e.secrets.return_value = []
         p = G.Proposal("p1", "sandbox", "c1", command="npm test", network=False, reason="r")
         e.box.run.return_value = (True, 1, "docs.test.ts failed\n",
@@ -1890,7 +1972,7 @@ class TestWorkParts(unittest.TestCase):
                 w.tree.item_stat.return_value = " a.py | 2 +-\n 1 file changed"
                 w.items = [{"n": 1, "title": "one", "check": "pytest -k one", "status": "todo", "commit": None}]
                 w.current = 1
-                e = mock.Mock(work=w, box=mock.Mock(network=False, let_through=[]))
+                e = mock.Mock(session_marks=[], project_marks=[], work=w, box=mock.Mock(network=False, let_through=[]))
                 e.secrets.return_value = []
                 p = G.Engine.build_finish(e, "p1", "c1", {"n": 1, "summary": "done", "check": "true"},
                                           "r", "finish_item")
@@ -1937,7 +2019,7 @@ class TestWorkParts(unittest.TestCase):
                       "stat": " a.py | 1 +", "checks": [{"kind": "test", "exit": 0}]}]
         w.last_check = {"item": 2, "kind": "check", "command": "grep -q ok b.py",
                         "exit": 1, "ran": True, "output": "missing ok"}
-        e = mock.Mock(work=w)
+        e = mock.Mock(session_marks=[], project_marks=[], work=w)
         e.secrets.return_value = [secret]
         e.session = mock.Mock(messages=[{"role": "assistant", "content": "I finished everything cleanly!"}])
         G.Engine.review_item(e)
@@ -1978,7 +2060,8 @@ class TestWorkProfile(unittest.TestCase):
         with self.assertRaisesRegex(G.HoplonError, "unknown work fields"):
             G.Profile({"name": "p", "sandbox": {"image": "i:1"}, "work": {"steps": 3}}, "p.json")
         p = G.Profile({"name": "p", "sandbox": {"image": "i:1"}, "work": {"test": "make test"}}, "p.json")
-        self.assertEqual(p.work, {"test": "make test", "steps_per_item": 20, "time_limit": 7200, "planner": None})
+        self.assertEqual(p.work, {"test": "make test", "steps_per_item": 20, "time_limit": 7200, "planner": None,
+                                  "start": "temporary", "writable": None, "data": [], "leave_out": []})      # None: not given
         self.assertIn("20 steps per plan item", p.summary()[0])
         box = {"image": "i:1"}
         for bad in ("big", {}, {"endpoint": "../x"}, {"model": "a b"}, {"model": "m", "key": "k"}):
@@ -2077,3 +2160,124 @@ class TestMergeWork(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMergeBranches(unittest.TestCase):
+    """Several branches waiting to merge, through the REPL's :merge and the engine's list: each merge check holds for
+    the branch it is for, and the others stay waiting."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        patch = mock.patch.dict(os.environ, {"HOME": self.tmp, "XDG_CONFIG_HOME": self.tmp})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.root = os.path.join(self.tmp, "r")
+        os.makedirs(self.root)
+        git(self.root, "init", "-q", "-b", "main")
+        git(self.root, "config", "user.name", "t")
+        git(self.root, "config", "user.email", "t@t")
+        self.write("a.txt", "one\ntwo\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "start")
+        self.heads = {}
+        for n, (name, text) in enumerate([("a.txt", "one\nTWO\n"), ("b.txt", "bee\n")], 1):
+            git(self.root, "switch", "-q", "-c", f"hoplon/work-{n}", "main")
+            self.write(name, text)
+            git(self.root, "add", "-A")
+            git(self.root, "commit", "-q", "-m", f"work {n}")
+            self.heads[f"hoplon/work-{n}"] = git(self.root, "rev-parse", "HEAD").strip()
+            git(self.root, "switch", "-q", "main")
+        log = mock.Mock()
+        self.engine = type("E", (), {
+            "merges_waiting": [{"top": self.root, "branch": b, "head": h, "sub": ".", "scratch": None}
+                               for b, h in self.heads.items()],
+            "read_only_among": lambda self_, names, sub: [], "audit": log})()
+
+    def tearDown(self):
+        subprocess.run(["rm", "-rf", "--", self.tmp], check=True)
+
+    def write(self, name, text):
+        with open(os.path.join(self.root, name), "w") as f:
+            f.write(text)
+
+    def repl(self, text, answers=()):
+        """:merge TEXT as the REPL runs it: (what it printed, what it printed as problems)."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("builtins.input", side_effect=list(answers)), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            try:
+                G.repl_command(G.FRONT_COMMANDS["merge"], self.engine, text)
+            except G.HoplonError as e:           # the REPL's loop prints it as "hoplon: ..."
+                print(f"hoplon: {e}")
+        return out.getvalue() + err.getvalue()
+
+    def waiting(self):
+        return [r["branch"] for r in self.engine.merges_waiting]
+
+    def test_the_words_of_merge(self):
+        w = G.FRONT_COMMANDS["merge"].words
+        self.assertEqual([w(""), w("diff"), w("hoplon/work-2"), w("diff hoplon/work-2"), w("a b"), w("diff a b")],
+                         [{}, {"diff": True}, {"branch": "hoplon/work-2"}, {"diff": True, "branch": "hoplon/work-2"},
+                          None, None])
+
+    def test_merge_alone_lists_them_and_asks_which(self):
+        out = self.repl("", answers=[""])                                    # no answer: nothing merged
+        self.assertIn("2 branches are waiting to merge", out)
+        self.assertIn("1. hoplon/work-1", out)
+        self.assertIn("2. hoplon/work-2", out)
+        self.assertEqual(self.waiting(), ["hoplon/work-1", "hoplon/work-2"])
+        out = self.repl("", answers=["2"])
+        self.assertIn("merged hoplon/work-2 into main", out)
+        self.assertIn("still waiting to merge: hoplon/work-1", out)
+        self.assertEqual(self.waiting(), ["hoplon/work-1"])
+        self.assertIn("merged hoplon/work-1 into main", self.repl(""))       # the only one: no question
+        self.assertEqual(self.waiting(), [])
+        self.assertIn("no work session's branch is waiting", self.repl(""))
+
+    def test_merge_branch_merges_only_that_one(self):
+        out = self.repl("hoplon/work-2")
+        self.assertIn("merged hoplon/work-2 into main", out)
+        self.assertEqual(self.waiting(), ["hoplon/work-1"])
+        self.assertTrue(os.path.exists(os.path.join(self.root, "b.txt")))
+        self.assertEqual(open(os.path.join(self.root, "a.txt")).read(), "one\ntwo\n")
+        self.assertIn("hoplon/work-1", git(self.root, "branch", "--list", "hoplon/*"))
+        self.assertNotIn("work-2", git(self.root, "branch", "--list", "hoplon/*"))
+
+    def test_diff_branch_looks_at_that_one_and_changes_nothing(self):
+        out = self.repl("diff hoplon/work-1")
+        self.assertIn("+TWO", out)
+        self.assertNotIn("bee", out)
+        self.assertEqual(self.waiting(), ["hoplon/work-1", "hoplon/work-2"])
+
+    def test_an_unknown_branch_is_refused_saying_which_wait(self):
+        for text in ("hoplon/work-3", "diff hoplon/work-3"):
+            self.assertIn("hoplon/work-3 is not waiting to merge; waiting: hoplon/work-1, hoplon/work-2",
+                          self.repl(text))
+        self.assertEqual(self.waiting(), ["hoplon/work-1", "hoplon/work-2"])
+
+    def test_each_refusal_holds_for_the_branch_it_is_for(self):
+        git(self.root, "branch", "-f", "hoplon/work-1", "main")             # work-1 moved since the session ended
+        self.assertIn("was moved or deleted since the session ended", self.repl("hoplon/work-1"))
+        self.assertEqual(self.waiting(), ["hoplon/work-1", "hoplon/work-2"])
+        git(self.root, "switch", "-q", "--detach")
+        self.assertIn("no branch checked out", self.repl("hoplon/work-2"))
+        self.assertEqual(self.waiting(), ["hoplon/work-1", "hoplon/work-2"])
+        git(self.root, "switch", "-q", "main")
+        self.write("a.txt", "mine\n")                                       # work-2 doesn't touch a.txt: still merges
+        git(self.root, "commit", "-q", "-am", "mine")
+        self.assertIn("merged hoplon/work-2 into main", self.repl("hoplon/work-2"))
+        self.assertEqual(self.waiting(), ["hoplon/work-1"])
+
+    def test_a_conflict_in_one_leaves_it_and_the_other_waiting(self):
+        self.write("a.txt", "one\nmine\n")
+        git(self.root, "commit", "-q", "-am", "mine")
+        self.assertIn("conflict", self.repl("hoplon/work-1"))
+        self.assertEqual(self.waiting(), ["hoplon/work-1", "hoplon/work-2"])
+        self.assertIn("merged hoplon/work-2 into main", self.repl("hoplon/work-2"))
+
+    def test_an_uncommitted_change_in_the_way_refuses_that_merge(self):
+        self.write("b.txt", "mine, not committed\n")
+        out = self.repl("hoplon/work-2")
+        self.assertNotIn("merged", out)
+        self.assertEqual(self.waiting(), ["hoplon/work-1", "hoplon/work-2"])
+        self.assertEqual(open(os.path.join(self.root, "b.txt")).read(), "mine, not committed\n")

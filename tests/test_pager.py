@@ -3,6 +3,7 @@ Run: python3 -m unittest discover -s tests"""
 
 import importlib.machinery
 import importlib.util
+import itertools
 import os
 import shutil
 import subprocess
@@ -10,7 +11,10 @@ import sys
 import tempfile
 import time
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
+_SERVERS = itertools.count()
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(REPO, "tui"))
@@ -63,7 +67,9 @@ class TestInTmux(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="hoplon-pager-test-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.sock = f"hoplon-pager-test-{os.getpid()}"
+        # One server per test, each on its own socket: a kill-server that is still unlinking the last test's
+        # socket must not take the next test's new server with it (a blank pane that never fills, under load).
+        self.sock = f"hoplon-pager-test-{os.getpid()}-{next(_SERVERS)}"
         self.addCleanup(self.tmux, "kill-server")
         self.file = os.path.join(self.tmp, "view.txt")
         with open(self.file, "w") as f:
@@ -81,22 +87,25 @@ class TestInTmux(unittest.TestCase):
     def screen(self):
         return self.tmux("capture-pane", "-p", "-t", "p")
 
-    def wait(self, text, timeout=5, line=False):
-        """Until text is on the screen; with line, as a whole line ("line 1" is not "line 190")."""
+    def wait(self, text, timeout=30, line=False, gone=False):
+        """Until text is on the screen (with gone, until it is not); with line, as a whole line ("line 1" is not
+        "line 190"). The limit only ends a hang: a loaded machine starts python and redraws slowly, and the test
+        goes on the moment the state is there."""
         end = time.time() + timeout
         while time.time() < end:
             screen = self.screen()
-            if (text in [ln.rstrip() for ln in screen.splitlines()]) if line else (text in screen):
+            shown = (text in [ln.rstrip() for ln in screen.splitlines()]) if line else (text in screen)
+            if shown != gone:
                 return
             time.sleep(0.05)
-        self.fail(f"{text!r} never appeared:\n{self.screen()}")
+        self.fail(f"{text!r} never {'went' if gone else 'appeared'}:\n{self.screen()}")
 
     def test_esc_closes_at_once(self):
         self.start()
         self.assertIn("Esc or q closes", self.screen())
         began = time.time()
         self.tmux("send-keys", "-t", "p", "Escape")
-        self.wait("CLOSED", timeout=2)
+        self.wait("CLOSED")
         self.assertLess(time.time() - began, 1.0)
 
     def test_q_closes_and_search_moves_to_the_match(self):
@@ -116,12 +125,15 @@ class TestInTmux(unittest.TestCase):
 
     def test_esc_in_the_search_prompt_cancels_it_and_keeps_the_pager(self):
         self.start()
-        self.tmux("send-keys", "-t", "p", "/", "nee", "Escape")
-        time.sleep(0.3)
+        self.tmux("send-keys", "-t", "p", "/", "nee")
+        self.wait("/nee")                                # the prompt has taken the keys, so Esc comes after them
+        self.tmux("send-keys", "-t", "p", "Escape")
+        self.wait("/nee", gone=True)                     # the prompt is cancelled and the status row is back
+        self.wait("Esc or q closes")
         self.assertNotIn("CLOSED", self.screen())
         self.assertIn("Esc or q closes", self.screen())
         self.tmux("send-keys", "-t", "p", "Escape")
-        self.wait("CLOSED", timeout=2)
+        self.wait("CLOSED")
 
     def test_w_toggles_wrapping(self):
         with open(self.file, "w") as f:
@@ -131,7 +143,7 @@ class TestInTmux(unittest.TestCase):
         self.tmux("send-keys", "-t", "p", "w")
         self.wait("nowrap")
         self.tmux("send-keys", "-t", "p", "q")
-        self.wait("CLOSED", timeout=2)
+        self.wait("CLOSED")
 
 
 if __name__ == "__main__":

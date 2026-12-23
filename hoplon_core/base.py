@@ -43,7 +43,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-RELEASE = "4.1.0"
+RELEASE = "4.2.0"
 
 
 def full_version(build):
@@ -61,9 +61,30 @@ AGENT_STEPS = 12               # model steps one sub-agent may take (delegate)
 AGENT_SECONDS = 600            # seconds one sub-agent may run
 AGENT_TOKENS = 200_000         # tokens one sub-agent may use: its requests' totals, summed
 AGENTS_PER_TURN = 4            # sub-agents one turn of yours may start
+WRITER_SECONDS = 30 * 60       # seconds a writing sub-agent (delegate_write) may run; a profile's write_minutes can only lower it
+WRITER_TOKENS = 200_000       # tokens a writing sub-agent may use, summed as AGENT_TOKENS is; write_tokens can only lower it
+WRITER_TOKENS_MIN = 1_000     # the least a profile may set write_tokens to: below it a writer couldn't read its task
+AGENTS_PER_SESSION_MAX = 100  # the most a profile may name as per_session (sub-agents of either kind, in all)
+WRITER_LIST_MAX = 40           # lines in a writing sub-agent's list of paths
+WRITER_CHECKS_MAX = 5          # checks one writing sub-agent's plan may name (each is one line, as a work item's check is)
 AGENT_REPORT_CAP = 12 * 1024   # characters of a sub-agent's report that reach the conversation
+AGENT_TASK_SHOWN = 80          # characters of the task the agents view and the agent event show
 AGENT_TASK_MAX = 8000          # characters of the task handed to a sub-agent
-AGENTS_DEFAULT = {"ask": False, "endpoints": [], "listed_models": False}   # a profile with no "agents" (never changed)
+# A profile with no "agents" (never changed). None: today's limit (AGENT_*/WRITER_* above), which a setting can only
+# lower; per_session None: no cap. Read the limits through agent_limits, never from these.
+AGENTS_DEFAULT = {"ask": False, "endpoints": [], "listed_models": False, "write": True, "write_minutes": None,
+                  "write_tokens": None, "per_turn": None, "per_session": None}
+
+
+def agent_limits(agents):
+    """The limits that apply to a profile's sub-agents, from its "agents" object: a dict of per_turn (read-only
+    sub-agents a turn), write (is delegate_write offered), write_seconds, write_tokens and per_session (None: no cap).
+    The constants above are ceilings: min() keeps a patched or hand-built object from raising one."""
+    m, t, n = agents.get("write_minutes"), agents.get("write_tokens"), agents.get("per_turn")
+    return {"write": agents.get("write", True), "per_session": agents.get("per_session"),
+            "per_turn": AGENTS_PER_TURN if n is None else min(n, AGENTS_PER_TURN),
+            "write_seconds": WRITER_SECONDS if m is None else min(m * 60, WRITER_SECONDS),
+            "write_tokens": WRITER_TOKENS if t is None else min(t, WRITER_TOKENS)}
 READ_CAP = 256 * 1024          # bytes per read_file
 WRITE_CAP = 1024 * 1024        # bytes per write_file / edit result
 SNAPSHOT_CAP = 8 * WRITE_CAP   # maximum existing file size for an approved overwrite
@@ -149,7 +170,8 @@ def parse_min_interval(value, where, code=EXIT_PROFILE):
 
 INTRINSICS = ("propose_command", "read_file", "list_dir", "write_file", "edit_file", "delete_file", "propose_plan", "run_in_sandbox",
               "search_files", "propose_work_plan", "finish_item", "retry_item", "request_samples",
-              "suggest_skills", "hoplon_log", "read_memory", "propose_memory", "hoplon_state", "delegate")
+              "suggest_skills", "hoplon_log", "read_memory", "propose_memory", "hoplon_state", "delegate",
+              "delegate_write")
 MEMORY_SCOPES = ("user", "project")
 MEMORY_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 MEMORY_MAX_BYTES = 4096        # max bytes of one memory file
@@ -201,7 +223,20 @@ def config_home():
 
 
 def ensure_dir(path, mode=0o700):
-    os.makedirs(path, mode=mode, exist_ok=True)
+    """Make path and any missing parents, each with mode whatever the umask: os.makedirs applies mode to the last
+    folder only, and would leave ~/.local/state and the like readable by other users."""
+    missing, d = [], os.path.abspath(path)
+    while not os.path.lexists(d):
+        missing.append(d)
+        d = os.path.dirname(d)
+    for d in reversed(missing):
+        try:
+            os.mkdir(d, mode)
+        except FileExistsError:
+            continue
+        os.chmod(d, mode)
+    if not os.path.isdir(path):
+        os.makedirs(path, mode=mode, exist_ok=True)       # raises the usual error for a file in the way
     return path
 
 

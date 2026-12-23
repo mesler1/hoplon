@@ -23,22 +23,104 @@ class Files(Feature):
     commands = {"/files": "show or hide the file tree on the left"}
     needs = "files"
     cant = "list files"
-    events = ("files", "file", "not_secret")
+    events = ("files", "file", "not_secret", "place")
     requests = {"list": ("files",), "view": ("files",), "attach": ("files",), "insert": ("files",),
-                "not_secret": ("files",)}
+                "not_secret": ("files",), "show_files": ("panel",)}
     actions = ("files", "file", "insert")
 
     def __init__(self):
         self.listing = []          # paths hoplon was asked to list, oldest first: its answers come in that order
         self.reading = []          # (path, "view" or "attach") of the files hoplon was asked to read
         self.batch = None          # s on a folder: {"folder", "want": {path: line numbers}, "got": [file events]}
+        self.main = None           # where the main agent's files are now (hoplon's last "place" event of it)
+        self.copies = {}           # writing sub-agent id -> its last "place" event: a copy the pane may show
+        self.follow = None         # the sub-agent whose copy you picked in the agents view, or None: the main place
+        self.gone = None           # why the place shown is not the one you picked ("sub-agent a2's copy is gone")
+        self.shown = None          # the place the pane lists now: {"key", "kind", "agent", "path", "label", "note"}
 
     def command(self, m, cmd, arg):
         m.actions.append(("files",))
 
+    # -- which place the pane shows
+
+    @staticmethod
+    def key_of(p):
+        """A place's identity, as hoplon stamps the listings it answers: the agent, the kind and the path."""
+        return f"{p.get('agent')}|{p.get('kind')}|{p.get('path')}" if isinstance(p, dict) else None
+
+    def place_of(self, ev):
+        """One "place" event made safe, or None if it is malformed. Its words are cleaned where they are drawn."""
+        kinds = ("folder", "work_copy", "agent_copy")
+        agent = ev.get("agent")
+        if ev.get("kind") not in kinds or not isinstance(agent, str) or not agent or len(agent) > 200:
+            return None
+        gone = ev.get("gone") is True
+        path = ev.get("path")
+        if not gone and (not isinstance(path, str) or not path):
+            return None
+        label = ev.get("label") if isinstance(ev.get("label"), str) else ev["kind"]
+        return {"kind": ev["kind"], "agent": agent, "path": None if gone else path, "gone": gone,
+                "label": label[:200]}
+
+    def place_event(self, m, ev):
+        p = self.place_of(ev)
+        if p is None:
+            return
+        if p["kind"] == "agent_copy":
+            self.copies[p["agent"]] = p
+        elif p["agent"] == "main":
+            self.main = p
+        self.switch(m)
+
+    def switch(self, m):
+        """Work out which place the pane shows (the one you picked, if its copy still exists, else the main agent's),
+        and if that is not the one it shows now, tell the pane and drop what is still owed from the old one."""
+        place = self.main
+        copy = self.copies.get(self.follow) if self.follow else None
+        if self.follow and copy and not copy["gone"]:
+            place = copy
+        elif self.follow:                 # picked, but its copy is gone (or was never announced): say so, show the main
+            self.gone = f"sub-agent {self.follow}'s copy is gone: showing the main agent's files"
+            self.follow = None
+        if place is None:
+            return
+        now = {"key": self.key_of(place), "kind": place["kind"], "agent": place["agent"], "path": place["path"],
+               "label": place["label"], "note": self.gone}
+        if self.shown and self.shown["key"] == now["key"] and self.shown.get("note") == now["note"]:
+            return
+        if self.shown and self.shown["key"] != now["key"]:
+            self.listing = []             # what hoplon still owes is of the old place; the pane asks again
+        self.shown = now
+        m.panes.append(("files", self.place_message()))
+
+    def place_message(self):
+        return dict(self.shown, type="place")
+
+    def show_files(self, m, msg):
+        """The agents view picked an agent (or the main agent): show its files, if it has any. A sub-agent that only
+        reads has no copy of its own, and nothing changes."""
+        who = msg.get("agent")
+        if not isinstance(who, str) or len(who) > 200:
+            return
+        if who == "main":
+            self.follow, self.gone = None, None
+        elif who in self.copies:
+            self.follow, self.gone = who, None
+        else:
+            m.note(f"sub-agent {self.core.clean(who)} has no copy of the files of its own", self.core.Q)
+            return
+        self.switch(m)
+
     def request(self, m, role, msg):
         kind, path = msg.get("type"), msg.get("path")
+        if kind == "show_files":
+            self.show_files(m, msg)
+            return
         if not valid_path(path):
+            return
+        if kind in ("view", "attach", "not_secret") and self.shown and self.shown["kind"] == "agent_copy":
+            m.note("a sub-agent's copy can be listed here, not opened yet: choose the main agent in the agents view "
+                   "for that file", self.core.Q)
             return
         features = (m.hello or {}).get("features") or []
         if m.hello is None:
@@ -48,8 +130,11 @@ class Files(Feature):
             m.actions.append(("insert",))             # and go there, to type around it
         elif kind == "list":
             if "files" in features:
+                if self.shown:                    # the pane may have connected after the place was announced
+                    m.panes.append(("files", self.place_message()))
                 self.listing.append(path)
-                m.send({"type": "files", "path": path})
+                agent = self.shown["agent"] if self.shown and self.shown["kind"] == "agent_copy" else None
+                m.send({"type": "files", "path": path, **({"agent": agent} if agent else {})})
             else:
                 m.panes.append(("files", {"type": "unavailable", "reason": "this hoplon can't list files"}))
         elif kind == "not_secret" and "not_secret" not in features:
@@ -106,11 +191,17 @@ class Files(Feature):
                 if sec:
                     sec.rows = [r for r in sec.rows if r["path"] not in marked or r["why"] != "content"]
                 m.panes.append(("files", {"type": "unflag", "paths": marked}))
+        elif ev.get("type") == "place":
+            self.place_event(m, ev)
         elif ev.get("type") == "files":
+            came = self.key_of(ev.get("place")) if isinstance(ev.get("place"), dict) else None
+            if self.shown and came != self.shown["key"]:
+                return                           # read from another place than the one shown: never under this header
             if path in self.listing:             # an answer to something we asked for, and only that
                 self.listing.remove(path)
                 m.panes.append(("files", {"type": "listing", "path": path, "entries": ev.get("entries"),
-                                          "truncated": ev.get("truncated") is True}))
+                                          "truncated": ev.get("truncated") is True,
+                                          **({"place": came} if came else {})}))
         else:
             purpose = next((p for f, p in self.reading if f == path), None)
             if purpose == "not_secret_batch":
@@ -122,6 +213,17 @@ class Files(Feature):
 
     def error(self, m, ev):
         """hoplon refused a listing or a read of ours. True if so, and nothing else is: other errors are the core's."""
+        if ev.get("code") == "no_copy":          # the sub-agent's copy is gone: say so, and show the main agent's
+            who = ev.get("agent")
+            if isinstance(who, str) and who in self.copies:
+                self.copies[who] = dict(self.copies[who], gone=True, path=None)
+                self.switch(m)
+            return True
+        if ev.get("code") == "busy" and str(ev.get("message", "")).startswith("'files' is not allowed") and self.listing:
+            # a proposal is waiting for your answer, and hoplon answers no listing meanwhile: not an error, so the pane
+            # keeps what it shows and says it will be refreshed once the question is answered
+            m.panes.append(("files", {"type": "listing", "path": self.listing.pop(0), "busy": True}))
+            return True
         if ev.get("code") != "bad_path":
             return False
         path, message = ev.get("path"), str(ev.get("message", ""))

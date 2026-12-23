@@ -12,6 +12,8 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_coding_guard import Guard, Ui  # noqa: E402

@@ -46,11 +46,21 @@ Releases are git tags named `hoplon-vX.Y.Z`. In your clone:
 
 ```bash
 git fetch --tags
-git checkout hoplon-v4.1.0
+git checkout hoplon-v4.2.0
 ```
 
-`hoplon --version` says what is running: `4.1.0` on the release itself, `4.1.0+abc1234` on a later
-commit, and `4.1.0+abc1234.dirty` when you have changes that aren't committed. So a version never
+Check the tag's signature too, with the allowed keys in `.github/allowed_signers` (read from a
+trusted copy, such as the one on `main`):
+
+```bash
+git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=<that file> verify-tag hoplon-v4.2.0
+```
+
+A release you downloaded from GitHub was checked by the release workflow, but `git verify-tag` is
+the check you can make yourself.
+
+`hoplon --version` says what is running: `4.2.0` on the release itself, `4.2.0+abc1234` on a later
+commit, and `4.2.0+abc1234.dirty` when you have changes that aren't committed. So a version never
 claims a release it isn't.
 
 ## Endpoints and models
@@ -132,7 +142,8 @@ which you review and merge yourself.
   your repository's own config (its filters, hooks and includes) never applies to the copy. So
   nothing the model or a test writes can make git run a program on your machine.
 - **Some files still ask.** Once you approve the plan, edits in the copy apply without asking, except
-  to hidden and secret-looking files and `pyvenv.cfg`. Before you approve it, every edit asks.
+  to hidden and secret-looking files and `pyvenv.cfg`. Before you approve it, every edit asks. In a
+  folder that isn't a git repository, a path the list doesn't mark writable asks too (see below).
 - **Nothing is lost if something goes wrong.** If git fails, or a file the model wrote isn't in its
   commits (git ignores it, say), the copy is kept and hoplon says where it is.
 
@@ -155,14 +166,24 @@ Either the plan isn't approved yet (until it is, every edit asks), or the file i
 asks: a hidden file (a name starting with `.`), one that looks like it holds a secret, or a
 `pyvenv.cfg`. Everything else in an approved plan applies without asking.
 
+In a temporary tree (a folder that isn't a git repository) there is one more reason: the file isn't
+on the list of writable paths. The list starts with the whole folder writable, so this happens when
+you narrowed it, or the profile or the project did. hoplon then asks you, on a card: `y` allows that
+file, `f` its folder, `n` leaves it read-only. `/work allow PATH` (`:work allow PATH` in the REPL) does
+the same without waiting for the model. Only you can widen the list, never the model, and files that
+keep their own rules (hidden, secret-looking, `.git`, memory files, `pyvenv.cfg`, the read-only list)
+are never offered. See [Allowing a file during the
+session](work-sessions.md#allowing-a-file-during-the-session).
+
 ### Do I need a git repository?
 
 It helps, but no. In a git repository, commit first: hoplon needs your tracked files committed. In a
 folder that isn't in one, hoplon offers two ways to start, and shows what each would hold before
 anything is made:
 
-- **A temporary tree:** a private snapshot of the files you choose. You mark which ones the model may
-  change, and copy its work back with `/merge`.
+- **A temporary tree:** a private snapshot of the files you choose. The whole folder is writable in it
+  by default, since only the copy changes; you review the list first, and can narrow it, or set the
+  profile's `work.writable` to `[]` to start from nothing writable. Copy its work back with `/merge`.
 - **Git here:** `git init` in the folder and one commit, after which it is an ordinary repository.
 
 See [Outside a git repository](work-sessions.md#outside-a-git-repository).
@@ -233,9 +254,15 @@ find every place that parses the config". See [Sub-agents](endpoints-and-profile
 
 ### Does a sub-agent get its own copy of the project, like a work session?
 
-No, and it doesn't need one: a sub-agent can only read, list and search the project, and run things
+A reading one doesn't need one: it can only read, list and search the project, and run things
 offline in the sandbox. It can't write, delete, or run anything live, so it reports back and the main
 model makes any change.
+
+A sub-agent that writes is a separate thing: the model proposes it with `delegate_write` (coding mode
+with a sandbox), and it always asks you first, on a card that is its plan: the task, the paths it may
+write, the checks, the limits and the model. It works in its own copy, on its own `hoplon/work-N`
+branch, and never in your checkout. What it did waits on that branch until you `/merge` it. See
+[A writing sub-agent](work-sessions.md#a-writing-sub-agent).
 
 ## Memory
 

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Build the audit box and start it: rootless podman, one container, two users (mike and probe).
+#   up            build the image, start the container, write mike's hoplon config
+#   HOPLON_REPO   the checkout to export (default: this one); its last commit is what goes in, nothing uncommitted
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="${HOPLON_REPO:-$(git -C "$here" rev-parse --show-toplevel)}"
+name=audit-box
+image=localhost/audit-box:latest
+export_dir="$here/.tree"
+
+if podman container exists "$name" 2>/dev/null; then
+    echo "up: $name is already running; run ./down first" >&2
+    exit 1
+fi
+
+# A clean copy of the last commit: no .git, nothing untracked, and no folder .gitattributes leaves out of a release.
+rm -rf "$export_dir"
+mkdir -p "$export_dir"
+git -C "$repo" archive HEAD | tar -x -C "$export_dir"
+# the audit-box files themselves are excluded from that export; the box gets them as its own read-only mount
+echo "up: exported $(git -C "$repo" rev-parse --short HEAD) of $repo"
+
+podman build --quiet --tag "$image" --file "$here/Containerfile" "$here" >/dev/null
+echo "up: built $image"
+
+# What the container is given beyond podman's defaults, each for hoplon's own sandbox (a rootless podman inside this
+# container); the README says why for each, and which others were tried and dropped:
+#   --cap-add SYS_ADMIN              without it newuidmap can't write the nested user namespace's id map
+#   --security-opt 'unmask=/proc/*'  the nested container mounts a fresh /proc, and sets /proc/sys values
+#   --device /dev/fuse               fuse-overlayfs: the sandbox's overlay of the work copy
+podman run --detach --name "$name" --hostname audit-box \
+    --cap-add SYS_ADMIN \
+    --security-opt 'unmask=/proc/*' \
+    --device /dev/fuse \
+    --volume "$export_dir:/opt/hoplon:ro" \
+    --volume "$here:/opt/audit-box:ro" \
+    "$image" >/dev/null
+echo "up: started $name"
+
+podman exec --user mike "$name" python3 /opt/audit-box/setup.py
+cat <<MSG
+
+up: the box is running.
+  a session as mike:  podman exec -it --user mike $name tmux new -s work '/opt/audit-box/session.py --pace 20'
+  a shell as probe:   podman exec -it --user probe $name bash
+  tear it down:       $here/down
+MSG

@@ -25,7 +25,7 @@ MAX_CLIENTS = 16
 HELLO_TIMEOUT = 2          # seconds to send a complete handshake
 SEND_TIMEOUT = 2            # seconds a send may wait on a pane that has stopped reading
 ROLES = {
-    "prompt": {"input", "key", "scroll", "quit", "stop"},
+    "prompt": {"input", "key", "scroll", "quit", "stop", "draft", "edit"},
     "panel": {"coding", "skill", "skills", "command"},
     "menu": {"share", "menu", "mark", "tabs", "tab"},
     "sandbox": set(),        # watching only: live view of sandboxed runs never sends anything back
@@ -43,7 +43,7 @@ SET_KINDS = {"run", "insert", "attach"}
 PANEL_ROLE = re.compile(r"panel:[a-z][a-z0-9-]{0,30}")
 PANEL_KINDS = {"functions", "context", "result", "insert", "attach"}
 # What no feature may ever be given: answering a question or approving something is the prompt pane's alone.
-NEVER = {"hello", "input", "key", "scroll", "quit", "decision", "answer"}
+NEVER = {"hello", "input", "key", "scroll", "quit", "decision", "answer", "draft"}
 
 
 def allow(roles, role, types):

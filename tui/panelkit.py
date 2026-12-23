@@ -86,8 +86,9 @@ class Panel:
             return False
         if os.environ.get("TMUX"):
             try:
-                subprocess.run(["tmux", "set-buffer", "-w", "-b", "hoplon-copy", "--", text],
-                               capture_output=True, text=True, timeout=5)
+                # On stdin: any user on this host can list a program's arguments.
+                subprocess.run(["tmux", "load-buffer", "-w", "-b", "hoplon-copy", "-"], input=text,
+                               capture_output=True, encoding="utf-8", errors="surrogateescape", timeout=5)
             except (OSError, subprocess.SubprocessError):
                 pass
         n = text.rstrip("\n").count("\n") + 1

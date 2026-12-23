@@ -4,8 +4,8 @@
 This pane never reads the disk itself. It connects to the conversation pane's private socket (see ipc.py)
 in the "files" role and asks for one directory's entries at a time ("list"). The role may only ask the
 conversation pane to show a file in the pager ("view"), attach a file to your next message once you have
-reviewed it in your editor ("attach"), or put a path in the input box ("insert"): it can never approve
-anything or reach hoplon directly. Everything it receives is treated as untrusted: entries are validated,
+reviewed it in your editor ("attach"), or put a path in the input box ("insert"), or ask it to ask you whether a path is made writable or read-only
+("permission": the conversation asks, you answer): it can never approve anything or reach hoplon directly. Everything it receives is treated as untrusted: entries are validated,
 names are cleaned before they are drawn, and at most MAX_ENTRIES are kept per directory.
 Standard library only; Python 3.10 or newer.
 """
@@ -23,9 +23,14 @@ from ipc import Client
 STATE = os.environ.get("HOPLON_TUI_STATE", "")
 MAX_ENTRIES = 2000
 KINDS = ("file", "dir", "symlink", "other")
-HINT = "↑↓ move · →← open/close · Enter view · a attach · i insert path · s not secret · . hidden · r refresh"
+HINT = "↑↓ move · →← open/close · Enter view · a attach · i insert path · s not secret · w/R make writable/read-only · . hidden · r refresh"
 FLAGGED_HINT = "only what looks secret (/secrets) · Enter view · s not secret (a folder: all ⚠ in it) · ! all files"
 MAX_FLAGGED = 500
+PLACES = ("folder", "work_copy", "agent_copy")
+# What hoplon says the gate would do to a path now: w writable, r read-only, ! hidden or secret-looking, ? a work copy
+# would ask about any change, as it can't check the file (d, data, is for later).
+MARKS = {"w": D, "r": W, "!": Q, "?": W}
+LEGEND = "w writable · r read-only · ! hidden or secret-looking · ? can't be checked, so a change asks · ~ changed here (shown only; it can't be changed from here)"
 
 
 def human(n):
@@ -57,7 +62,8 @@ def entry_of(raw):
     return {"name": name, "kind": kind, "size": size if type(size) is int and size >= 0 else None,
             "hidden": raw.get("hidden") is True or name.startswith("."),
             "secret": raw.get("secret") if raw.get("secret") in (True, False) else None,
-            "asks": raw.get("asks") is True}
+            "asks": raw.get("asks") is True,
+            "mark": raw.get("mark") if raw.get("mark") in MARKS else None, "changed": raw.get("changed") is True}
 
 
 def label(text):
@@ -97,6 +103,8 @@ class Tree:
         self.flagged = set()     # files /secrets found that look like secrets and can be marked
         self.flag_dirs = set()   # the folders they are in, at every level
         self.only_flagged = False
+        self.marked = False      # whether any entry came with a mark: then every row has the two columns for them
+        self.place = None        # whose files these are, as the conversation pane says: {"key", "kind", "label", "path", "note"}
 
     def start(self):
         return [{"type": "list", "path": "."}]
@@ -113,6 +121,10 @@ class Tree:
             paths = msg.get("paths") if isinstance(msg.get("paths"), list) else []
             paths = [p for p in paths[:MAX_FLAGGED] if valid_path(p) and p != "."]
             return self.flag(paths) if msg["type"] == "flagged" else self.unflag(paths)
+        if msg.get("type") == "place":
+            return self.move_to(msg)
+        if msg.get("type") == "refresh":      # the conversation pane changed what the marks say: list what is open again
+            return self.refresh()
         if msg.get("type") == "unavailable":
             reason = msg.get("reason")
             self.unavailable = reason if isinstance(reason, str) else "files are not available"
@@ -120,10 +132,17 @@ class Tree:
             path = msg.get("path")
             if not valid_path(path) or path not in self.pending:
                 return
+            if self.place and msg.get("place") is not None and msg["place"] != self.place["key"]:
+                return           # a listing of another place than the header names: never shown under it
             self.pending[path] -= 1
             if not self.pending[path]:
                 del self.pending[path]
             self.unavailable = None
+            if msg.get("busy") is True:       # hoplon was waiting on you: what is shown stays, and r asks again
+                self.note = "not refreshed: a question is waiting for your answer · r to refresh after it"
+                if path not in self.listings:
+                    self.errors[path] = "waiting for your answer to a question: r to list this again"
+                return
             if isinstance(msg.get("error"), str):
                 self.errors[path] = msg["error"]
                 self.listings.pop(path, None)
@@ -137,8 +156,45 @@ class Tree:
                 if e and e["name"] not in seen:
                     seen[e["name"]] = e
             self.errors.pop(path, None)
+            self.marked = self.marked or any(e["mark"] or e["changed"] for e in seen.values())
             self.listings[path] = {"entries": sorted(seen.values(), key=sort_key),
                                    "truncated": msg.get("truncated") is True or len(entries) > MAX_ENTRIES}
+
+    def move_to(self, msg):
+        """The conversation pane says whose files these are. The same place only updates the header; another one, or
+        the first one when something was listed before it was known, drops everything listed (and what is still owed:
+        those answers are refused above) and lists the top again. Returns the messages to send."""
+        key, label = msg.get("key"), msg.get("label")
+        if not isinstance(key, str) or not key or len(key) > 1000 or not isinstance(label, str):
+            return []
+        path, note = msg.get("path"), msg.get("note")
+        new = {"key": key, "label": label, "kind": msg.get("kind") if msg.get("kind") in PLACES else "folder",
+               "path": path if isinstance(path, str) else None, "note": note if isinstance(note, str) else None}
+        old, self.place = self.place, new
+        if old and old["key"] == key or old is None and not self.listings and not self.errors:
+            return []
+        self.listings.clear()
+        self.errors.clear()
+        self.pending = {}
+        self.expanded.clear()
+        self.flagged, self.flag_dirs, self.only_flagged = set(), set(), False
+        self.sel = None
+        return [self.ask(".")]
+
+    def header(self, w):
+        """The rows that say whose files these are: the place, where it is, and why it isn't the one you picked."""
+        p = self.place
+        if p is None:
+            return []
+        role = A if p["kind"] == "folder" else W
+        rows = [[(fit(label(p["label"]), max(w, 1)), role)]]
+        if p["path"]:
+            rows.append([(fit(label(p["path"]), max(w, 1)), Q)])
+        if p["note"]:
+            rows.append([(fit(label(p["note"]), max(w, 1)), R)])
+        if self.marked:
+            rows.append([(fit(LEGEND, max(w, 1)), Q)])
+        return rows
 
     def flag(self, paths):
         """/secrets: show only these files and the folders they are in, opened, until ! shows everything again."""
@@ -168,6 +224,10 @@ class Tree:
     def shown(self, path, e):
         """In /secrets' view, only the flagged files and their folders."""
         return not self.only_flagged or (path in self.flag_dirs if e["kind"] == "dir" else path in self.flagged)
+
+    def refresh(self):
+        """The messages that list the top and every folder that is open again (what r sends)."""
+        return [self.ask(p) for p in ["."] + sorted(self.expanded) if p == "." or p in self.listings]
 
     def ask(self, path):
         self.pending[path] = self.pending.get(path, 0) + 1
@@ -235,8 +295,10 @@ class Tree:
             mark, tail = [("⚿ ", W)], ""
         else:
             mark, tail = [("  ", "")], ""
-        room = max(limit - width(pad) - 2 - width(tail), 1)
-        segs = [(pad, "")] + mark + [(fit(label(e["name"]), room), name_role)]
+        room = max(limit - width(pad) - 2 - width(tail) - (3 if self.marked else 0), 1)
+        lead = ([(e["mark"] or " ", MARKS.get(e["mark"], "")), ("~" if e["changed"] else " ", A), (" ", "")]
+                if self.marked else [])
+        segs = lead + [(pad, "")] + mark + [(fit(label(e["name"]), room), name_role)]
         if tail:
             segs.append((tail, Q))
         if size:
@@ -309,7 +371,7 @@ class Tree:
             else:
                 self.note = "/secrets in the conversation finds the files that look like secrets"
         elif k == "r":
-            return [self.ask(p) for p in ["."] + sorted(self.expanded) if p == "." or p in self.listings]
+            return self.refresh()
         elif cur is None:
             return []
         elif k in (curses.KEY_RIGHT, "l"):
@@ -328,6 +390,9 @@ class Tree:
             return self.file_action(cur, "attach")
         elif k == "i":
             return [{"type": "insert", "path": cur["path"]}]
+        elif k in ("w", "R"):       # the conversation asks you; this pane changes nothing
+            return [{"type": "permission", "path": cur["path"], "mark": "w" if k == "w" else "r",
+                     "folder": cur["e"]["kind"] == "dir"}]
         elif k == "s":
             if cur["e"]["kind"] == "file" and cur["e"]["secret"]:
                 return [{"type": "not_secret", "path": cur["path"]}]
@@ -352,7 +417,7 @@ class Tree:
 class Pane:
     def __init__(self, scr, link):
         self.scr, self.link = scr, link
-        self.tree, self.msg, self.top, self.seen = Tree(), "", 0, None
+        self.tree, self.msg, self.top, self.seen, self.nhead = Tree(), "", 0, None, 0
         curses.curs_set(0)
         self.roles = palette.roles(curses)
         self.roles[A] |= curses.A_BOLD
@@ -387,18 +452,22 @@ class Pane:
     def draw(self):
         h, w = self.scr.getmaxyx()
         self.scr.erase()
-        self.tree.page = max(h - 3, 1)
+        head = self.tree.header(w - 1)
+        self.nhead = len(head)
+        self.tree.page = max(h - 3 - self.nhead, 1)
         rows = [] if self.tree.unavailable else self.tree.rows(w - 1)
         self.tree.current()
         sel = next((i for i, (_, ref) in enumerate(rows) if ref and ref["path"] == self.tree.sel), 0)
-        room = max(h - 2, 1)
+        room = max(h - 2 - self.nhead, 1)
         if sel != self.seen:  # keep the selection in view, but let the wheel scroll away from it
             self.top, self.seen = min(max(self.top, sel - room + 1), sel), sel
         self.top = min(self.top, max(len(rows) - room, 0))
         self.put(0, [("FILES", A)] + ([(" · what looks secret", W)] if self.tree.only_flagged else []), w)
+        for y, segs in enumerate(head, 1):
+            self.put(y, segs, w)
         if self.tree.unavailable:
-            self.put(1, [(fit(label(self.tree.unavailable), w - 1), Q)], w)
-        for y, (segs, ref) in enumerate(rows[self.top:self.top + room], 1):
+            self.put(1 + self.nhead, [(fit(label(self.tree.unavailable), w - 1), Q)], w)
+        for y, (segs, ref) in enumerate(rows[self.top:self.top + room], 1 + self.nhead):
             self.put(y, segs, w, curses.A_REVERSE if ref and ref["path"] == self.tree.sel else 0)
         hint = self.msg or self.tree.note or ("the conversation has ended" if self.tree.ended else
                                               FLAGGED_HINT if self.tree.only_flagged else HINT)
@@ -430,7 +499,7 @@ class Pane:
             elif self.wheel_down and bstate & self.wheel_down:
                 self.top += 3
             elif bstate & curses.BUTTON1_PRESSED:                                # not the release: a click is one
-                self.send(self.tree.click(y - 1 + self.top, self.scr.getmaxyx()[1] - 1))
+                self.send(self.tree.click(y - 1 - self.nhead + self.top, self.scr.getmaxyx()[1] - 1))
             return
         self.send(self.tree.key(k))
 

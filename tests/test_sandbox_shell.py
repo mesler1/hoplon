@@ -4,8 +4,11 @@ the rc file's prompt and banner. Run: python3 -m unittest discover -s tests"""
 import os
 import pty
 import subprocess
+import sys
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 from test_sandbox_hooks import BASH, ROOT, RUN, SandboxCase
 
 RC = os.path.join(ROOT, "sandbox", "shellrc")

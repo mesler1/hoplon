@@ -17,16 +17,16 @@ class Ssh(Feature):
 
     def poll(self, app):
         """A hoplon-ssh shell on another host asks for its key: type it in now, once (see recorder.py). Its echo is
-        off, so the key isn't shown; it goes through ssh's encrypted connection, and nowhere else."""
+        off, so the key isn't shown; it goes to tmux on stdin and through ssh's encrypted connection, and nowhere
+        else."""
         self.remote_host = app.rec.remote_host()
         key = app.rec.take_handshake()
         if key and app.shell:
             try:
-                app.shell.tmux("send-keys", "-t", app.shell.pane, "-l", key, check=True)
-                app.shell.tmux("send-keys", "-t", app.shell.pane, "Enter", check=True)
-            except (OSError, subprocess.SubprocessError) as e:
-                app.m.note(f"hoplon-ssh: could not answer the other host ({e}); hoplon-tui won't follow that session",
-                           self.core.R)
+                app.shell.send_text(app.shell.pane, key + "\n")
+            except (OSError, subprocess.SubprocessError) as e:     # its name only: nothing of the call in a note
+                app.m.note(f"hoplon-ssh: could not answer the other host ({type(e).__name__}); hoplon-tui won't "
+                           "follow that session", self.core.R)
                 return
             app.m.note("hoplon-ssh: following the shell on the other host. Commands sent there run on that host, "
                        "and each still asks first.", self.core.W)

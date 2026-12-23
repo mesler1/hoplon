@@ -10,7 +10,9 @@
 # Sandbox runner: commands the model runs itself, in a container, on a throwaway copy of the project
 
 SANDBOX_KEYS = {"engine", "image", "network", "timeout", "memory", "pids", "modules", "same_path"}
-WORK_KEYS = {"test", "steps_per_item", "time_limit", "planner"}
+WORK_KEYS = {"test", "steps_per_item", "time_limit", "planner", "start", "writable", "data", "leave_out"}
+WORK_STARTS = ("temporary",)        # what "start" may be: the work sessions hoplon has today (a private snapshot)
+WORK_PATHS_MAX = 200                # paths in one of the lists a profile's "work" holds
 WORK_STEPS = 20                # model steps one plan item may take in a work session, by default
 WORK_STEPS_MAX = 500
 WORK_STEPS_WARN = 5            # the model is told how many steps are left once this few (or a quarter) remain
@@ -1352,6 +1354,14 @@ def fixtures_home():
     return os.path.join(state_home(), "hoplon", "fixtures")
 
 
+def maker_fields(agent=None, session=None):
+    """What a record says about who made a copy or temporary tree: the agent ("main", or a writing sub-agent's id), the
+    kind ("work": a work session, "writer": a writing sub-agent's) and the session of the hoplon that started it.
+    Records from before this have none of them: leftovers reads them as the main agent's work session."""
+    return {"agent": agent or "main", "kind": "writer" if agent else "work",
+            "session": session if isinstance(session, str) else None}
+
+
 def work_home():
     base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
     return os.path.join(base, "hoplon", "work")
@@ -1373,6 +1383,10 @@ class Copy:
         self.path = os.path.join(home, "tree")      # the copy's files: where the work is, and what you're shown
         self.gitdir = os.path.join(home, "git")
         self.published = base       # what the branch in your repository has (base: it doesn't exist yet)
+        self.listed = None          # a writing sub-agent's list (WriteList): only what it marks w may be committed
+        self.reverted = []          # the paths put back because the list doesn't mark them w, in order
+        self.taken = frozenset()    # branch names waiting for :merge from other repositories: never this copy's
+        self.maker = maker_fields()  # who made it (record), for what is left if hoplon is killed
 
     @property
     def wd(self):
@@ -1380,9 +1394,12 @@ class Copy:
         return os.path.join(self.path, self.sub) if self.sub != "." else self.path
 
     @classmethod
-    def create(cls, cwd):
+    def create(cls, cwd, agent=None, session=None, waiting=()):
         """A new copy of the repository cwd is in, from its last commit: (Copy, untracked file count). Refuses
-        outside a repository, before the first commit, and with uncommitted changes to tracked files."""
+        outside a repository, before the first commit, and with uncommitted changes to tracked files. agent: the id of
+        the writing sub-agent it is for (None: the main agent's work session); session: the session it belongs to.
+        Both go in the record beside the copy. waiting: the entries waiting for :merge. Each temporary tree is a new
+        repository, whose own branches say nothing of the others', so a name one of those has waiting isn't used here."""
         try:
             rc, out = run_git(["rev-parse", "--show-toplevel"], cwd, ok=(0, 128))
         except HoplonError as e:
@@ -1417,9 +1434,10 @@ class Copy:
                              "it: rename that branch first", EXIT_USAGE, "work_refused")
         fmt = git_line(run_git(["rev-parse", "--show-object-format"], top)[1]) or "sha1"
         name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(top)) or "project"
-        n = cls.free(top)
+        taken = frozenset(r["branch"] for r in waiting if r["top"] != top)
+        n = cls.free(top, taken=taken)
         try:
-            home = os.path.realpath(tempfile.mkdtemp(prefix=f"{name}-{n}-", dir=ensure_dir(work_home())))  # ours
+            home = os.path.realpath(tempfile.mkdtemp(prefix=f"{name}-{n}-", dir=state_directory(ensure_dir(work_home()))))  # ours
         except OSError as e:
             raise HoplonError(f"can't make the copy under {work_home()}: {e.strerror or e}", EXIT_USAGE,
                              "work_refused") from None
@@ -1428,6 +1446,7 @@ class Copy:
                     home)
             os.remove(os.path.join(home, "tree", ".git"))  # it would name a host path the sandbox can't reach
             c = cls(top, home, f"hoplon/work-{n}", head, sub)
+            c.maker, c.taken = maker_fields(agent, session), taken
             c.git(["fetch", "-q", "--depth", "1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
                    "--", top, head])
             c.git(["checkout", "-q", "-b", c.branch, head])
@@ -1441,12 +1460,12 @@ class Copy:
         return c, sum(1 for ln in lines if ln.startswith("??"))
 
     @staticmethod
-    def free(top, n=1):
+    def free(top, n=1, taken=()):
         """The first n from n on for which a branch hoplon/work-n can be made in your repository: none of that name,
-        and none below it (hoplon/work-n/x)."""
+        and none below it (hoplon/work-n/x), nor one in taken (full names)."""
         _, out = run_git(["for-each-ref", "--format=%(refname)", "refs/heads/hoplon/"], top)
-        taken = {r.split("/")[3] for r in out.split("\n") if r.count("/") >= 3}
-        while f"work-{n}" in taken:
+        here = {r.split("/")[3] for r in out.split("\n") if r.count("/") >= 3}
+        while f"work-{n}" in here or f"hoplon/work-{n}" in taken:
             n += 1
         return n
 
@@ -1463,7 +1482,21 @@ class Copy:
     def commit(self, message):
         """Commit everything in the copy: the short hash, or None if nothing changed. publish puts it on the branch."""
         message = plain_text(message)
+        self.restore_unlisted()
         self.git(["add", "-A"])
+        return self.commit_staged(message)
+
+    def commit_listed(self, message):
+        """Commit what is in the copy for a copy whose hoplon is gone and whose list was recorded (self.listed): what the
+        list doesn't mark w is not committed and is left in the copy exactly as it is (restore_unlisted would put it
+        back or delete it, which loses it). Returns (the short hash or None, the paths left out, sorted)."""
+        left = sorted({path for path, _ in self.unlisted_changes()})
+        self.git(["add", "-A"])
+        if left:
+            self.git(["reset", "-q", "HEAD", "--", *left], env={"GIT_LITERAL_PATHSPECS": "1"})
+        return self.commit_staged(plain_text(message)), left
+
+    def commit_staged(self, message):
         if self.git(["diff", "--cached", "--quiet", "--no-ext-diff"], ok=(0, 1))[0] == 0:
             return None
         who = {}
@@ -1472,6 +1505,57 @@ class Copy:
                    "GIT_COMMITTER_NAME": "hoplon", "GIT_COMMITTER_EMAIL": "hoplon@localhost"}
         self.git(["commit", "-q", "--no-verify", "-F", "-"], env=who, input=message)   # not on the command line
         return self.git(["rev-parse", "--short", "HEAD"])[1].strip()
+
+    def unlisted_changes(self):
+        """The changed paths (from the copy's HEAD, untracked ones too, ignored ones not) that a writing sub-agent's
+        list doesn't mark w: [(path, tracked)], paths as git names them from the copy's top. Read with -z, so no
+        name can pass for another."""
+        out = self.git(["status", "-z", "--porcelain=v1", "--no-renames", "--untracked-files=all"],
+                       env={"GIT_LITERAL_PATHSPECS": "1"})[1]
+        found = []
+        for entry in out.split("\0"):
+            if len(entry) < 4:
+                continue
+            path, tracked = entry[3:], entry[:2] != "??"
+            under = path if self.sub == "." else (path[len(self.sub) + 1:] if path.startswith(self.sub + "/") else None)
+            if under is None or not self.listed.writable(under):
+                found.append((path, tracked))
+        return found
+
+    def restore_unlisted(self):
+        """Put back every changed path the list doesn't mark w: a tracked one from HEAD, an untracked one removed. A
+        command in the sandbox can change what the gate's file tools would refuse, so this runs before the checks and
+        before every commit, and what is committed is exactly what the list allows. Returns the paths put back (also
+        added to self.reverted). Nothing to do without a list."""
+        if self.listed is None:
+            return []
+        lit = {"GIT_LITERAL_PATHSPECS": "1"}
+        back = []
+        for path, tracked in sorted(self.unlisted_changes(), key=lambda t: t[1]):      # untracked ones first
+            full = os.path.join(self.path, path)
+            if not tracked:
+                try:
+                    os.unlink(full)
+                except FileNotFoundError:
+                    pass
+                except IsADirectoryError:
+                    continue
+                parent = os.path.dirname(full)
+                while parent != self.path and not os.listdir(parent):       # the folders it made, if now empty
+                    os.rmdir(parent)
+                    parent = os.path.dirname(parent)
+            else:
+                if self.git(["cat-file", "-e", f"HEAD:{path}"], ok=(0, 128), env=lit)[0] == 0:
+                    self.git(["checkout", "-q", "HEAD", "--", path], env=lit)
+                else:                       # added to the index, not in HEAD
+                    self.git(["rm", "-q", "-f", "--cached", "--ignore-unmatch", "--", path], env=lit)
+                    try:
+                        os.unlink(full)
+                    except OSError:
+                        pass
+            back.append(path)
+        self.reverted += [p for p in back if p not in self.reverted]
+        return back
 
     def publish(self):
         """Fetch the copy's commits into the branch in your repository. The branch is made by the first one; if a
@@ -1490,7 +1574,8 @@ class Copy:
                 if head == self.base:       # nothing made yet: no branch, whatever has that name
                     return
                 if now is not None:
-                    self.branch = f"hoplon/work-{self.free(self.top, int(self.branch.rsplit('-', 1)[1]) + 1)}"
+                    n = self.free(self.top, int(self.branch.rsplit("-", 1)[1]) + 1, self.taken)
+                    self.branch = f"hoplon/work-{n}"
                     self.git(["branch", "-q", "-m", self.branch])
             elif now != self.published:
                 raise HoplonError(f"the branch {self.branch} was moved or deleted outside the session: its commits are "
@@ -1547,10 +1632,25 @@ class Copy:
 
     def record(self):
         """Say whose copy this is, beside it (the model's tools only reach tree/), so leftovers can tell whether its
-        session is still running and whether the branch already has its commits."""
+        session is still running, whether the branch already has its commits, and which agent made it (a
+        sub-agent runs inside hoplon, so the pid is the hoplon's, its parent's)."""
         with open(os.path.join(self.home, "hoplon.json"), "x", encoding="utf-8") as f:
-            json.dump({"project": self.top, "branch": self.branch, "pid": os.getpid(), "created": now()}, f)
+            json.dump({"project": self.top, "branch": self.branch, "pid": os.getpid(), "created": now(),
+                       **self.maker}, f)
         remember_project(self.top)
+
+    def record_list(self, rules):
+        """Add what a writing sub-agent's list marks to the record (rules: [(mark, path, is_dir)], and where in the
+        project the work runs), so a copy left behind by a crash can be saved by the same list: what it doesn't mark w
+        is never committed. Replaced whole, so a record is never half written. A work session of the user's own has none."""
+        path = os.path.join(self.home, "hoplon.json")
+        with open(path, encoding="utf-8") as f:
+            rec = json.load(f)
+        rec.update({"list": [[m, p, bool(d)] for m, p, d in rules], "sub": self.sub})
+        tmp = path + ".new"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rec, f)
+        os.replace(tmp, path)
 
     def remove(self):
         try:
@@ -1603,7 +1703,9 @@ def merge_work(top, branch, head, protected=None):
 #
 # Both start from the same list: every file in the folder, marked w (writable: the model may change it, and you are
 # asked before it is copied back), r (read-only: in the snapshot, not to be changed) or - (left out: the model never
-# sees it). Files that look secret, and .git folders, are always left out (!). Nothing is writable until you mark it.
+# sees it). Files that look secret, and .git folders, are always left out (!). A temporary tree starts with the whole folder
+# writable (w ./: only the copy changes, and nothing reaches your folder until you merge) unless the profile's work
+# "writable" or what you kept for the project says otherwise; git here starts with everything kept (+).
 # hoplon suggests leaving out virtual environments, dependency and build folders, files over SETUP_FILE_BIG and
 # folders over SETUP_DIR_BIG; you see the list, as a colour-coded tree, before anything is made.
 
@@ -1724,8 +1826,10 @@ class Folder:
     """A folder that isn't in a git repository, as a work session would take it: its files and their sizes, which
     look secret, and what hoplon suggests leaving out. box: the sandbox, whose secret check this uses."""
 
-    def __init__(self, root, box, values=()):
+    def __init__(self, root, box, values=(), writable=(), profile=None):
         self.root = os.path.realpath(root)
+        self.kept_writable = list(writable)     # [(rel, is_dir)] you kept writable for this project: text() lists them
+        self.profile = profile or {}            # the profile's "work" (parse_work): its writable and leave_out fill text()
         self.files = {}             # rel -> size, for every regular file looked at
         self.unscanned = {}         # rel of a folder not looked inside (dependencies, a venv's packages) -> its size
         self.secret = set()         # rels (files and folders) that are always left out, with self.why saying why
@@ -1813,10 +1917,45 @@ class Folder:
 
     # -- the list
 
+    def hidden_path(self, rel):
+        """Is rel always left out, or inside a folder that is?"""
+        return any(rel == x or rel.startswith(x + "/") for x in self.secret)
+
+    def listed(self, rel, is_dir):
+        """Is a path a list may name here: in the folder (a file, or a folder looked at), and not always left out?"""
+        return (rel == "" and is_dir or rel in self.files or rel in self.dirs) and not self.hidden_path(rel)
+
+    def default_writable(self):
+        """Does a temporary tree's list start with the whole folder writable, as hoplon's own default? Only when nothing
+        asks otherwise: the profile's work has no "writable" (an empty one means nothing is writable by default), and
+        nothing is kept writable for this project. You still review the list; the read-only lists still win."""
+        return self.profile.get("writable") is None and not self.kept_writable
+
     def text(self, mode):
-        """The list to review and edit: mode "scratch" (w, r, -) or "init" (+ in the repository, - left out)."""
+        """The list to review and edit: mode "scratch" (w, r, -) or "init" (+ in the repository, - left out).
+        A row earlier in the list wins over a later one for the same path (and a longer path over a shorter one), so
+        scratch rows go in this order: what you kept for this project, your profile's, then hoplon's defaults. A path
+        that isn't here, or always left out, is not listed from the first two."""
         keep = "r" if mode == "scratch" else "+"
-        rows = [f"{keep}  ./"] + [f"-  {list_path(p, d)}  # {self.why.get(p, '')}" for p, d in self.suggested]
+        rows, named, head = [], set(), f"{keep}  ./"
+        if mode == "scratch":
+            if self.default_writable():
+                head = "w  ./"                    # hoplon's default: the whole folder, only ever in the copy
+            for p, d in self.kept_writable:       # what you kept writable for this project
+                if p and self.listed(p, d):
+                    rows.append(f"w  {list_path(p, d)}  # you kept it writable for this project")
+                    named.add(p)
+            for mark, paths in (("w", self.profile.get("writable")), ("-", self.profile.get("leave_out"))):
+                for text in paths or ():          # your profile's work.writable and work.leave_out
+                    p, d = work_path(text)
+                    if not p:                     # the folder itself: the first row, ahead of hoplon's own
+                        if mark == "w":
+                            head = "w  ./  # your profile"
+                    elif p not in named and self.listed(p, d) and not (mark == "w" and writable_blocked(p)):
+                        rows.append(f"{mark}  {list_path(p, d)}  # your profile")
+                        named.add(p)
+        rows.insert(0, head)
+        rows += [f"-  {list_path(p, d)}  # {self.why.get(p, '')}" for p, d in self.suggested if p not in named]
         rows += [f"!  {list_path(p, p in self.secret_dirs)}  # {self.why[p]}"
                  for p in sorted(self.secret)]
         return "\n".join(rows) + "\n"
@@ -1842,14 +1981,29 @@ class Folder:
                 raise HoplonError(f"line {n} of the list: {show_exact(path)} is not inside the folder", EXIT_USAGE,
                                   "bad_setup")
             if rel and rel not in self.files and rel not in self.dirs and rel not in self.secret:
-                raise HoplonError(f"line {n} of the list: there is no {show_exact(path)} in the folder", EXIT_USAGE,
-                                  "bad_setup")
+                why = self.new_path_problem(rel, mark)    # not there yet: a file, or with a trailing / a folder, to be made
+                if why:
+                    raise HoplonError(f"line {n} of the list: {show_exact(path)} {why}", EXIT_USAGE, "bad_setup")
             is_dir = is_dir or rel in self.dirs
             if mark != "-" and any(rel == s or rel.startswith(s + "/") for s in self.secret):
                 raise HoplonError(f"line {n} of the list: {show_exact(path)} is always left out "
                                   f"({self.why.get(rel) or 'it is inside a folder that is'})", EXIT_USAGE, "bad_setup")
             rules.append((mark, rel, is_dir))
         return rules
+
+    def new_path_problem(self, rel, mark):
+        """Why a path that isn't in the folder yet can't be on the list, or None. It is held to the rules an existing
+        path is (a `-` line may name one): nothing named like a secret (by name only: there is no content yet), no .git or .hoplon/memory, and
+        nothing in the way of making it (a file, symlink or other non-regular entry where a folder must be)."""
+        parts = rel.split("/")
+        if mark != "-" and (any(secret_name(p) or p == ".git" for p in parts) or "/.hoplon/memory/" in "/" + rel + "/"):
+            return "is always left out (it is named like a secret, or is a .git or memory folder)"
+        for i in range(1, len(parts) + 1):
+            part = "/".join(parts[:i])
+            if part in self.files or part in self.links:
+                return "can't be made: a file or symlink is in the way" if i < len(parts) else \
+                    "is a symlink or other special file in the folder"
+        return None
 
     def mark(self, rel, rules):
         if any(rel == s or rel.startswith(s + "/") for s in self.secret):
@@ -1878,6 +2032,21 @@ class Folder:
         files all have one mark is one row; one with several is opened (down to SETUP_DEPTH), and its own row has
         mark "mixed" with the counts per mark in "marks". After limit rows the rest is one "…" row."""
         entries = collections.defaultdict(list)      # folder -> [(name, rel, is_dir)]
+        dirs = set(self.dirs)
+        new = set()                                  # paths the list names that aren't in the folder yet
+        for mark, rel, is_dir in rules:
+            if not rel or rel in self.files or rel in dirs or rel in self.unscanned or rel in self.secret:
+                continue
+            parts = rel.split("/")
+            for i in range(1, len(parts) + 1):       # the folders above it that don't exist either
+                part = "/".join(parts[:i])
+                if part in new or part in dirs or part in self.files:
+                    continue
+                last = i == len(parts)
+                new.add(part)
+                entries[part.rpartition("/")[0]].append((parts[i - 1], part, is_dir or not last))
+                if is_dir or not last:
+                    dirs.add(part)
         for rel in list(self.files) + list(self.unscanned) + sorted(self.secret):
             parent, _, name = rel.rpartition("/")
             is_dir = rel in self.unscanned or rel in self.secret_dirs
@@ -1894,7 +2063,7 @@ class Folder:
             t = collections.Counter()
             size = 0
             for _, rel, is_dir in entries.get(d, []):
-                if is_dir and rel in self.dirs and rel not in self.unscanned:
+                if is_dir and rel in dirs and rel not in self.unscanned:
                     sub, s = tally(rel)
                     t.update(sub)
                     size += s
@@ -1908,19 +2077,23 @@ class Folder:
 
         def walk(d, depth):
             for name, rel, is_dir in sorted(entries.get(d, []), key=lambda x: (not x[2], x[0])):
-                opened = is_dir and rel in self.dirs and rel not in self.unscanned
+                opened = is_dir and rel in dirs and rel not in self.unscanned
                 if opened:
                     t, size = tally(rel)
-                    files = sum(t.values())
+                    files = sum(n for m, n in t.items()) - sum(1 for x in new if x.startswith(rel + "/") and x not in dirs)
                     mark = next(iter(t)) if len(t) == 1 else self.mark(rel, rules) if not t else "mixed"
                 else:
                     t, size, files = None, self.files.get(rel, self.unscanned.get(rel, 0)), None
                     mark = self.mark(rel, rules)
+                if rel in new and is_dir and not t:
+                    files = 0
                 if len(rows) >= limit:
                     more[0] += files or 1
                     continue
                 row = {"path": rel + ("/" if is_dir else ""), "depth": depth, "mark": mark,
                        "files": files if is_dir else None, "size": size, "why": self.why.get(rel, "")}
+                if rel in new:
+                    row["new"], row["why"] = True, "new"
                 if mark == "mixed":
                     row["marks"] = dict(t)
                 rows.append(row)
@@ -2044,14 +2217,14 @@ class Scratch:
         self.top = os.path.join(home, "tree")
 
     @classmethod
-    def create(cls, folder, rules):
+    def create(cls, folder, rules, agent=None, session=None):
         files, dirs = folder.chosen(rules)
         if not files and not dirs:
             raise HoplonError("nothing would be in the snapshot: the list leaves everything out", EXIT_USAGE,
                               "work_refused")
         name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(folder.root)) or "folder"
         try:
-            home = os.path.realpath(tempfile.mkdtemp(prefix=f"{name}-", dir=ensure_dir(scratch_home())))
+            home = os.path.realpath(tempfile.mkdtemp(prefix=f"{name}-", dir=state_directory(ensure_dir(scratch_home()))))
         except OSError as e:
             raise HoplonError(f"can't make the temporary tree under {scratch_home()}: {e.strerror or e}", EXIT_USAGE,
                               "work_refused") from None
@@ -2073,9 +2246,9 @@ class Scratch:
                      f"Snapshot of {plain_text(folder.root)} for a work session"], top, env=HOPLON_IDENTITY)
             base = run_git(["rev-parse", "HEAD"], top)[1].strip()
             s = cls(home, folder.root, rules, base)
-            with open(os.path.join(home, "scratch.json"), "x", encoding="utf-8") as f:
-                json.dump({"folder": folder.root, "base": base, "pid": os.getpid(), "created": now(),
-                           "rules": [list(r) for r in rules]}, f)
+            write_private(os.path.join(home, "scratch.json"),
+                          json.dumps({"folder": folder.root, "base": base, "pid": os.getpid(), "created": now(),
+                                      "rules": [list(r) for r in rules], **maker_fields(agent, session)}))
         except BaseException:
             shutil.rmtree(home, ignore_errors=True)
             raise
@@ -2091,6 +2264,16 @@ class Scratch:
 
     def writable(self, rel):
         return mark_of(rel, self.rules) == "w"
+
+    def allow(self, rel, is_dir):
+        """Mark a file, or a folder and what is under it, writable from now on (the user's decision: Gate.allow_path).
+        A rule for the same path is replaced, since the first of two rules of one length would win. Copying back
+        follows the list as it is when the session ends."""
+        self.rules = [r for r in self.rules if (r[1], r[2]) != (rel, is_dir)] + [("w", rel, is_dir)]
+
+    def writable_paths(self):
+        """What the list marks w, as the list writes it ("./" for the whole folder)."""
+        return [list_path(p, d) for m, p, d in self.rules if m == "w"]
 
     def changes(self, head):
         """What the work changed: [(status A/M/D, rel, mark)], from the snapshot to head."""
@@ -2116,9 +2299,10 @@ class Scratch:
         dest = os.path.join(self.folder, rel)
         return None if os.path.islink(dest) else dest
 
-    def plan(self, head, protected=None):
+    def plan(self, head, protected=None, excused=None):
         """What copy_back would do: [(status, rel, what)], what being "copy", "delete" or why it won't. protected:
-        names -> those of them on your read-only list, which are never copied back."""
+        names -> those of them on your read-only list, which are never copied back. excused: () -> the digests of
+        the files you marked as holding no secret (Config.not_secret), which are copied back though they look it."""
         out = []
         changes = self.changes(head)
         listed = set(protected([rel for _, rel, _ in changes])) if protected else set()
@@ -2138,7 +2322,8 @@ class Scratch:
                 out.append((status, rel, why))
                 continue
             new = self.blob(head, rel) if status != "D" else None
-            if new is not None and looks_secret(new[:READ_CAP].decode("utf-8", "replace"), rel):
+            text = new[:WRITE_CAP].decode("utf-8", "replace") if new is not None else ""    # as work_edit reads it
+            if new is not None and looks_secret(text, rel) and text_digest(text) not in (excused() if excused else ()):
                 out.append((status, rel, "the new version looks secret: not copied"))
                 continue
             out.append((status, rel, "delete" if status == "D" else "copy"))
@@ -2157,7 +2342,7 @@ class Scratch:
             return "you changed it in your folder since the snapshot: not copied"
         return None
 
-    def copy_back(self, head, protected=None):
+    def copy_back(self, head, protected=None, excused=None):
         """Copy each writable file the work changed into the folder (or delete it), unless you changed it there
         since the snapshot or it is on your read-only list (protected, as for plan). Returns plan(head) as done:
         (done [(status, rel)], skipped [(rel, why)])."""
@@ -2168,7 +2353,7 @@ class Scratch:
             if entry:
                 meta, _, rel = entry.partition("\t")
                 modes[rel] = meta.split()[0]
-        for status, rel, what in self.plan(head, protected):
+        for status, rel, what in self.plan(head, protected, excused):
             if what not in ("copy", "delete"):
                 skipped.append((rel, what))
                 continue
@@ -2183,12 +2368,21 @@ class Scratch:
                 else:
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
                     tmp = f"{dest}.hoplon-{secrets.token_hex(4)}"
-                    with open(tmp, "xb") as f:
-                        f.write(self.blob(head, rel))
                     keep = os.stat(dest).st_mode if os.path.exists(dest) else None
-                    os.chmod(tmp, stat.S_IMODE(keep) if keep is not None else
-                             (0o755 if modes.get(rel) == "100755" else 0o644) & ~current_umask())
-                    os.replace(tmp, dest)
+                    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    try:
+                        with os.fdopen(fd, "wb") as f:
+                            f.write(self.blob(head, rel))
+                            f.flush()
+                            os.fchmod(f.fileno(), stat.S_IMODE(keep) if keep is not None else
+                                      (0o755 if modes.get(rel) == "100755" else 0o644) & ~current_umask())
+                        os.replace(tmp, dest)
+                    except BaseException:
+                        try:
+                            os.unlink(tmp)
+                        except OSError:
+                            pass
+                        raise
                 done.append((status, rel))
             except OSError as e:
                 skipped.append((rel, f"could not be written: {e.strerror or e}"))
@@ -2210,6 +2404,33 @@ def scratch_plan_text(plan):
     return [f"  {sign.get(st, st)} {show_exact(rel)}: {what}" for st, rel, what in plan]
 
 
+def checkout_changes(cwd):
+    """Uncommitted changes to tracked files in the git repository cwd is in, as git status lists them, or None when
+    cwd isn't in a repository. Untracked files aren't counted: a copy never holds them. It runs in your own checkout
+    with your own config, as Copy.create does."""
+    top = repo_top(cwd)
+    if top is None:
+        return None
+    _, status = run_git(["status", "--porcelain", "--untracked-files=all"], top)
+    return [ln for ln in status.splitlines() if not ln.startswith("??")]
+
+
+class WriteList:
+    """What a writing sub-agent's plan lets it write in a git copy, in the terms a temporary tree's list uses: marks w
+    and r for paths, the longest part of a path winning, and nothing writable unless the plan says so. (A temporary
+    tree has Scratch for this; a git copy holds the whole last commit and has no list of its own.) Only the user
+    widens it, and nothing does in a sub-agent's session: it can't ask."""
+
+    def __init__(self, rules):
+        self.rules = list(rules)
+
+    def writable(self, rel):
+        return mark_of(rel, self.rules) == "w"
+
+    def writable_paths(self):
+        return [list_path(p, d) for m, p, d in self.rules if m == "w"]
+
+
 class Work:
     """A work session in progress: the copy, the task, the approved plan items and the limits."""
 
@@ -2217,6 +2438,7 @@ class Work:
         self.tree, self.task, self.steps, self.seconds, self.test = tree, task, steps, seconds, test
         self.home = home            # the Workdir hoplon goes back to when the session ends
         self.scratch = None         # the temporary tree, when the folder isn't a git repository (Scratch)
+        self.listed = None          # a writing sub-agent's list in a git copy (WriteList); None: no list, all writable
         self.setup = None           # what was chosen then: Folder.offer, for the front end to show
         self.goal = None
         self.items = None           # the approved plan: [{"n", "title", "check", "notes", "status", "commit"}]
@@ -2301,6 +2523,7 @@ class Work:
                 "steps_per_item": self.steps, "time_limit": self.seconds, "test": self.test,
                 "current": self.current, "items": self.items, "role": self.role,
                 "setup": getattr(self, "setup", None),
+                "writable": self.scratch.writable_paths() if getattr(self, "scratch", None) else None,
                 "planner": ({"endpoint": self.planner_ep[0].name, "model": self.planner_ep[0].model}
                             if self.planner_ep else None)}
 
@@ -2407,6 +2630,62 @@ def work_limits(steps, seconds, where):
     return steps, seconds
 
 
+def writable_blocked(path):
+    """Why a path can never be made writable in a work session (by you at the keyboard, or by a profile), or None:
+    memory files, .git, hidden and secret-looking names, and a pyvenv.cfg are held to their own rules, which no list
+    line changes. "" is the folder itself."""
+    parts = split_rel(path) if path else []
+    if not parts:
+        return None
+    if is_memory_path(parts):
+        return "memory files are changed only with propose_memory"
+    if ".git" in parts:
+        return "nothing under .git is written in a work session"
+    if is_hidden(parts) or any(secret_name(x) for x in parts):
+        return "hidden and secret-looking files keep their own rules, which the list doesn't change"
+    if "pyvenv.cfg" in parts:
+        return "a pyvenv.cfg changes what the sandbox's secret scan looks at"
+    return None
+
+
+def work_path(text):
+    """A path a profile's work lists name, as (rel, is_dir): "./" is the folder itself, a trailing / a folder.
+    Raises ValueError saying what is wrong: it must be text, relative, inside the folder (no .. part), one line."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("must be a path")
+    if len(text) > 4096 or any(ord(c) < 32 or ord(c) == 127 for c in text):
+        raise ValueError("must be one short line of text")
+    if text.startswith(("/", "~")):
+        raise ValueError(f"{show_exact(text)} must be inside the project, not an absolute path")
+    parts = [p for p in text.split("/") if p not in ("", ".")]
+    if ".." in parts:
+        raise ValueError(f"{show_exact(text)} must be inside the project, with no .. in it")
+    return "/".join(parts), text.endswith("/") or not parts
+
+
+def work_paths(data, key, path, allow_root, keep_absent=False):
+    """One of a profile's work lists, checked: [path, ...], each inside the project, no repeats, as the list writes them.
+    keep_absent: a profile without the key gets None, not [] (for a list whose absence means something)."""
+    if keep_absent and key not in data:
+        return None
+    value = data.get(key, [])
+    if not isinstance(value, list) or len(value) > WORK_PATHS_MAX:
+        raise HoplonError(f"{path}: work '{key}' must be a list of up to {WORK_PATHS_MAX} paths inside the project",
+                          EXIT_PROFILE)
+    out = []
+    for x in value:
+        try:
+            rel, is_dir = work_path(x)
+        except ValueError as e:
+            raise HoplonError(f"{path}: work '{key}': {e}", EXIT_PROFILE) from None
+        if not rel and not allow_root:
+            raise HoplonError(f"{path}: work '{key}' may not name the whole project (./)", EXIT_PROFILE)
+        text = rel + "/" if rel and is_dir else rel or "./"
+        if text not in out:
+            out.append(text)
+    return out
+
+
 def parse_work(data, path):
     """A profile's "work" object, checked: the defaults for work sessions, and the command that must pass before a
     plan item counts as done."""
@@ -2432,8 +2711,12 @@ def parse_work(data, path):
         if model is not None and (not isinstance(model, str) or not MODEL_ID.fullmatch(model)):
             raise HoplonError(f"{path}: work planner 'model' must be a model's name", EXIT_PROFILE)
         planner = {"endpoint": ep, "model": model}
+    start = data.get("start", WORK_STARTS[0])
+    if start not in WORK_STARTS:
+        raise HoplonError(f"{path}: work 'start' must be {' or '.join(repr(x) for x in WORK_STARTS)}", EXIT_PROFILE)
     return {"test": test, "steps_per_item": steps or WORK_STEPS, "time_limit": seconds or WORK_TIME,
-            "planner": planner}
+            "planner": planner, "start": start, "writable": work_paths(data, "writable", path, True, True),
+            "data": work_paths(data, "data", path, False), "leave_out": work_paths(data, "leave_out", path, False)}
 
 
 # --------------------------------------------------------------------------

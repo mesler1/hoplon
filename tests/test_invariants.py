@@ -9,6 +9,8 @@ import re
 import sys
 import unittest
 from unittest import mock
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_coding_guard import Guard, Ui  # noqa: E402
@@ -41,7 +43,7 @@ class TestTable(unittest.TestCase):
         offered = [t["function"]["name"] for t in G.TOOLS + [G.SEARCH_TOOL, G.RUN_TOOL, G.WORK_PLAN_TOOL, G.FINISH_TOOL, G.RETRY_TOOL,
                                                     G.SAMPLES_TOOL, G.SKILLS_TOOL, G.HOPLON_LOG_TOOL,
                                                     G.MEMORY_READ_TOOL, G.MEMORY_PROPOSE_TOOL, G.STATE_TOOL,
-                                                    G.DELEGATE_TOOL]]
+                                                    G.DELEGATE_TOOL, G.DELEGATE_WRITE_TOOL]]
         self.assertEqual(sorted(set(offered)), sorted(G.INTRINSICS))
         self.assertEqual(sorted(G.BY_TOOL), sorted(G.INTRINSICS))
 
@@ -50,6 +52,10 @@ class TestTable(unittest.TestCase):
             with self.subTest(kind=k.name):
                 if k.name == "external":                # its registration says: a panel's or another wrapper's
                     self.assertIsNone(k.origin)
+                    continue
+                if k.name == "allow":                   # made by the file tools, no tool of its own: never called
+                    self.assertIsNone(k.tool)
+                    self.assertNotIn(k.name, G.INTRINSICS)
                     continue
                 self.assertIn(k.origin, G.ORIGINS)
                 ev = proposal(k.name).event()
@@ -67,7 +73,7 @@ class TestTable(unittest.TestCase):
     def test_every_kind_names_the_request_it_makes_or_none(self):
         # A kind that acts outside hoplon makes one of the four gate requests. The kinds that make none are listed
         # here by name, so a new kind has to be placed on purpose.
-        none = {"command", "samples", "skills", "plan", "work_plan", "finish", "retry", "external"}
+        none = {"command", "samples", "skills", "plan", "work_plan", "finish", "retry", "external", "allow"}
         for k in G.PROPOSAL_KINDS.values():
             with self.subTest(kind=k.name):
                 if k.name in none:
@@ -91,6 +97,15 @@ class TestTable(unittest.TestCase):
             if k.shown or k.answered:
                 with self.subTest(kind=k.name):
                     self.assertEqual(k.rules, ())           # nothing to approve: shown, or the wrapper answers
+
+    def test_a_writing_sub_agents_plan_has_no_auto_rule_and_no_standing_approval(self):
+        self.assertEqual(G.PROPOSAL_KINDS["agent_write"].rules, ())
+        self.assertIsNone(G.Engine.standing(mock.Mock(), proposal("agent_write")))
+        src_standing = source("gate")
+        standing = src_standing[src_standing.index("    def standing(self, p):"):src_standing.index("    def grant(self, p, rule):")]
+        self.assertIn('if k == "agent_write"', standing)       # named, so a rule added later can't reach it by accident
+        for rule in G.AUTO_RULES:
+            self.assertNotIn("agent_write", G.AUTO_RULES[rule].get("kinds", ()) if isinstance(G.AUTO_RULES[rule], dict) else ())
 
     def test_only_grant_makes_a_proposal_automatic(self):
         # Anywhere else, setting .auto on a proposal would be an approval no rule accounts for and no record says.
@@ -249,7 +264,7 @@ class TestFrontCommands(unittest.TestCase):
 
     # A form of each command as the REPL takes it. Its fields must be ones the JSON check accepts, so the two
     # front ends can't drift into taking different things.
-    FORMS = {"coding": "on", "edits": "reset", "readonly": "add data/", "network": "", "fixtures": "add a.txt", "leftovers": "", "secrets": "",
+    FORMS = {"coding": "on", "edits": "reset", "permissions": "w a.txt", "readonly": "add data/", "network": "", "fixtures": "add a.txt", "leftovers": "", "agents": "", "secrets": "",
              "skills": "", "skill": "x on", "tool_sets": "", "tool_set": "x off", "models": "",
              "model": "m", "clear": "", "compact": "-e", "log": "unlock", "memory": "", "not_secret": "a.txt", "panels": "", "profile": "save mine", "merge": "diff"}
 

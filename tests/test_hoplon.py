@@ -18,6 +18,8 @@ import time
 import types
 import unittest
 from unittest import mock
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(os.path.dirname(HERE), "hoplon")
@@ -2120,6 +2122,7 @@ class TestEndToEnd(Tmp):
             bless_path(home, path)
             wd = self.path("wd")
             os.makedirs(wd, exist_ok=True)
+            G.save_project_choices(G.Config(home), wd, {"asked": "2026-12-20T00:00:00", "marks": []})   # no first-time question
             env = dict(os.environ, XDG_CONFIG_HOME=os.path.dirname(home), EDITOR="true", VISUAL="true",
                        SHELL="/bin/sh", TERM="dumb")
             env.pop("HOPLON_SANDBOX", None)

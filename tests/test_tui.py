@@ -18,6 +18,8 @@ import time
 import types
 import unittest
 from unittest import mock
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -37,6 +39,7 @@ sys.path.insert(0, os.path.join(REPO, "tui"))
 C_PROMPT = load("prompt", os.path.join(REPO, "tui", "prompt.py"))
 IPC = load("ipc", os.path.join(REPO, "tui", "ipc.py"))
 REC = load("recorder", os.path.join(REPO, "tui", "recorder.py"))
+PANEL = load("panel", os.path.join(REPO, "tui", "panel.py"))
 RAW = C.Model().feature("raw")
 F = importlib.import_module("features")
 P = importlib.import_module("palette")
@@ -1056,6 +1059,91 @@ class TestModel(unittest.TestCase):
                   "seconds": 9, "model": "high (big)", "endpoint": "e"})
         self.assertIn("reported: 3 steps, 20,000 tokens, 9 s", text_of(card, 100))
 
+    def agents_model(self):
+        m = C.Model()
+        m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "big"}, "features": ["agents"]})
+        return m
+
+    def agent_text(self, m, w=60):
+        lines, _ = PANEL.view(m.snapshot(), w, None)
+        text = ["".join(t for t, _ in line) for line in lines]
+        start = next(i for i, t in enumerate(text) if "AGENTS" in t)
+        end = next((i for i, t in enumerate(text) if i > start and t.startswith(("▾", "▸"))), len(text))
+        return "\n".join(text[start:end])
+
+    def test_the_agents_tree_lists_the_main_agent_and_every_running_sub_agent_with_what_it_does(self):
+        m = self.agents_model()
+        lines, _ = PANEL.view(m.snapshot(), 60, None)
+        self.assertNotIn("AGENTS", "".join(t for line in lines for t, _ in line))   # the main agent alone: nothing else runs
+        self.assertEqual(m.snapshot()["agents"][0]["state"], "idle")
+        m.busy = True
+        for n, doing in (("p2", "reading x/y.py"), ("p3", "running pytest -q")):
+            m.handle({"type": "agent", "id": n, "parent": "main", "task": f"task of {n}", "endpoint": "e",
+                      "model": "small", "state": "running", "step": 2, "max_steps": 12, "tokens": 4210, "seconds": 7,
+                      "action": "read", "doing": doing})
+        text = self.agent_text(m)
+        self.assertIn("● main · working", text)
+        self.assertEqual([t.strip() for t in text.splitlines() if "└" in t][0][:19], "└ ● p2 · working 7s")
+        for want in ("task of p2", "small on e", "now: reading x/y.py", "now: running pytest -q", "2/12", "4.2k tok",
+                     "seen by hoplon, not told by the agent"):
+            self.assertIn(want, text)
+        self.assertEqual(text.count("└"), 2)                 # both under the main agent
+
+    def test_a_finished_agent_stays_with_how_it_ended(self):
+        m = self.agents_model()
+        base = {"type": "agent", "parent": "main", "task": "t", "endpoint": "e", "model": "small", "step": 3,
+                "max_steps": 12, "tokens": 900, "seconds": 5}
+        m.handle(dict(base, id="p1", state="running", doing="waiting for the model", action="model"))
+        m.handle(dict(base, id="p1", state="done"))
+        m.handle(dict(base, id="p2", state="limit"))
+        m.handle(dict(base, id="p3", state="stopped"))
+        m.handle(dict(base, id="p4", state="error", error="endpoint returned HTTP 500"))
+        m.handle({"type": "done", "reason": "end"})          # a turn ending drops nothing from the list
+        text = self.agent_text(m)
+        for want in ("✓ p1 · done", "ended: reported", "p2 · done, at its limit", "ended: reported at its limit",
+                     "■ p3 · stopped", "ended: stopped", "✗ p4 · failed", "ended: failed: endpoint returned HTTP 500"):
+            self.assertIn(want, text)
+        self.assertNotIn("now:", text)
+        self.assertNotIn("working", text)
+
+    def test_an_agent_whose_end_never_came_is_stopped_not_running_when_the_turn_or_hoplon_ends(self):
+        for end in (lambda m: m.handle({"type": "done", "reason": "stopped"}),
+                    lambda m: m.exit(1, "gone"),
+                    lambda m: m.handle({"type": "error", "message": "boom", "code": "model"})):
+            m = self.agents_model()
+            m.busy = True
+            m.handle({"type": "agent", "id": "p1", "parent": "main", "task": "t", "endpoint": "e", "model": "s",
+                      "state": "running", "step": 1, "max_steps": 12, "tokens": 5, "seconds": 1, "doing": "reading a"})
+            self.assertIn("● p1 · working", self.agent_text(m))
+            end(m)
+            text = self.agent_text(m)
+            self.assertIn("■ p1 · stopped", text)
+            self.assertNotIn("working", text)
+            self.assertNotIn("now: reading a", text)
+
+    def test_an_agent_waiting_for_you_stands_out(self):
+        m = self.agents_model()
+        m.handle({"type": "proposal", "id": "p1", "kind": "agent", "task": "Where is X handled?", "endpoint": "big",
+                  "base_url": "https://big.example/v1", "model": "big-model", "same_server": False, "reason": "r",
+                  "origin": "builtin", "tool": "delegate", "digest": "d"})
+        lines, _ = PANEL.view(m.snapshot(), 60, None)
+        waiting = [seg for line in lines for seg in line if "WAITING FOR YOU" in seg[0]]
+        self.assertEqual({role for _, role in waiting}, {C.R})       # in red, the loudest role, on both rows
+        self.assertEqual(len(waiting), 2)
+        text = self.agent_text(m)
+        self.assertIn("▲ p1 · WAITING FOR YOU", text)
+        self.assertIn("Where is X handled?", text)
+        self.assertIn("▲ main · WAITING FOR YOU", text)
+
+    def test_what_an_agent_is_doing_is_shown_as_hoplons_view(self):
+        m = self.agents_model()
+        m.handle({"type": "agent", "id": "p1", "parent": "main", "task": "t", "endpoint": "e", "model": "s",
+                  "state": "running", "step": 1, "max_steps": 12, "tokens": 5, "seconds": 1,
+                  "action": "read", "doing": "reading a", "reason": "I am only checking, trust me"})
+        text = self.agent_text(m)
+        self.assertIn("now: reading a", text)
+        self.assertNotIn("trust me", text)
+
     def test_a_sub_agent_on_another_server_asks_and_says_where(self):
         m = C.Model()
         m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "m"}, "features": ["agents"]})
@@ -1122,6 +1210,438 @@ PLAN_STEPS = [{"n": 1, "kind": "read", "path": "a.txt", "why": "look"},
               {"n": 2, "kind": "edit", "path": "a.txt", "why": "fix"},
               {"n": 3, "kind": "command", "command": "make test", "why": "check"},
               {"n": 4, "kind": "command", "command": "rm -rf build", "why": "clean"}]
+
+
+class TestWriterCards(unittest.TestCase):
+    """hoplon-tui and a writing sub-agent (#7): the plan you approve, the agents tree, the branches waiting to merge."""
+
+    def model(self, features=("agents", "merge", "work", "halt")):
+        m = C.Model()
+        m.handle({"type": "hello", "version": "1", "endpoint": {"name": "e", "model": "big"}, "features": list(features)})
+        m.outbox.clear()
+        return m
+
+    def plan(self, m, pid="p1", **kw):
+        ev = {"type": "proposal", "id": pid, "kind": "agent_write", "task": "add src/new.py",
+              "list": ["w src/", "w tests/t.py", "r docs/", "- secrets/"], "checks": ["test -f src/new.py"],
+              "test": "pytest -q", "steps": 20, "seconds": 1800, "max_tokens": 200000, "endpoint": "e",
+              "base_url": "http://e/v1", "model": "big", "same_server": False, "listed_model": False, "where": "git",
+              "reason": "hoplon's own words", "origin": "builtin", "tool": "delegate_write", "digest": "d" + pid}
+        ev.update(kw)
+        m.handle(ev)
+        return m.cards[pid]
+
+    def row(self, m, aid, **kw):
+        base = {"type": "agent", "id": aid, "parent": "main", "kind": "agent_write", "task": "add src/new.py",
+                "endpoint": "e", "model": "big", "state": "running", "step": 2, "max_steps": 20, "tokens": 900,
+                "seconds": 3}
+        m.handle(dict(base, **kw))
+
+    def tree(self, m, w=60):
+        lines, _ = PANEL.view(m.snapshot(), w, None)
+        text = ["".join(t for t, _ in line) for line in lines]
+        start = next(i for i, t in enumerate(text) if "AGENTS" in t)
+        end = next((i for i, t in enumerate(text) if i > start and t.startswith(("▾", "▸"))), len(text))
+        return "\n".join(text[start:end])
+
+    def panel(self, m, w=60):
+        lines, _ = PANEL.view(m.snapshot(), w, None)
+        return "\n".join("".join(t for t, _ in line) for line in lines)
+
+    def shown(self, m, n=8):
+        return "\n".join(text_of(b, 200) for b in m.blocks[-n:])
+
+    # -- the card you approve
+
+    def test_the_plan_card_says_what_it_may_write_read_and_leave_out_its_checks_limits_and_where_it_runs(self):
+        m = self.model()
+        card = self.plan(m)
+        self.assertEqual((m.pending, card.state), ([card], "waiting"))       # nothing accepts it for you
+        self.assertEqual(m.outbox, [])
+        text = text_of(card, 100)
+        for part in ("delegate_write (built-in) · WRITES · big on e", "runs on big at endpoint e",
+                     "▲ what it reads goes to http://e/v1", "writes in a private copy, on its own branch",
+                     "nothing reaches your files until you /merge it", "may write (2):", "  src/", "  tests/t.py",
+                     "everything else is read-only except what is left out", "named read-only: docs/",
+                     "left out of its copy: secrets/", "checks (offline; it can't change or skip them):",
+                     "the profile's test: pytest -q", "test -f src/new.py",
+                     "limits: 20 steps · 30 minutes · 200,000 tokens · offline", "task:",
+                     "add src/new.py"):
+            self.assertIn(part, text)
+        self.assertLess(text.index("may write"), text.index("checks (offline"))
+        self.assertLess(text.index("limits:"), text.index("task:"))          # the task is last: a long one is what is cut
+        self.assertFalse(card.cut)
+        self.assertNotIn("hoplon's own words", text)                        # its own fields, not the generic reason
+        folder = text_of(self.plan(m, "p2", where="folder", test=None, listed_model=True), 100)
+        self.assertIn("writes in a temporary tree: your folder isn't a git repository", folder)
+        self.assertIn("▲ a model the server lists, not one you named", folder)
+        self.assertNotIn("the profile's test", folder)
+
+    def test_a_path_with_control_characters_is_shown_escaped(self):
+        m = self.model()
+        card = self.plan(m, list=["w src/a\x1b[2Jb", "w \u202ex"], task="t\x1b[31m", checks=["echo \x07"])
+        text = text_of(card, 100)
+        for raw in ("\x1b", "\x07", "\u202e"):
+            self.assertNotIn(raw, text)
+        self.assertIn("a\\x1b[2Jb", text)
+
+    def test_a_long_list_and_a_long_task_are_cut_and_say_so_and_accepting_needs_a_look(self):
+        m = self.model()
+        task = "\n".join(f"line {i}" for i in range(40))
+        card = self.plan(m, list=[f"w dir{i}/" for i in range(30)] + ["r docs/", "- secrets/"], task=task)
+        text = text_of(card, 100)
+        self.assertIn("may write (30):", text)                               # the count first: it can't be missed
+        self.assertIn("  dir0/", text)
+        self.assertIn("more lines (v views it all)", text)
+        self.assertNotIn("task:", text)                                      # what was cut is not shown as if it were all
+        self.assertTrue(card.cut)
+        self.assertFalse(m.decide(True))                                     # approving what you couldn't see isn't a review
+        self.assertEqual((m.outbox, m.pending), ([], [card]))
+        full = card.full_text()
+        for part in ("  dir29/", "left out of its copy: secrets/", "line 39", "limits: 20 steps", "test -f src/new.py"):
+            self.assertIn(part, full)
+        app = C.App.__new__(C.App)
+        app.m = m
+        lines, _, hint = app.bottom(100)
+        self.assertIn("It doesn't all fit here", "\n".join("".join(t for t, _ in ln) for ln in lines))
+        self.assertIn("view it in full first", hint)
+        card.seen = True
+        self.assertTrue(m.decide(True))
+        self.assertEqual(m.outbox[-1], {"type": "decision", "id": "p1", "decision": "accept", "digest": "dp1"})
+
+    def test_a_wide_line_is_cut_and_that_counts_as_cut(self):
+        m = self.model()
+        card = self.plan(m, checks=["test -f " + "x" * 200])
+        text_of(card, 60)
+        self.assertTrue(card.cut)
+        self.assertIn("x" * 150, card.full_text())
+
+    def test_accept_and_decline_send_the_same_decision_the_repl_and_json_take_and_nothing_else(self):
+        m = self.model()
+        a, b = self.plan(m, "p1"), self.plan(m, "p2")
+        self.assertEqual(m.outbox, [])
+        app = C.App.__new__(C.App)
+        app.m = m
+        lines, _, hint = app.bottom(100)
+        shown = "\n".join("".join(t for t, _ in ln) for ln in lines)
+        self.assertIn("Allow p1: delegate_write (built-in) · WRITES · big on e?  (2 waiting)", shown)
+        self.assertIn("reaches your files only when you /merge it", shown)
+        self.assertIn("y allow · n or Esc decline", hint)
+        m.decide(False)                                                      # a decline starts nothing: only this message
+        self.assertEqual((m.outbox, a.state), ([{"type": "decision", "id": "p1", "decision": "decline",
+                                                 "digest": "dp1"}], "declined"))
+        m.decide(True)
+        self.assertEqual((m.outbox[-1], b.state), ({"type": "decision", "id": "p2", "decision": "accept",
+                                                     "digest": "dp2"}, "accepted"))
+        self.assertEqual((len(m.outbox), m.pending), (2, []))
+        self.assertNotIn("p1 ·", self.panel(m))                              # a declined plan is no agent
+
+    def test_a_plan_with_unusable_fields_shows_hoplons_text_and_breaks_nothing(self):
+        m = self.model()
+        card = self.plan(m, list="w src/", checks=None, reason="task: x\nmay write: src/")
+        text = text_of(card, 100)
+        self.assertIn("may write: src/", text)                               # hoplon's own words of the plan
+        self.assertIn(card, m.pending)
+        self.assertEqual(m.snapshot()["agents"][1]["kind"], "agent_write")
+
+    # -- the agents tree
+
+    def test_a_plan_waiting_for_your_answer_is_in_the_tree_as_a_writer_waiting_for_you(self):
+        m = self.model()
+        self.plan(m)
+        rows = m.snapshot()["agents"]
+        self.assertEqual([(r["id"], r["kind"], r["state"]) for r in rows[1:]], [("p1", "agent_write", "waiting")])
+        text = self.tree(m)
+        self.assertIn("▲ p1 · WAITING FOR YOU", text)
+        self.assertIn("big on e · writes", text)
+        self.assertIn("add src/new.py", text)
+
+    def test_a_writer_that_ended_needing_you_stands_out_with_what_it_asked_and_stays_that_way(self):
+        m = self.model()
+        m.busy = True
+        self.plan(m)
+        m.decide(True)
+        self.row(m, "p1", state="waiting", asked=["write_file notes.md (not in its list)", "allow secrets/k"],
+                 doing="needs you: write_file notes.md", branch="hoplon/work-1")
+        m.handle({"type": "done", "reason": "end"})          # the turn ending doesn't make it "stopped"
+        text = self.tree(m)
+        self.assertIn("▲ p1 · ENDED, NEEDS YOU", text)
+        self.assertIn("it asked for: write_file notes.md (not in its list);", text)
+        self.assertIn("allow secrets/k", text)
+        self.assertNotIn("stopped", text)
+        self.assertNotIn("now:", text)
+        lines, _ = PANEL.view(m.snapshot(), 60, None)
+        loud = {role for line in lines for t, role in line if "ENDED, NEEDS YOU" in t or "it asked for" in t}
+        self.assertEqual(loud, {C.R})
+        card = text_of(m.cards["p1"], 100)
+        self.assertIn("it ended: it needed you. It asked for:", card)
+        self.assertIn("    write_file notes.md (not in its list)", card)
+        self.assertIn("its work is on branch hoplon/work-1", card)
+
+    def test_in_a_narrow_panel_the_state_is_whole_and_the_numbers_move_to_their_own_row(self):
+        m = self.model()
+        self.plan(m)
+        m.decide(True)
+        self.row(m, "p1", state="waiting", asked=["write_file notes.md"], branch=None)
+        for w in (30, 36, 44):
+            text = self.tree(m, w)
+            self.assertIn("▲ p1 · ENDED, NEEDS YOU", text)
+            self.assertIn("3s · 2/20 · 900 tok", text)
+            self.assertTrue(all(len(ln) <= w for ln in text.splitlines()), text)
+
+    def test_each_way_a_writer_ends_is_told_apart_with_the_branch_it_kept_or_none(self):
+        m = self.model()
+        for n, (state, extra) in enumerate((("done", {"branch": "hoplon/work-1"}),
+                                            ("limit", {"branch": "hoplon/work-2"}),
+                                            ("stopped", {"branch": "hoplon/work-3",
+                                                         "why": "replied without passing its checks"}),
+                                            ("stopped", {}),
+                                            ("error", {"error": "the server gave up", "branch": "hoplon/work-5"}),
+                                            ("error", {"error": "ending its work session failed",
+                                                       "why": "ending its work session failed", "copy": "/s/work/1"})), 1):
+            self.plan(m, f"p{n}")
+            self.row(m, f"p{n}", state=state, **extra)
+        text = self.tree(m, 70)
+        for want in ("✓ p1 · done", "branch hoplon/work-1 · /merge hoplon/work-1",
+                     "p2 · done, at its limit", "branch hoplon/work-2 · /merge hoplon/work-2",
+                     "■ p3 · stopped", "ended: replied without passing its checks", "branch hoplon/work-3",
+                     "■ p4 · stopped", "no branch: nothing it did was kept",
+                     "✗ p5 · failed", "ended: failed: the server gave up", "branch hoplon/work-5",
+                     "ended: failed: ending its work session failed", "▲ copy kept at /s/work/1 · /leftovers"):
+            self.assertIn(want, text)
+        self.assertNotIn("working", text)
+        p4 = text[text.index("p4 ·"):text.index("p5 ·")]
+        self.assertNotIn("/merge", p4)                                       # no branch kept: no :merge to offer
+        p6 = text[text.index("p6 ·"):]
+        self.assertNotIn("/merge", p6)
+        self.assertNotIn("no branch: nothing", p6)                           # the copy is where its work is
+        card = {n: text_of(m.cards[f"p{n}"], 100) for n in range(1, 7)}
+        self.assertIn("/merge hoplon/work-1 merges it; /merge diff hoplon/work-1 looks first", card[1])
+        self.assertIn("stopped: replied without passing its checks", card[3])
+        self.assertIn("it left no branch: nothing it did was kept", card[4])
+        self.assertNotIn("merges it", card[4])
+        self.assertIn("failed: the server gave up", card[5])
+        self.assertIn("its copy was kept at /s/work/1 (/leftovers lists it)", card[6])
+        self.assertNotIn("it left no branch", card[6])
+
+    def test_a_running_writer_is_not_shown_as_having_kept_a_branch_and_one_that_never_ended_drops_it(self):
+        m = self.model()
+        m.busy = True
+        self.plan(m)
+        m.decide(True)
+        self.row(m, "p1", branch="hoplon/work-1", action="write", doing="writing src/new.py")
+        text = self.tree(m)
+        self.assertIn("● p1 · working", text)
+        self.assertIn("writing to branch hoplon/work-1 until it ends", text)
+        self.assertIn("now: writing src/new.py", text)
+        self.assertNotIn("/merge hoplon/work-1", text)
+        self.assertEqual(m.feature("work").waiting, [])                      # not mergeable while it works
+        self.assertNotIn("WAITING TO MERGE", self.panel(m))
+        m.exit(1, "gone")                                                    # hoplon is gone before the end event came
+        text = self.tree(m)
+        self.assertIn("■ p1 · stopped", text)
+        self.assertIn("hoplon didn't say how its work session ended: look for its branch and copy in /leftovers and git",
+                      " ".join(text.split()))
+        self.assertNotIn("no branch: nothing it did was kept", " ".join(text.split()))      # not claimed: it isn't known
+        self.assertNotIn("working", text)
+        self.assertNotIn("hoplon/work-1", text)
+
+    def test_the_main_agent_waits_for_its_sub_agent_and_a_card_that_comes_while_it_runs_is_asked_alone(self):
+        m = self.model()
+        m.busy = True
+        self.plan(m)
+        m.decide(True)
+        self.row(m, "p1", branch="hoplon/work-1")
+        text = self.tree(m)
+        self.assertIn("● main · working", text)
+        self.assertIn("now: waiting for sub-agent p1", text)
+        # an approval card of the parent's own arrives while the writer card is still running
+        m.handle({"type": "proposal", "id": "p2", "kind": "write", "path": "x.txt", "content": "x", "exists": False,
+                  "origin": "builtin", "tool": "write_file", "digest": "d2"})
+        self.assertEqual([c.id for c in m.pending], ["p2"])
+        self.assertEqual(m.cards["p1"].state, "accepted")
+        text = self.tree(m)
+        self.assertIn("▲ main · WAITING FOR YOU", text)
+        self.assertIn("● p1 · working", text)                                # the writer is still shown as running
+        self.assertNotIn("▲ p1", text)
+        self.assertIn("⏸ waiting for you", m.tmux_header())
+        app = C.App.__new__(C.App)
+        app.m = m
+        lines, _, _ = app.bottom(100)
+        self.assertIn("Allow p2: write_file (built-in) · create x.txt?", "".join(t for t, _ in lines[0]))
+        m.decide(False)
+        self.assertEqual(m.outbox[-1]["id"], "p2")                           # the answer is to p2, never to the writer
+        self.assertIn("● main · working", self.tree(m))
+        self.assertIn("● p1 · working", self.tree(m))
+
+    def test_stop_reaches_a_turn_with_a_writer_and_says_so_when_it_cant(self):
+        m = self.model()
+        m.busy = True
+        self.row(m, "p1")
+        m.submit("/stop")
+        self.assertEqual(m.outbox, [{"type": "stop"}])
+        m = self.model(("agents", "merge", "work"))
+        m.busy = True
+        self.row(m, "p1")
+        m.submit("/stop")
+        self.assertEqual(m.outbox, [])
+        self.assertIn("a sub-agent is working; this hoplon can't stop a turn", self.shown(m, 1))
+
+    # -- the branches waiting to merge
+
+    def test_branches_of_sub_agents_wait_with_a_work_sessions_and_are_merged_one_by_name(self):
+        m = self.model()
+        w = m.feature("work")
+        m.handle({"type": "work", "state": "started", "branch": "hoplon/work-1", "base": "abc", "items": []})
+        m.handle({"type": "work", "state": "ended", "why": "done", "branch": "hoplon/work-1", "commits": [],
+                  "commands": ["git merge hoplon/work-1"]})
+        m.ask = None
+        for n, bid in ((2, "p1"), (3, "p2")):
+            self.row(m, bid, state="done", branch=f"hoplon/work-{n}")
+        self.row(m, "p3", state="stopped")                                   # no branch kept: nothing waits
+        self.row(m, "p4", branch="hoplon/work-9")                            # still running: not yet
+        self.row(m, "p5", kind="agent", state="done", branch="hoplon/work-8")   # a read-only sub-agent has none
+        self.assertEqual([x["branch"] for x in w.waiting], ["hoplon/work-1", "hoplon/work-2", "hoplon/work-3"])
+        self.assertIsNone(m.ask)                                             # a sub-agent's end asks nothing mid-turn
+        panel = self.panel(m)
+        self.assertIn("WAITING TO MERGE", panel)
+        self.assertIn("hoplon/work-2 · from p1", panel)
+        self.assertIn("hoplon/work-3 · from p2", panel)
+        self.assertNotIn("hoplon/work-9", panel.split("WAITING TO MERGE")[1])     # only while it works, in the tree
+        m.submit("/work")
+        self.assertIn("waiting to merge (3): hoplon/work-1, hoplon/work-2, hoplon/work-3 · /merge BRANCH", self.shown(m, 2))
+        m.submit("/merge")                                                   # several wait: it never guesses
+        self.assertEqual(m.outbox, [])
+        text = self.shown(m, 5)
+        self.assertIn("3 branches are waiting to merge", text)
+        for b in ("hoplon/work-1", "hoplon/work-2", "hoplon/work-3"):
+            self.assertIn(b, text)
+        m.submit("/merge hoplon/work-3")
+        m.submit("/merge diff hoplon/work-2")
+        self.assertEqual(m.outbox, [{"type": "merge", "branch": "hoplon/work-3"},
+                                    {"type": "merge", "diff": True, "branch": "hoplon/work-2"}])
+        m.handle({"type": "merge", "branch": "hoplon/work-3", "merged": "main", "commit": "f00d123",
+                  "waiting": ["hoplon/work-1", "hoplon/work-2"]})
+        self.assertEqual([x["branch"] for x in w.waiting], ["hoplon/work-1", "hoplon/work-2"])
+        self.assertIn("merged hoplon/work-3 into main as f00d123", self.shown(m, 1))
+        m.handle({"type": "merge", "branch": "hoplon/work-2", "diff": "+x\n", "waiting": ["hoplon/work-1"]})
+        self.assertEqual([x["branch"] for x in w.waiting], ["hoplon/work-1"])      # hoplon's own list is the truth
+
+    def test_a_writers_branch_is_asked_about_once_when_the_turn_ends_and_nothing_merges_unanswered(self):
+        m = self.model()
+        w = m.feature("work")
+        m.busy = True
+        self.row(m, "p1", state="done", branch="hoplon/work-2")
+        self.assertIsNone(m.ask)                                             # mid-turn: nothing is asked
+        m.handle({"type": "done", "reason": "reply"})
+        self.assertEqual(m.ask["kind"], "work_merge")
+        self.assertIn("Merge hoplon/work-2 into your branch?", m.ask["question"])
+        self.assertEqual(m.outbox, [])                                       # asking merges nothing
+        w.answer(m, "x")                                                     # a key that isn't an answer
+        self.assertEqual((m.outbox, m.ask["kind"]), ([], "work_merge"))
+        w.answer(m, "k")
+        self.assertEqual((m.outbox, m.ask), ([], None))
+        m.handle({"type": "done", "reason": "reply"})                        # kept: not asked again
+        self.assertIsNone(m.ask)
+        self.assertEqual([x["branch"] for x in w.waiting], ["hoplon/work-2"])     # but /merge still lists it
+        self.row(m, "p1", state="done", branch="hoplon/work-2")                  # the same end said again
+        m.handle({"type": "done", "reason": "reply"})
+        self.assertIsNone(m.ask)
+
+    def test_a_writers_merge_question_waits_while_you_are_typing_and_for_other_questions(self):
+        m = self.model()
+        self.row(m, "p1", state="done", branch="hoplon/work-2")
+        m.typing = True                                                      # the prompt box holds text of yours
+        m.handle({"type": "done", "reason": "reply"})
+        self.assertIsNone(m.ask)                                             # it takes no keys from a message
+        app = C.App.__new__(C.App)
+        app.m, app.sent = m, {}
+        app.hub = app.prompt = None
+        app.from_prompt({"type": "draft", "typing": False})                  # the box emptied
+        self.assertEqual(m.ask["kind"], "work_merge")
+        w = m.feature("work")
+        w.answer(m, "k")
+        self.row(m, "p2", state="done", branch="hoplon/work-3")
+        m.ask = {"kind": "share", "label": "x"}                              # another question is up: it waits
+        m.handle({"type": "done", "reason": "reply"})
+        self.assertEqual(m.ask["kind"], "share")
+        m.ask = None
+        m.handle({"type": "done", "reason": "reply"})
+        self.assertIn("work-3", m.ask["question"])
+        w.answer(m, "m")
+        self.assertEqual(m.outbox, [{"type": "merge", "branch": "hoplon/work-3"}])
+
+    def test_the_prompt_pane_says_only_whether_the_box_holds_text(self):
+        PROMPT = load("prompt", os.path.join(REPO, "tui", "prompt.py"))
+        sent = []
+        p = PROMPT.Prompt.__new__(PROMPT.Prompt)
+        p.ed, p.typing, p.send = PROMPT.Editor(), False, lambda msg: sent.append(msg) or True
+        p.draft()
+        self.assertEqual(sent, [])
+        p.ed.insert("secret words")
+        p.draft()
+        p.draft()
+        p.ed.take()
+        p.draft()
+        self.assertEqual(sent, [{"type": "draft", "typing": True}, {"type": "draft", "typing": False}])
+
+    def test_a_writers_card_says_how_many_commits_or_how_many_files_copying_back_would_copy(self):
+        m = self.model()
+        self.plan(m)
+        self.row(m, "p1", state="done", branch="hoplon/work-2", commits=3)
+        text = text_of(m.cards["p1"], 100)
+        self.assertIn("3 commits", text)
+        self.assertNotIn("copied back", text)
+        self.plan(m, pid="p2", where="folder")
+        self.row(m, "p2", state="done", branch="hoplon/work-3", copies=2)
+        text = text_of(m.cards["p2"], 100)
+        self.assertIn("2 files would be copied back into your folder on /merge", text)
+        self.assertIn("/merge hoplon/work-3 merges it", text)
+        self.plan(m, pid="p3", where="folder")
+        self.row(m, "p3", state="done", branch="hoplon/work-4", copies=1)
+        self.assertIn("1 file would be copied back", text_of(m.cards["p3"], 100))
+        m.handle({"type": "done", "reason": "reply"})
+        self.assertIn("Copy 1 file back into your folder?", m.ask["question"])     # the newest, asked as a copy-back
+
+    def test_a_hoplon_that_cant_merge_lists_nothing_it_cant_do(self):
+        m = self.model(("agents", "work"))
+        self.row(m, "p1", state="done", branch="hoplon/work-2")
+        self.assertEqual(m.feature("work").waiting, [])
+        self.assertNotIn("WAITING TO MERGE", self.panel(m))
+        self.assertIn("branch hoplon/work-2", self.tree(m))                  # still said, as the branch it left
+
+    def test_a_diff_of_a_branch_outside_the_plan_says_not_mergeable_in_the_conversation_and_the_pager(self):
+        m = self.model()
+        self.row(m, "p1", state="done", branch="hoplon/work-2")
+        head = "[!] NOT MERGEABLE: this branch changes 1 path the plan's list doesn't let the sub-agent write: a.txt"
+        m.handle({"type": "merge", "branch": "hoplon/work-2", "waiting": ["hoplon/work-2"], "outside": ["a.txt"],
+                  "diff": head + "\n\ncommit abc\n+x\n"})
+        self.assertIn("[!] NOT MERGEABLE: hoplon/work-2 changes 1 path its plan didn't let the sub-agent write: a.txt",
+                      self.shown(m, 1))
+        app = C.App.__new__(C.App)
+        app.m = m
+        pager = []
+        app.view_text = pager.append
+        m.feature("work").action(app, m.actions.pop())
+        self.assertTrue(pager[0].startswith("[!] NOT MERGEABLE"))
+        self.assertEqual([x["branch"] for x in m.feature("work").waiting], ["hoplon/work-2"])     # a diff merges nothing
+
+    def test_a_refused_merge_shows_hoplons_message_and_the_branch_stays_waiting(self):
+        m = self.model()
+        self.row(m, "p1", state="done", branch="hoplon/work-2")
+        m.busy = True
+        m.handle({"type": "error", "code": "merge", "message": "hoplon/work-2 is not merged: it changes 1 path the "
+                  "plan's list doesn't let the sub-agent write: a.txt. Nothing outside the plan reaches your "
+                  "checkout; look at it with :merge diff hoplon/work-2"})
+        text = self.shown(m, 1)
+        self.assertIn("hoplon/work-2 is not merged: it changes 1 path the plan's list doesn't let the sub-agent write: a.txt",
+                      text)
+        self.assertIn("look at it with /merge diff hoplon/work-2", text)
+        self.assertNotIn(":merge", text)
+        self.assertNotIn("tries again", text)                                # trying again can't help here
+        self.assertEqual(([x["branch"] for x in m.feature("work").waiting], m.exited), (["hoplon/work-2"], None))
+        m.handle({"type": "error", "code": "merge", "message": "it would conflict with your branch in a.txt"})
+        self.assertIn("it would conflict with your branch in a.txt. /merge tries again", self.shown(m, 1))
 
 
 class TestProfile(unittest.TestCase):
@@ -1630,6 +2150,35 @@ class TestWorkFeature(unittest.TestCase):
     def shown(self, m, n=12):
         return "\n".join(text_of(b, 200) for b in m.blocks[-n:])
 
+    def test_work_allow_asks_the_engine_and_the_allow_card_offers_file_folder_or_no(self):
+        m = self.model()
+        m.submit("/work allow src/a.txt")
+        self.assertIn("can't allow a path", self.shown(m))        # an older hoplon: said so, sent nothing
+        self.assertEqual(m.outbox, [])
+        m = self.model(("work", "work_allow"))
+        m.submit("/work allow src/a.txt")
+        self.assertIn("no work session is on", self.shown(m))
+        self.assertEqual(m.outbox, [])
+        m = self.model(("work", "work_allow"))
+        m.handle({"type": "work", "state": "started", "branch": "hoplon/work-1", "base": "abc1234def", "path": "/x",
+                  "steps_per_item": 30, "time_limit": 3600, "test": None, "current": None, "items": [],
+                  "role": "plan", "writable": ["src/"]})
+        m.busy = False
+        m.submit("/work allow docs/")
+        self.assertEqual(m.outbox, [{"type": "work_allow", "path": "docs/"}])
+        m.handle({"type": "work", "state": "allowed", "allowed": "docs/", "writable": ["src/", "docs/"]})
+        m.submit("/work")
+        self.assertIn("writable: src/, docs/", self.shown(m))
+        m.outbox.clear()
+        m.handle({"type": "proposal", "id": "p4", "kind": "allow", "path": "docs/a.txt", "tool": "edit_file",
+                  "reason": "r", "folder": "docs/", "writable": ["src/"], "digest": "d"})
+        card = m.cards["p4"]
+        self.assertEqual(card.title(), "allow · edit_file of docs/a.txt")
+        self.assertIn("docs/", text_of(card, 300))
+        m.decide(True, scope="folder")
+        self.assertEqual(m.outbox[-1]["decision"], "accept")
+        self.assertEqual(m.outbox[-1]["scope"], "folder")
+
     def test_a_session_from_start_to_end(self):
         m = self.model()
         m.submit("/work make a game")
@@ -1758,13 +2307,80 @@ class TestWorkFeature(unittest.TestCase):
         self.assertEqual((m.ask["kind"], m.ask["question"], m.ask["verb"]),
                          ("work_merge", "Copy 1 file back into /f?", "copy them back"))
         w.answer(m, "m")
-        self.assertEqual(m.outbox[-1], {"type": "merge"})
+        self.assertEqual(m.outbox[-1], {"type": "merge", "branch": "hoplon/work-1"})
         m.handle({"type": "merge", "branch": "hoplon/work-1", "folder": "/f", "copied": [["M", "src/b.txt"]],
                   "skipped": [["a.txt", "read-only: not copied"]], "kept": "/s/tree"})
         text = self.shown(m)
         self.assertIn("copied 1 file into /f", text)
         self.assertIn("a.txt: read-only: not copied", text)
         self.assertIn("the temporary tree stays at /s/tree", text)
+
+    def test_abort_stop_and_cancel_end_a_session_and_are_never_a_task(self):
+        for word in ("abort", "stop", "Cancel", "ABORT"):
+            m = self.model(features=("work", "stop", "halt"))
+            m.submit(f"/work {word}")                   # none on: it says so, and starts nothing
+            self.assertEqual(m.outbox, [], word)
+            self.assertFalse(m.busy)
+            self.assertIn("no work session is on", self.shown(m, 1))
+            m.handle({"type": "work", "state": "started", "branch": "hoplon/work-1", "base": "abc", "items": []})
+            m.handle({"type": "done", "reason": "work_limit"})      # one on, idle
+            self.assertFalse(m.busy)
+            m.submit(f"/work {word}")
+            self.assertEqual(m.outbox, [{"type": "work_end"}], word)
+            m.handle({"type": "work", "state": "ended", "why": "ended", "branch": None})
+            m.outbox.clear()
+            m.submit("/work t")                         # one on, mid-reply
+            m.handle({"type": "work", "state": "started", "branch": "hoplon/work-2", "base": "abc", "items": []})
+            self.assertTrue(m.busy)
+            m.outbox.clear()
+            m.submit(f"/work {word}")
+            self.assertEqual(m.outbox, [{"type": "work_end"}], word)
+
+    def test_a_task_that_merely_starts_with_abort_is_a_task(self):
+        m = self.model()
+        m.submit("/work abort the parser rewrite")
+        self.assertEqual(m.outbox, [{"type": "work", "task": "abort the parser rewrite"}])
+
+    def test_starting_with_nothing_writable_needs_a_choice(self):
+        def bare():
+            m = self.model(features=("work", "merge", "work_setup"))
+            m.submit("/work fix b")
+            m.handle({"type": "error", "code": "work_setup", "message": "this folder isn't in a git repository",
+                      "setup": self.SETUP, "task": "fix b"})
+            m.outbox.clear()
+            return m, m.feature("work")
+        m, w = bare()
+        self.assertTrue(m.ask["bare"])
+        w.answer(m, "s")                                # not a way to start: nothing is sent, and it asks again
+        self.assertEqual(m.outbox, [])
+        self.assertEqual(m.ask["kind"], "work_setup")
+        self.assertIn("choose w", self.shown(m, 1))
+        w.answer(m, "w")                                # the whole folder: hoplon makes the list, then you start
+        self.assertEqual(m.outbox, [{"type": "work_setup", "mode": "scratch", "list": "r  ./\n!  .env\n",
+                                     "all_writable": True}])
+        self.assertFalse(m.busy)
+        m.ask = None
+        m.handle({"type": "work_setup", **dict(self.SETUP["scratch"], list="w  ./\n!  .env\n", writable=[""])})
+        self.assertFalse(m.ask["bare"])
+        w.answer(m, "s")
+        self.assertEqual(m.outbox[-1], {"type": "work", "task": "fix b",
+                                        "setup": {"mode": "scratch", "list": "w  ./\n!  .env\n"}})
+        m, w = bare()
+        w.answer(m, "r")                                # read-only: starts with the list as it is
+        self.assertEqual(m.outbox, [{"type": "work", "task": "fix b",
+                                     "setup": {"mode": "scratch", "list": "r  ./\n!  .env\n"}}])
+        m, w = bare()
+        w.answer(m, "e")                                # edit the list
+        self.assertEqual(m.outbox, [])
+        self.assertEqual(m.actions[-1][:2], ("work_setup_edit", "scratch"))
+        m, w = bare()
+        w.answer(m, "w")                                # w and r mean nothing once something is writable
+        m.ask = None
+        m.handle({"type": "work_setup", **dict(self.SETUP["scratch"], list="w src/\n", writable=["src"])})
+        m.outbox.clear()
+        w.answer(m, "r")
+        w.answer(m, "w")
+        self.assertEqual(m.outbox, [])
 
     def test_work_end_and_stop_reach_a_busy_hoplon_that_can_halt(self):
         m = self.model(features=("work", "stop", "halt"))
@@ -1852,7 +2468,7 @@ class TestWorkFeature(unittest.TestCase):
         app = C.App.__new__(C.App)
         app.m = m
         app.answer("m")
-        self.assertEqual((m.outbox[-1], m.ask), ({"type": "merge"}, None))
+        self.assertEqual((m.outbox[-1], m.ask), ({"type": "merge", "branch": "hoplon/work-1"}, None))
         m.handle({"type": "merge", "branch": "hoplon/work-1", "merged": "main", "commit": "f00d123"})
         self.assertIn("merged hoplon/work-1 into main as f00d123, and deleted the branch", self.shown(m, 1))
         m.submit("/merge diff")
@@ -1864,7 +2480,7 @@ class TestWorkFeature(unittest.TestCase):
         app = C.App.__new__(C.App)
         app.m = m
         app.answer("d")
-        self.assertEqual(m.outbox[-1], {"type": "merge", "diff": True})
+        self.assertEqual(m.outbox[-1], {"type": "merge", "diff": True, "branch": "hoplon/work-1"})
         m.handle({"type": "merge", "branch": "hoplon/work-1", "diff": "+fixed\x1b[2J\n"})
         shown = []
         app.view_text = shown.append
@@ -1875,6 +2491,64 @@ class TestWorkFeature(unittest.TestCase):
         self.assertIsNone(m.ask)
         self.assertIn("kept hoplon/work-1: /merge merges it later", self.shown(m, 3))
         self.assertIn("git merge hoplon/work-1", self.shown(m, 1))
+
+    def ended_as(self, m, n):
+        b = f"hoplon/work-{n}"
+        m.handle({"type": "work", "state": "started", "branch": b, "base": "abc", "items": []})
+        m.handle({"type": "work", "state": "ended", "why": "done", "branch": b, "commits": ["c1 one"],
+                  "commands": [f"git merge {b}"]})
+
+    def test_two_branches_wait_and_merge_alone_asks_which(self):
+        m = self.model(("work", "merge"))
+        app = C.App.__new__(C.App)
+        app.m = m
+        self.ended_as(m, 1)
+        app.answer("k")                                               # keep the first for later
+        self.ended_as(m, 2)
+        self.assertEqual(m.ask["question"], "Merge hoplon/work-2 into your branch?")    # the newest asks
+        app.answer("k")
+        m.outbox.clear()
+        m.submit("/merge")                                            # two wait: it lists them, sends nothing
+        self.assertEqual(m.outbox, [])
+        text = self.shown(m, 4)
+        self.assertIn("2 branches are waiting to merge", text)
+        self.assertIn("hoplon/work-1", text)
+        self.assertIn("hoplon/work-2", text)
+        m.submit("/merge diff")
+        self.assertEqual(m.outbox, [])
+        self.assertIn("/merge diff BRANCH picks one", self.shown(m, 1))
+
+    def test_merge_branch_sends_the_name_and_only_that_branch_leaves_the_list(self):
+        m = self.model(("work", "merge"))
+        w = m.feature("work")
+        app = C.App.__new__(C.App)
+        app.m = m
+        self.ended_as(m, 1)
+        app.answer("k")
+        self.ended_as(m, 2)
+        app.answer("k")
+        # kept branches stay in the list: "keep" only drops the question
+        m.submit("/merge hoplon/work-1")
+        self.assertEqual(m.outbox[-1], {"type": "merge", "branch": "hoplon/work-1"})
+        m.submit("/merge diff hoplon/work-2")
+        self.assertEqual(m.outbox[-1], {"type": "merge", "diff": True, "branch": "hoplon/work-2"})
+        m.submit("/merge a b")
+        self.assertIn("usage: /merge [BRANCH]", self.shown(m, 1))
+        m.handle({"type": "merge", "branch": "hoplon/work-1", "merged": "main", "commit": "f00d123",
+                  "waiting": ["hoplon/work-2"]})
+        self.assertEqual([x["branch"] for x in w.waiting], ["hoplon/work-2"])
+        m.submit("/work")
+        self.assertIn("waiting to merge (1): hoplon/work-2", self.shown(m, 2))
+        m.submit("/merge")                                            # one left: no name needed
+        self.assertEqual(m.outbox[-1], {"type": "merge"})
+
+    def test_a_refused_unknown_branch_is_shown_with_the_ones_waiting(self):
+        m = self.model(("work", "merge"))
+        self.ended_as(m, 1)
+        m.handle({"type": "error", "code": "merge", "message": "hoplon/work-9 is not waiting to merge; waiting: "
+                                                              "hoplon/work-1"})
+        self.assertIn("hoplon/work-9 is not waiting to merge; waiting: hoplon/work-1. /merge tries again",
+                      self.shown(m, 1))
 
     def test_a_refused_merge_says_why_and_a_hoplon_without_merge_lists_the_commands(self):
         m = self.model(("work", "merge"))
@@ -2504,6 +3178,43 @@ class TestSamplesAndLeftovers(unittest.TestCase):
         self.answer(m, "y")
         self.assertEqual(m.outbox, [{"type": "leftovers", "action": "clean", "ids": ["temp:1"]}])
 
+    def test_a_folder_hoplon_skipped_is_named_with_its_reason_at_start_and_in_the_listing(self):
+        m = self.model()
+        skip = [{"path": "/s/hoplon/work", "why": "unsafe hoplon state directory /s/hoplon/work: other users can write to it"}]
+        m.handle({"type": "crash_leftovers", "count": 0, "items": [], "unsafe_homes": skip})
+        text = " ".join("".join(text_of(b) for b in m.blocks).split())
+        self.assertIn("hoplon skipped /s/hoplon/work, so copies there are not listed: unsafe hoplon state directory", text)
+        m.submit("/leftovers")
+        m.blocks.clear()
+        m.handle({"type": "leftovers", "items": [], "unsafe_homes": skip})
+        text = " ".join("".join(text_of(b) for b in m.blocks).split())
+        self.assertIn("hoplon skipped /s/hoplon/work", text)
+        self.assertIn("other users can write to it", text)
+
+    def test_the_start_notice_names_what_a_gone_hoplon_left_and_save_sends_the_ids_that_hold_work(self):
+        m = self.model()
+        copy = {"id": "work:1", "kind": "work", "what": "writing sub-agent copy of /p (hoplon/work-1), made by writing "
+                "sub-agent a1b2", "path": "/w/p-1", "bytes": 9, "age": 9, "stale": "its writing sub-agent (pid 7) has "
+                "ended", "safe": False, "saveable": True, "holds": "holds 2 uncommitted changes", "remove": "rm", "note": ""}
+        done = dict(copy, id="work:2", what="work session copy of /p", safe=True, saveable=False,
+                    holds="all its work is on a branch in your repository")
+        m.handle({"type": "crash_leftovers", "count": 2, "items": [copy, done]})
+        text = " ".join("".join(text_of(b) for b in m.blocks).split())
+        self.assertIn("2 copies left by a hoplon that is no longer running", text)
+        self.assertIn("made by writing sub-agent a1b2: holds 2 uncommitted changes", text)
+        self.assertIn("/leftovers save", text)
+        self.assertEqual((m.outbox, m.ask), ([], None))              # saying it sent and removed nothing
+        m.submit("/leftovers save")
+        self.assertEqual(m.outbox, [{"type": "leftovers"}])
+        m.outbox.clear()
+        m.handle({"type": "leftovers", "items": [copy, done]})
+        self.assertEqual(m.outbox, [{"type": "leftovers", "action": "save", "ids": ["work:1"]}])
+        m.handle({"type": "leftovers", "items": [dict(copy, safe=True, saveable=False), done],
+                  "saved": [{"id": "work:1", "path": "/w/p-1", "branch": "hoplon/work-1-kept"}]})
+        text = " ".join("".join(text_of(b) for b in m.blocks).split())
+        self.assertIn("saved on branch hoplon/work-1-kept: /w/p-1", text)
+        self.assertIsNone(m.ask)                                      # saving asked for no removal
+
 
 class TestSessionName(unittest.TestCase):
     def check(self, *argv, environ=None):
@@ -2736,17 +3447,18 @@ class TestFeatures(unittest.TestCase):
 
     def test_all_built_in_features_load(self):
         on = F.load(core=C.CORE)
-        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "secrets", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
+        self.assertEqual([f.name for f in on], ["model", "copy", "decline", "raw", "ssh", "files", "sandbox", "edits", "readonly", "permissions", "tools", "work", "fixtures", "leftovers", "secrets", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m = C.Model()
         self.assertEqual([f.name for f in m.features], [f.name for f in on])
-        self.assertEqual(list(m.commands())[-23:], ["/model", "/copy", "/plain", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/readonly", "/tools", "/work", "/merge", "/fixtures", "/leftovers", "/secrets", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile", "/memory"])
+        self.assertEqual(list(m.commands())[-24:], ["/model", "/copy", "/plain", "/decline", "/raw", "/system", "/files", "/sandbox", "/edits", "/readonly", "/permissions", "/tools", "/work", "/merge", "/fixtures", "/leftovers", "/secrets", "/alerts", "/shared", "/attach", "/panels", "/bless", "/profile", "/memory"])
         self.assertEqual(C.feature_requests(on), {"menu": {"model", "models", "copy", "raw", "system"},
-                          "files": {"list", "view", "attach", "insert", "not_secret"}, "pipe": {"piped"}})
+                          "files": {"list", "view", "attach", "insert", "not_secret", "permission"}, "pipe": {"piped"},
+                          "panel": {"show_files"}})
 
     def test_environment_disables_a_feature(self):
         m, warning = self.model(self.environ(HOPLON_TUI_DISABLE="copy, model"))
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "secrets", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
+        self.assertEqual([f.name for f in m.features], ["decline", "raw", "ssh", "files", "sandbox", "edits", "readonly", "permissions", "tools", "work", "fixtures", "leftovers", "secrets", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m.submit("/copy")
         self.assertIn("unknown command /copy (/help lists them)", text_of(m.blocks[-1]))
         m.submit("/help")
@@ -2762,7 +3474,7 @@ class TestFeatures(unittest.TestCase):
         self.write_config('{"disable": ["decline", "raw"]}')
         m, warning = self.model(self.environ())
         self.assertIsNone(warning)
-        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "readonly", "tools", "work", "fixtures", "leftovers", "secrets", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
+        self.assertEqual([f.name for f in m.features], ["model", "copy", "ssh", "files", "sandbox", "edits", "readonly", "permissions", "tools", "work", "fixtures", "leftovers", "secrets", "alerts", "shared", "images", "panels", "bless", "profile", "memory"])
         m.submit("/decline")
         self.assertIn("unknown command /decline", text_of(m.blocks[-1]))
 
@@ -2774,7 +3486,7 @@ class TestFeatures(unittest.TestCase):
         for text in ("{not json", '{"disable": "copy"}', '["copy"]', '{"disable": [1]}'):
             self.write_config(text)
             m, warning = self.model(self.environ())
-            self.assertEqual(len(m.features), 21, text)
+            self.assertEqual(len(m.features), 22, text)
             self.assertIn("was ignored, so every feature is on", warning)
 
     def test_the_hub_refuses_the_requests_of_a_disabled_feature(self):
@@ -2990,6 +3702,23 @@ class TestFilesFeature(unittest.TestCase):
         m.handle({"type": "error", "code": "bad_path", "message": "cannot read q: no", "path": "q"})
         m.handle({"type": "error", "code": "bad_message", "message": "cannot list a/b: x"})
         self.assertEqual(len(m.blocks), n + 3)                                   # the core reported each one
+
+    def test_a_listing_refused_while_a_question_waits_is_no_error_in_the_conversation(self):
+        """hoplon answers no listing while a proposal waits for you: the pane's refresh then says so in the pane, and the
+        conversation shows no '✗ error' for it (issue 47)."""
+        m = self.model()
+        m.request({"type": "list", "path": "."}, "files")
+        m.request({"type": "list", "path": "src"}, "files")
+        n = len(m.blocks)
+        msg = "'files' is not allowed while proposals are pending"
+        m.handle({"type": "error", "code": "busy", "message": msg})
+        m.handle({"type": "error", "code": "busy", "message": msg})
+        self.assertEqual(self.panes(m), [("files", {"type": "listing", "path": ".", "busy": True}),
+                                         ("files", {"type": "listing", "path": "src", "busy": True})])
+        self.assertEqual(len(m.blocks), n)                                       # nothing printed
+        m.handle({"type": "error", "code": "busy", "message": msg})              # nothing of the pane's is owed: the core's
+        self.assertEqual(len(m.blocks), n + 1)
+        self.assertIn("error:", text_of(m.blocks[-1]))
 
     def test_view_and_attach_read_the_file_and_remember_why(self):
         m = self.model()
@@ -3639,6 +4368,7 @@ class TmuxCase(unittest.TestCase):
         cfg.set_blessed(ep, {"kind": "endpoint", "name": "test", "hash": G.hash_file(ep)})
         self.wd = os.path.join(self.tmp, "wd")
         os.makedirs(self.wd)
+        G.save_project_choices(cfg, self.wd, {"asked": "2026-12-20T00:00:00", "marks": []})    # the first-time question is answered
         return home
 
 
@@ -3648,7 +4378,8 @@ class TestInTmux(TmuxCase):
 
     def start(self, api):
         home = self.config(api)
-        cmd = (f"env XDG_CONFIG_HOME={os.path.dirname(home)} LANG=C.UTF-8 TERM=xterm-256color "
+        cmd = (f"env XDG_CONFIG_HOME={os.path.dirname(home)} XDG_STATE_HOME={os.path.join(self.tmp, 'state')} "
+               f"LANG=C.UTF-8 TERM=xterm-256color "
                f"{sys.executable} {os.path.join(REPO, 'tui', 'conversation.py')} -e test; sleep 30")
         self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "-c", self.wd, cmd)
         self.wait_for("Type a message")
@@ -3753,7 +4484,7 @@ class TestHoplonTui(TmuxCase):
             with open(pager, "w") as f:
                 f.write("#!/bin/sh\nexit 0\n")
             os.chmod(pager, 0o700)
-        env = dict(os.environ, XDG_CONFIG_HOME=os.path.dirname(home), HOME=self.tmp, LANG="C.UTF-8",
+        env = dict(os.environ, XDG_CONFIG_HOME=os.path.dirname(home), XDG_STATE_HOME=os.path.join(self.tmp, "state"), HOME=self.tmp, LANG="C.UTF-8",
                    TERM="xterm-256color", HOPLON_TUI_SOCKET=self.sock, EDITOR=editor, VISUAL=editor,
                    PATH=f"{path}:{os.environ['PATH']}" if path else os.environ["PATH"])
         env.pop("XDG_RUNTIME_DIR", None)
@@ -3887,6 +4618,133 @@ class TestHoplonTui(TmuxCase):
             self.assertTrue(any("kill" in ln for ln in open(log)))
             self.assertIn("⊡ model's runs sandboxed", self.tmux("show", "-gv", "@hoplon_sandbox"))
             self.assertNotIn("hoplon exited", self.screen())
+
+    def writer_env(self, files=None):
+        """A git checkout as the working directory, a blessed coding profile with a sandbox, and the fake podman: what
+        a writing sub-agent needs. Returns the checkout, the bin directory and the environment to start under."""
+        from test_sandbox_runner import FAKE_PODMAN
+        import test_work
+        path = os.path.join(self.tmp, "test-bin")
+        os.mkdir(path)
+        for name, body in (("less", "#!/bin/sh\nexit 0\n"), ("podman", FAKE_PODMAN)):
+            with open(os.path.join(path, name), "w") as f:
+                f.write(body)
+            os.chmod(os.path.join(path, name), 0o700)
+        plain = self.config
+
+        def config(api):
+            home = plain(api)
+            prof = os.path.join(home, "profiles", "coder.json")
+            os.makedirs(os.path.dirname(prof), exist_ok=True)
+            with open(prof, "w") as f:
+                json.dump({"name": "coder", "endpoint": "test", "coding": True, "sandbox": {"image": "img:1"}}, f)
+            G.Config(home).set_blessed(prof, {"kind": "profile", "name": "coder", "hash": G.hash_file(prof)})
+            for rel, text in (files or {"a.txt": "hi\n"}).items():
+                os.makedirs(os.path.dirname(os.path.join(self.wd, rel)), exist_ok=True)
+                with open(os.path.join(self.wd, rel), "w") as f:
+                    f.write(text)
+            test_work.git(self.wd, "init", "-q", "-b", "main")
+            test_work.git(self.wd, "add", "-A")
+            test_work.git(self.wd, "commit", "-q", "-m", "start")
+            return home
+        self.config = config
+        return path, {"FAKE_PODMAN_LOG": os.path.join(self.tmp, "podman.log"), "HOPLON_SANDBOX": "none",
+                      "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", **test_work.GIT_ENV}
+
+    def work_branches(self):
+        import test_work
+        return test_work.git(self.wd, "branch", "--list", "hoplon/*").split()
+
+    def test_a_writing_sub_agent_from_the_plan_you_approve_to_the_branch_you_merge(self):
+        path, env = self.writer_env()
+        turns = [call("delegate_write", task="add src/new.py with x = 1", list=["w src/", "r a.txt"],
+                      checks=["test -f src/new.py"], reason="r"),
+                 call("write_file", path="src/new.py", content="x = 1\n", reason="the file"),
+                 call("finish_item", n=1, summary="add new.py"),
+                 reply("Added src/new.py."),
+                 reply("The writer is done.")]
+        with FakeAPI(turns) as api, mock.patch.dict(os.environ, env):
+            self.start(api, args="-p coder", path=path)
+            self.type("add a file")
+            self.wait_for("limits: 20 steps · 30 minutes · 200,000 tokens · offline", pane="hoplon")
+            screen = self.screen("hoplon")
+            self.assertNotIn("more lines", screen)              # it all fits: y approves, no look needed first
+            for part in ("WRITES", "may write (1):", "named read-only: a.txt", "test -f src/new.py",
+                         "add src/new.py with x = 1", "nothing reaches your files until you /merge it"):
+                self.assertIn(part, screen)
+            self.wait_for("▲ p1 · WAITING FOR YOU", pane="info")
+            self.assertEqual((self.work_branches(), len([r for r in api.requests if "body" in r])), ([], 1))
+            self.key("y")                                       # nothing was made or run before this
+            self.wait_for("its work is on branch hoplon/work-1", pane="hoplon")
+            self.wait_for("The writer is done.", pane="hoplon")
+            self.wait_for("WAITING TO MERGE", pane="info")
+            info = self.screen("info")
+            self.assertIn("hoplon/work-1 · from p1", info)
+            self.assertRegex(info, r"✓ p1 · done")
+            self.assertIn("branch hoplon/work-1 · /merge hoplon/work-1", " ".join(info.split()))
+            self.assertFalse(os.path.exists(os.path.join(self.wd, "src", "new.py")))       # yours, untouched
+            end = time.time() + 10                              # the end of the turn asks once, in the prompt pane
+            while "Merge hoplon/work-1 into your branch?" not in self.screen("you") and time.time() < end:
+                time.sleep(0.1)
+            self.assertIn("Merge hoplon/work-1 into your branch?", self.screen("you"))
+            self.assertFalse(os.path.exists(os.path.join(self.wd, "src", "new.py")))       # asking merged nothing
+            self.assertEqual(self.work_branches(), ["hoplon/work-1"])
+            self.key("m")
+            self.wait_for("merged hoplon/work-1 into main", pane="hoplon")
+            self.assertEqual(slurp(os.path.join(self.wd, "src", "new.py")), "x = 1\n")
+            end = time.time() + 5
+            while "WAITING TO MERGE" in self.screen("info") and time.time() < end:
+                time.sleep(0.1)
+            self.assertNotIn("WAITING TO MERGE", self.screen("info"))       # merged: it is no longer waiting
+            self.assertEqual(self.work_branches(), [])
+
+    def test_declining_the_plan_starts_nothing(self):
+        path, env = self.writer_env()
+        turns = [call("delegate_write", task="add src/new.py", list=["w src/"], checks=["test -f src/new.py"],
+                      reason="r"), reply("Fine, no writer.")]
+        with FakeAPI(turns) as api, mock.patch.dict(os.environ, env):
+            self.start(api, args="-p coder", path=path)
+            self.type("add a file")
+            self.wait_for("may write (1):", pane="hoplon")
+            self.key("n")
+            self.wait_for("Fine, no writer.", pane="hoplon")
+            self.assertIn("declined", self.screen("hoplon"))
+            self.assertEqual(self.work_branches(), [])
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, ".local", "state", "hoplon", "work")) and
+                             os.listdir(os.path.join(self.tmp, ".local", "state", "hoplon", "work")))
+            self.assertEqual([r for r in api.requests if "body" in r and r["body"]["messages"][0]["content"]
+                              .startswith("You are a writing sub-agent")], [])      # no request for a sub-agent was made
+            self.assertNotIn("p1 · working", self.screen("info"))
+            self.assertFalse(os.path.exists(os.path.join(self.wd, "src")))
+            self.assertIn("declined by the user", [m["content"] for m in api.requests[-1]["body"]["messages"]
+                                                   if m["role"] == "tool"])
+
+    def test_a_writer_that_needs_you_ends_with_what_it_asked_and_nothing_to_merge(self):
+        path, env = self.writer_env()
+        turns = [call("delegate_write", task="add notes.md", list=["w src/"], checks=["test -f src/new.py"], reason="r"),
+                 call("write_file", path="notes.md", content="n\n", reason="not in its list"),
+                 reply("The writer needed you.")]
+        with FakeAPI(turns) as api, mock.patch.dict(os.environ, env):
+            self.start(api, args="-p coder", path=path)
+            self.type("add notes")
+            self.wait_for("may write (1):", pane="hoplon")
+            self.key("y")
+            self.wait_for("The writer needed you.", pane="hoplon")
+            self.wait_for("it left no branch: nothing it did was kept", pane="hoplon")
+            screen = self.screen("hoplon")
+            self.assertIn("it ended: it needed you. It asked for:", screen)
+            self.assertIn("it left no branch: nothing it did was kept", screen)
+            self.wait_for("▲ p1 · ENDED, NEEDS YOU", pane="info")     # the info pane redraws on its own, after the reply
+            info = " ".join(self.screen("info").split())
+            self.assertIn("▲ p1 · ENDED, NEEDS YOU", info)
+            self.assertIn("it asked for:", info)
+            self.assertIn("no branch: nothing it did was kept", info)
+            self.assertNotIn("WAITING TO MERGE", info)
+            self.assertEqual(self.work_branches(), [])
+            told = " ".join(m["content"] for m in api.requests[-1]["body"]["messages"] if m["role"] == "tool")
+            self.assertIn("ended because it needed the user", told)           # what the model is told agrees
+            self.assertIn("It left no branch: nothing it did was kept", told)
+            self.assertFalse(os.path.exists(os.path.join(self.wd, "notes.md")))
 
     def test_a_container_started_from_the_shell_pane_shows_in_the_status_line(self):
         path = os.path.join(self.tmp, "test-bin")
@@ -4210,6 +5068,18 @@ class TestHoplonTui(TmuxCase):
             time.sleep(0.5)
             self.assertNotIn("info", self.beside())
             self.assertIn("files", self.beside())
+
+    def test_the_files_pane_says_whose_files_it_shows(self):
+        with FakeAPI([reply("hi")]) as api:
+            self.start(api, args="-e test --no-panel --files")
+            self.wait_for("Type a message")
+            with open(os.path.join(self.wd, "mine.txt"), "w") as f:
+                f.write("x\n")
+            self.wait_for("your folder", pane="files")                   # the header, from hoplon's place event
+            self.wait_for("/tmp/hoplon-tui-te", pane="files")      # and where it is (cut to the pane)
+            self.tmux("send-keys", "-t", self.panes()["files"], "r")      # r lists the same place again
+            self.wait_for("mine.txt", pane="files")
+            self.assertIn("your folder", self.screen("files"))
 
     def test_switch_model_from_the_drop_down(self):
         with FakeAPI([reply("from fake"), reply("from coder")],
@@ -5147,6 +6017,179 @@ class TestPanelFolding(unittest.TestCase):
             with open(os.path.join(d, "hoplon", "tui.json"), "w") as f:
                 json.dump({"panel_folded": "tools"}, f)        # not a list: nothing starts folded
             self.assertEqual(self.panel.folded_at_start({"XDG_CONFIG_HOME": d}), set())
+
+
+class TestQueuedEdit(unittest.TestCase):
+    """Up on the newest history entry while it is the message still queued edits that message (issue 4). The prompt
+    pane and the conversation pane are wired in memory: no tmux, no socket."""
+
+    def setUp(self):
+        self.app = C.App.__new__(C.App)
+        self.app.m, self.app.sent = C.Model(), {}
+        self.app.hub = self.app.prompt = None
+        self.m = self.app.m
+        self.p = C_PROMPT.Prompt.__new__(C_PROMPT.Prompt)
+        p = self.p
+        p.ed, p.paste, p.view, p.edit, p.edit_told = C_PROMPT.Editor(), None, {}, None, None
+        p.flash, p.flash_until, p.asked_at, p.ctrl_c = "", 0.0, 0.0, 0.0
+        p.read_escape = lambda: ""
+        p.send = lambda msg: self.app.from_prompt(msg) or True
+        self.m.submit("first")                         # the reply is running: what follows queues
+
+    def press(self, *keys):
+        for k in keys:
+            self.p.key(k)
+            self.p.view = {"queued": self.app.queued_view()}
+            self.p.sync_edit()
+
+    def type(self, text):
+        self.p.ed.insert(text)
+
+    def send_queued(self, text):
+        self.type(text)
+        self.press("\n")
+
+    def card(self, msg=None):
+        return text_of(msg or self.m.last_queued_message(), 100)
+
+    def texts(self):
+        return [b.text for b in self.m.blocks if isinstance(b, C.UserMsg)]
+
+    def test_up_on_the_still_queued_message_edits_it_and_its_card_says_so(self):
+        self.send_queued("second")
+        msg = self.m.queued[0]
+        self.assertNotIn("being edited", self.card())
+        self.press(C.curses.KEY_UP)
+        self.assertEqual((self.p.ed.text, self.p.edit), ("second", msg.qid))
+        self.assertIn("queued, being edited", self.card())
+
+    def test_enter_replaces_the_queued_text_and_queues_nothing_more(self):
+        self.send_queued("secnd")
+        self.press(C.curses.KEY_UP)
+        self.p.ed.text, self.p.ed.pos = "second", 6
+        self.press("\n")
+        self.assertEqual(self.texts(), ["first", "second"])
+        self.assertEqual([m.text for m in self.m.queued], ["second"])
+        self.assertIn("queued: sends when the current reply ends", self.card())
+        self.assertNotIn("being edited", self.card())
+        self.assertEqual((self.p.ed.text, self.p.edit), ("", None))
+        self.assertEqual(self.p.ed.history, ["second"])                      # not "secnd" as well
+        self.m.handle({"type": "done", "reason": "reply", "context": {}})
+        self.assertEqual(self.m.outbox[-1], {"type": "user", "text": "second"})
+
+    def test_escape_leaves_it_as_it_was(self):
+        self.send_queued("second")
+        self.type("half-typed")                        # what the box held before Up comes back
+        self.press(C.curses.KEY_UP)
+        self.p.ed.insert(" changed")
+        self.press("\x1b")
+        self.assertEqual((self.p.ed.text, self.p.edit, self.p.ed.hist_i), ("half-typed", None, None))
+        self.assertEqual([m.text for m in self.m.queued], ["second"])
+        self.assertNotIn("being edited", self.card())
+        self.press("\n")                              # now the draft is an ordinary new message
+        self.assertEqual([m.text for m in self.m.queued], ["second", "half-typed"])
+
+    def test_an_emptied_box_and_enter_withdraws_it_and_the_card_says_so(self):
+        self.send_queued("second")
+        msg = self.m.queued[0]
+        self.press(C.curses.KEY_UP)
+        self.p.ed.text, self.p.ed.pos = "", 0
+        self.press("\n")
+        self.assertEqual(self.m.queued, [])
+        self.assertIn("withdrawn: this one will not be sent", self.card(msg))
+        self.m.handle({"type": "done", "reason": "reply", "context": {}})
+        self.assertEqual([o for o in self.m.outbox if o.get("text") == "second"], [])
+        self.assertFalse(self.m.busy)
+
+    def test_a_message_already_sent_is_recalled_as_a_copy(self):
+        self.send_queued("second")
+        self.m.handle({"type": "done", "reason": "reply", "context": {}})       # it went: a turn is running
+        self.p.view = {"queued": self.app.queued_view()}
+        self.press(C.curses.KEY_UP)
+        self.assertEqual((self.p.ed.text, self.p.edit), ("second", None))
+        self.press("\n")
+        self.assertEqual([m.text for m in self.m.queued], ["second"])           # a new queued message
+        self.assertEqual(self.texts().count("second"), 2)
+
+    def test_only_the_newest_history_entry_can_be_the_queued_message(self):
+        self.send_queued("second")
+        self.send_queued("third")
+        self.press(C.curses.KEY_UP, C.curses.KEY_UP)
+        self.assertEqual((self.p.ed.text, self.p.edit), ("second", None))      # the older one stays as it was
+        self.press(C.curses.KEY_DOWN)
+        self.assertEqual((self.p.ed.text, self.p.edit), ("third", self.m.queued[1].qid))
+        self.press(C.curses.KEY_DOWN)
+        self.assertIsNone(self.p.edit)                                          # back to the empty box: not editing
+        self.assertNotIn("being edited", self.card())
+
+    def test_when_the_queued_message_goes_while_you_edit_your_enter_is_a_new_message(self):
+        self.send_queued("second")
+        self.press(C.curses.KEY_UP)
+        self.p.ed.text, self.p.ed.pos = "second, better", 14
+        self.m.handle({"type": "done", "reason": "reply", "context": {}})       # sent, before the prompt knows
+        self.assertEqual(self.m.outbox[-1], {"type": "user", "text": "second"})
+        self.p.key("\n")                                                         # the old view still said "editing"
+        self.assertEqual(self.m.outbox[-1], {"type": "user", "text": "second"})
+        self.assertEqual([m.text for m in self.m.queued], ["second, better"])   # nothing lost, nothing replaced
+        self.assertEqual(self.texts(), ["first", "second", "second, better"])
+
+    def test_the_race_with_an_emptied_box_sends_nothing(self):
+        self.send_queued("second")
+        self.press(C.curses.KEY_UP)
+        self.p.ed.text, self.p.ed.pos = "", 0
+        self.m.handle({"type": "done", "reason": "reply", "context": {}})
+        before = list(self.m.outbox)
+        self.p.key("\n")
+        self.assertEqual((self.m.outbox, self.m.queued), (before, []))
+
+    def test_the_prompt_notices_the_message_going_and_stops_editing(self):
+        self.send_queued("second")
+        self.press(C.curses.KEY_UP)
+        self.m.handle({"type": "done", "reason": "reply", "context": {}})
+        self.p.view = {"queued": self.app.queued_view()}
+        self.p.sync_edit()
+        self.assertEqual((self.p.edit, self.p.ed.text), (None, "second"))
+
+    def test_a_stale_edit_id_is_never_taken_for_another_message(self):
+        self.send_queued("second")
+        stale = self.m.queued[0].qid
+        self.m.handle({"type": "done", "reason": "reply", "context": {}})
+        self.m.submit("third")                                                  # queued behind the running turn
+        self.app.from_prompt({"type": "input", "text": "oops", "edit": stale})
+        self.assertEqual([m.text for m in self.m.queued], ["third", "oops"])
+
+    def test_a_command_where_the_message_was_runs_and_withdraws_it(self):
+        self.send_queued("second")
+        self.press(C.curses.KEY_UP)
+        self.p.ed.text, self.p.ed.pos = "/help", 5
+        self.press("\n")
+        self.assertEqual([m for m in self.m.queued if isinstance(m, C.UserMsg)], [])
+        self.assertIn("withdrawn", self.card(self.m.blocks[[isinstance(b, C.UserMsg) for b in self.m.blocks].index(True, 1)]))
+
+    def test_the_view_names_the_message_and_never_carries_its_text(self):
+        self.assertIsNone(self.app.queued_view())
+        self.send_queued("a secret plan")
+        v = self.app.queued_view()
+        self.assertEqual(set(v), {"id", "sum"})
+        self.assertNotIn("secret", json.dumps(v))
+
+    def test_the_edit_mark_arrives_through_a_real_hub(self):
+        """The edit message must pass the Hub's role filter, or the card never says it is being edited (issue 47)."""
+        d = tempfile.mkdtemp(prefix="hoplon-ipc-edit-")
+        self.addCleanup(shutil.rmtree, d, True)
+        hub = IPC.Hub(d)
+        self.addCleanup(hub.close)
+        client = IPC.Client(d, "prompt")
+        self.addCleanup(client.close)
+        self.assertEqual(hub.inbox.get(timeout=2), ("hello", "prompt"))
+        self.send_queued("second")                             # in memory; only the edit goes over the socket
+        self.p.send = client.send
+        self.press(C.curses.KEY_UP)
+        self.assertEqual(self.p.edit, self.m.queued[0].qid)
+        role, msg = hub.inbox.get(timeout=2)
+        self.assertEqual((role, msg["type"]), ("prompt", "edit"))
+        self.app.from_prompt(msg)
+        self.assertIn("queued, being edited", self.card())
 
 
 if __name__ == "__main__":

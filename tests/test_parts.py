@@ -9,6 +9,8 @@ import os
 import re
 import sys
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_hoplon import G  # noqa: E402
@@ -22,7 +24,7 @@ HANDLERS = {"files", "images", "client", "tools", "sandbox"}
 # and must never be: it decides, and the handlers perform.
 ELSEWHERE = {
     ("base", "Audit._rotate"): ({"os.replace"}, "rotates audit.log at its size cap"),
-    ("base", "ensure_dir"): ({"os.makedirs"}, "hoplon's own directories"),
+    ("base", "ensure_dir"): ({"os.makedirs", "os.mkdir", "os.chmod"}, "hoplon's own directories"),
     ("base", "hoplon_invocation"): ({"shutil.which"}, "checks whether hoplon is on PATH"),
     ("base", "open_state_file"): ({"os.open"}, "hoplon's own state files, private to the user"),
     ("base", "read_regular"): ({"os.open"}, "reads a config item, refusing anything but a regular file"),
@@ -35,6 +37,7 @@ ELSEWHERE = {
     ("leftovers", "hoplon_alive"): ({"open", "os.kill"}, "is the hoplon that made it still running (signal 0)"),
     ("leftovers", "leftover_containers"): ({"shutil.which", "subprocess.run"}, "lists hoplon's podman containers"),
     ("leftovers", "leftover_copies"): ({"open"}, "reads a copy's record"),
+    ("leftovers", "save_leftover"): ({"open"}, "reads a copy's record, to put its work on a branch when the user asks"),
     ("leftovers", "leftover_scratch"): ({"open"}, "reads a temporary tree's record"),
     ("leftovers", "leftover_fixtures"): ({"open"}, "reads a fixtures record"),
     ("leftovers", "leftovers"): ({"open"}, "reads the list of projects"),

@@ -51,20 +51,26 @@ Commands (on an empty buffer):
   :sh             open a subshell; :capture on|off to share its output afterwards
   :attach PATH    attach a file, or a PNG or JPEG image, to your next message
   :coding on|off  let the model read and list files here without asking
+  :permissions [project] [w|r PATH]  the rules in force; w or r marks a file or folder/ writable or read-only, for this session (project: and kept for this project)
+  :permissions remove PATH  stop keeping a choice you kept for this project
   :network [on|off]  the sandbox's network, for this session (on: each sandboxed run asks)
   :fixtures [add FILE…|use|drop|clear]  real samples, read-only at /fixtures in sandboxed runs once you approve them
   :secrets        the files a sandboxed run would show empty because they look like secrets, and why
   :not_secret PATH…  shows each file that looks secret and asks: y marks it as holding none, so the sandbox
                   stops hiding it and reads stop asking, until the file changes
   :alerts [on|off]  whether the notify hook runs when hoplon waits for you
-  :leftovers [clean]  what hoplon made for sandboxes and jobs that is still there, what is stale, how to remove it
+  :agents         every agent this session: the main one and its sub-agents, what each is doing now, and how finished ones ended
+  :leftovers [save|clean]  what hoplon made for sandboxes and jobs that is still there, what is stale, how to
+                      remove it; save puts the work in copies a hoplon left behind on new branches
   :edits [ask|approved-files|reset]  approved-files: a further edit to a file you approved applies without asking
   :readonly [add PATTERN]  files the model may not change (as .gitignore lines); add puts one in .hoplon/read-only
   :plan [clear]   show the approved plan and how far it has got, or drop it
   :work TASK      a work session: the model plans, then codes and tests on a git branch of its own without
                   asking; you review and merge the branch. --steps N, --minutes M first override the limits.
-                  :work shows how far it has got, :work end stops it
-  :merge [diff]   merge the last work session's branch into yours, once git finds no conflict; diff: look first
+                  :work shows how far it has got (and what is writable), :work end (or abort, stop, cancel) stops
+                  it; in a temporary tree, :work allow PATH makes a file or folder (PATH/) writable
+  :merge [diff] [BRANCH]  merge a finished work session's branch into yours, once git finds no conflict; diff:
+                  look first; with several waiting, say which
   :compact [-e]   prune old file contents and output; summarize if still large
   :log [unlock|lock]  let the model query audit metadata (requests, 429s, errors) for this session, or lock it
   :context        show how full the context is
@@ -144,11 +150,12 @@ Commands (on an empty buffer):
 | `/sandbox` | [shell]: where hoplon and your commands run, and the model's sandbox; /sandbox shell opens a shell in it |
 | `/edits` | [ask\|approved-files\|reset]: approved-files applies a further edit to a file you approved one for without asking; reset forgets those files |
 | `/readonly` | [add PATTERN]: files the model may not change (patterns as in .gitignore); add puts one in the project's .hoplon/read-only |
+| `/permissions` | [project] [w\|r PATH] \| remove PATH: the rules in force and where each comes from; w or r marks a file (or PATH/ a folder) writable or read-only for this session, or with project kept for this project; remove forgets a kept one; each after you approve it |
 | `/tools` | list tool sets; /tools NAME on\|off switches one, /tools NAME pane shows or hides its pane |
-| `/work` | TASK: the model plans, then codes, tests and commits each item on a branch of its own · /work shows it · /work end stops it, even mid-reply |
-| `/merge` | the last work session's branch into yours, once git finds no conflict · /merge diff first |
+| `/work` | TASK: the model plans, then codes, tests and commits each item on a branch of its own · /work shows it · /work end (or abort, stop, cancel) stops it, even mid-reply · /work allow PATH makes a file or folder/ writable (a temporary tree) |
+| `/merge` | a finished work session's branch into yours, once git finds no conflict · /merge diff first · /merge BRANCH when several wait |
 | `/fixtures` | [add FILE…\|use\|drop\|clear]: real samples, read-only at /fixtures in the model's sandboxed runs once you approve them; add copies files from the shell pane's directory |
-| `/leftovers` | [clean]: what hoplon made for sandboxes and jobs that is still there, what is likely stale, and how to remove it; clean removes the stale ones after asking |
+| `/leftovers` | [save\|clean]: what hoplon made for sandboxes and jobs that is still there, what is likely stale, and how to remove it; save puts the work in copies a hoplon left behind on new branches; clean removes the safe stale ones after asking |
 | `/secrets` | the files a sandboxed run would show empty because they look like secrets, and why; review them in the file tree and mark the ones that hold none |
 | `/alerts` | [on\|off]: ring the terminal bell when a decision starts waiting |
 | `/shared` | [drop N\|clear]: what goes with your next message (hoplon-share from the shell pane) |

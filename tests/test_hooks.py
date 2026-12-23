@@ -14,6 +14,8 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -61,6 +63,7 @@ class HookCase(T.Tmp):
         self.out = self.path("hook.out")
         self.wd = self.path("wd")
         os.makedirs(self.wd)
+        G.save_project_choices(self.cfg, self.wd, {"asked": "2026-12-20T00:00:00", "marks": []})   # no first-time question
 
     def install(self, text=RECORDER, mode=0o700, bless=True):
         os.makedirs(os.path.dirname(self.hook), mode=0o700, exist_ok=True)

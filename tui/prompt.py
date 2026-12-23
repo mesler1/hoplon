@@ -10,6 +10,7 @@ Standard library only; Python 3.10 or newer.
 """
 
 import curses
+import hashlib
 import locale
 import os
 import queue
@@ -34,11 +35,15 @@ def tmux(*args):
 
 
 class Prompt:
+    edit = None                # the id of the queued message the box is editing (recalled with Up), or None
+    edit_told = None           # what the conversation pane was last told about it
+
     def __init__(self, scr, link):
         self.scr, self.ed, self.link = scr, Editor(), link
         self.view, self.height, self.title = {}, 0, None
         self.paste, self.ctrl_c = None, 0.0
         self.asked_at = 0.0
+        self.typing = False
         self.flash, self.flash_until = "", 0.0
         curses.raw()
         self.roles = palette.roles(curses)
@@ -67,6 +72,24 @@ class Prompt:
             if view.get("mode") in ("approval", "ask") and view.get("lines") != self.view.get("lines"):
                 self.asked_at = time.time()
             self.view = view
+            self.sync_edit()
+
+    def sync_edit(self):
+        """Editing a queued message lasts while the box still holds the newest history entry and that message is
+        still the newest one queued; and the conversation pane is told when it starts or ends (its card says so)."""
+        ed, q = self.ed, self.view.get("queued")
+        if self.edit is not None and not (ed.history and ed.hist_i == len(ed.history) - 1
+                                          and isinstance(q, dict) and q.get("id") == self.edit):
+            self.edit = None
+        if self.edit != self.edit_told and self.send({"type": "edit", "id": self.edit}) is not False:
+            self.edit_told = self.edit
+
+    def recall(self):
+        """Up (or Down) brought back the newest entry: when that is the message still queued, the box is editing it."""
+        ed, q = self.ed, self.view.get("queued")
+        if (ed.history and ed.hist_i == len(ed.history) - 1 and isinstance(q, dict) and type(q.get("id")) is int
+                and q.get("sum") == hashlib.sha256(ed.text.encode("utf-8", "replace")).hexdigest()[:16]):
+            self.edit = q["id"]
 
     def insert(self, text):
         """A path from the file tree, at the cursor: only into the input box, never as an answer, and only text
@@ -109,6 +132,8 @@ class Prompt:
         elif v.get("mode", "input") == "input" and v.get("busy"):
             doing = v.get("doing") if isinstance(v.get("doing"), str) else "hoplon is replying"
             hints = f"{SPIN[int(time.time() * 10) % len(SPIN)]} {doing} · type ahead, Enter queues it"
+        if self.edit is not None and v.get("mode", "input") == "input":
+            hints = "editing a queued message · Enter replaces it · Esc leaves it · empty + Enter withdraws it"
         if self.flash and time.monotonic() < self.flash_until:
             hints = self.flash
         try:
@@ -162,6 +187,10 @@ class Prompt:
                 self.paste = ""
             elif seq == "" and asking:
                 self.answer("esc")
+            elif seq == "" and self.edit is not None:
+                ed.text, ed.hist_i, ed.draft = ed.draft, None, ""      # leave it as it was; the box is as before the Up
+                ed.pos = len(ed.text)
+                self.edit = None
             return
         if k in (curses.KEY_PPAGE, curses.KEY_NPAGE):
             self.send({"type": "scroll", "up": k == curses.KEY_PPAGE})
@@ -180,15 +209,20 @@ class Prompt:
             if ed.text.endswith("\\") and ed.pos == len(ed.text):
                 ed.backspace()
                 ed.insert("\n")
-            elif ed.text.strip():
+            elif ed.text.strip() or self.edit is not None:      # an emptied box withdraws the message being edited
                 msg = {"type": "input", "text": ed.text}
+                if self.edit is not None:
+                    msg["edit"] = self.edit
                 if len(encode(msg)) > MAX_LINE:
                     self.flash = "message is too large to send at once (over 1 MB)"
                     self.flash_until = time.monotonic() + 5.0
                 else:
+                    if self.edit is not None and ed.text.strip():
+                        ed.history.pop()                # the edited text takes the place of the one recalled
                     text = ed.take()
-                    if not self.send({"type": "input", "text": text}):
+                    if not self.send(dict(msg, text=text)):
                         ed.insert(text)                 # the conversation pane isn't listening: keep it
+                    self.edit = None
             return
         if k == "\x04" and not ed.text:
             self.send({"type": "quit"})
@@ -211,6 +245,15 @@ class Prompt:
             ed.pos = len(ed.text)
             return
         edit_key(ed, k)
+        if k in (curses.KEY_UP, curses.KEY_DOWN):
+            self.recall()
+
+    def draft(self):
+        """Tell the conversation pane when the box starts or stops holding text of yours (only that, never the text),
+        so a question that wasn't urgent waits until you aren't typing."""
+        typing = bool(self.ed.text)
+        if typing != self.typing and self.send({"type": "draft", "typing": typing}) is not False:
+            self.typing = typing
 
     def answer(self, k):
         """An answer to the question showing. One that settles it puts the input box back at once, so whatever
@@ -232,6 +275,8 @@ class Prompt:
                     continue
                 if k != curses.KEY_RESIZE:
                     self.key(k)
+                    self.sync_edit()
+                    self.draft()
         finally:
             sys.stdout.write("\x1b[?2004l")
             sys.stdout.flush()

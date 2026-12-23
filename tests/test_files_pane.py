@@ -6,6 +6,8 @@ import importlib.util
 import os
 import sys
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -139,6 +141,20 @@ class TreeTests(unittest.TestCase):
         t.key("\n")  # close
         self.assertEqual(t.key("\n"), [{"type": "list", "path": "d"}])  # reopen retries
         self.assertEqual(texts(t)[1], "    …")
+
+    def test_a_refresh_refused_while_a_question_waits_keeps_what_is_shown(self):
+        t = loaded([ent("a.py")])
+        self.assertEqual(t.key("r"), [{"type": "list", "path": "."}])
+        t.receive({"type": "listing", "path": ".", "busy": True})
+        self.assertIn("a.py", texts(t)[0])                                   # still there: not an error row, not "loading"
+        self.assertIn("question is waiting", t.note)
+        self.assertEqual(t.pending, {})
+        self.assertEqual(t.key("r"), [{"type": "list", "path": "."}])        # asking again is possible
+        t.receive(listing(".", [ent("b.py")]))
+        self.assertIn("b.py", texts(t)[0])
+        fresh = F.Tree()                                                     # nothing shown yet: it says why, in the tree
+        fresh.receive({"type": "listing", "path": ".", "busy": True})
+        self.assertIn("waiting for your answer", texts(fresh)[0])
 
     def test_keys_send_messages(self):
         t = loaded([ent("d", "dir", size=None), ent("f"), ent("l", "symlink", size=None)])
