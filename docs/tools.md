@@ -20,18 +20,21 @@ write, unless you let it run without asking: after you accept a set, blessing as
 tool (and each one that uses the network or runs as another user), and the answer is kept with the blessing (`auto`), so a changed set asks again. Every run is logged as
 `tool_run` either way, with `set`, `tool`, `source` (where the set was found, as listings show it), `dir` (its full
 path) and `by` (`model` or `user`). You (a hoplon-tui pane, through the `run` message)
-can run the same tools with the same checks and limits. You decided once, at blessing time, exactly these
+can run the same tools with the same checks and limits, and one that would ask the model asks you the same way, on a
+card, before it runs. You decided once, at blessing time, exactly these
 programs with exactly these inputs.
 
 ## Where a set comes from
 
 hoplon looks for tool sets in `~/.config/hoplon/tools/`, then in each directory of config.json's `tool_dirs`,
-then in `.hoplon/tools/` in the current project (or its git repository root), and finally in hoplon's own
-shipped `tools/` directory, in order. The first set of a name it finds is the one used; a set of the same
-name further along is hidden by it (so home always takes precedence over a project or shipped copy). Skills
-(`.hoplon/skills/` and hoplon's `skills/`), panels (`.hoplon/panels/` and hoplon's `panels/`) and profiles
-(hoplon's `profiles/`) follow the same rule, and project and shipped copies still require blessing with
-`hoplon --bless` before they can be used.
+then in hoplon's own shipped `tools/` directory, and finally in `.hoplon/tools/` in the current project (the
+working directory, then its git repository root). The first set of a name it finds is the one used; a set of the
+same name further along is hidden by it, so a project's copy never takes the place of yours or a shipped one.
+Skills (hoplon's `skills/`, then `.hoplon/skills/`) and panels (hoplon's `panels/`, then `.hoplon/panels/`) follow
+the same order. Profiles aren't looked for in a project; hoplon's `profiles/` is searched after yours. Project and
+shipped copies require blessing with `hoplon --bless` before they can be used. When you bless one of a project's,
+the screen says it comes from the project, and, if its name is taken by one that wins, that renaming its folder
+(and the name in its `tools.json` or `panel.json`) makes it available.
 Listings say where each set was found, short, with your home as `~`: `from ~/.config/hoplon/tools/slurm`, or
 `from hoplon/tools/slurm` for the copy shipped with hoplon. A hidden copy is named on that line too: `; ~/more/slurm
 has a set of this name too, hidden`. To use the other copy, rename one of them.
@@ -73,7 +76,8 @@ and a list must include every host the parameter allows.
   - `host`: a list of host names; the value must be one of them.
   - `int`: `[min, max]`, a whole number from 0 up.
   - `enum`: a list of values.
-  - `pattern`: a regular expression the whole value must match, as the last resort; one that matches the empty
+  - `pattern`: a regular expression the whole value must match, as the last resort. Backreferences and repeated groups
+    that hold a repetition, `?` or `|` are not accepted, and a value not matched within 2 seconds is refused; one that matches the empty
     string, or a value starting with `-`, is refused.
 
   A value that doesn't fit is refused, never cleaned. At most 256 characters, one line, and never starting with
@@ -205,11 +209,14 @@ column and brings it back. A `.py` pane runs with hoplon-tui's Python, with `tui
 A pane never runs inside the conversation pane, and it never reaches hoplon. It connects to hoplon-tui's private
 socket in the role `tools:NAME`, and may only send `run` (one of its own set's **read-only** tools, by
 `tool` and `params`, with its own `id`; hoplon runs it with the usual checks, cache and rate limits, and the
-`ran` answer comes back to that pane alone), `insert` (text for the input box) and `attach` (`text` and a
+`ran` answer comes back to that pane alone. One that uses the network asks, unless you let it run without asking
+when blessing: its card shows in the conversation pane, and it runs only if you accept), `insert` (text for the input box) and `attach` (`text` and a
 `label`, which open in your editor first, like shell context). A set that is off gets `{"type": "refused"}`.
 
 **The Slurm console** (`tools/slurm/slurm.py`, `/tools slurm pane`) shows nodes by state (down and drained
 ones in red, with their reasons; the healthy ones only as counts), partitions, how many jobs are in each state,
 and your own jobs. ↑↓ choose a node or job, Enter or a click shows its details (`scontrol show`), `i` puts its
 name in the input box, `a` attaches what is shown (after you review it), `/` filters (and shows the healthy nodes
-that match), `r` refreshes (hoplon's cache and `min_interval` still apply) and Esc goes back.
+that match), `r` refreshes (hoplon's cache and `min_interval` still apply) and Esc goes back. Its reads use the network, so
+each asks on a card in the conversation pane (three when it opens), unless you let those tools run without asking
+when blessing the set.

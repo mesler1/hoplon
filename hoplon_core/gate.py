@@ -125,6 +125,14 @@ class Proposal:
         self.stopped = False       # the user pressed Ctrl-C while it ran: the turn ends
         self.digest = None         # set when a JSON front end is asked to decide it
         self.rule = None           # the rule that approved it without asking (AUTO_RULES), set only by Engine.grant
+        self.unlogged = False      # a rule would have approved it, but the audit log couldn't be written (ungrant)
+
+    def ungrant(self):
+        """Take back a rule's approval that the audit log couldn't record: it asks, like any other, and its card says
+        nothing the rule put there. Only Gate.grant makes a proposal automatic; this can only undo that."""
+        self.auto, self.rule, self.unlogged = False, None, True
+        for name in ("work", "approved_file", "_read_text", "_read_error"):
+            self.fields.pop(name, None)
 
     def event(self):
         ev = {"type": "proposal", "id": self.id, "kind": self.kind}
@@ -263,74 +271,37 @@ class NotWritable(ValueError):
 
 class Halted(Exception):
     """The user asked the turn to stop (Engine.halt), while the model's reply was coming in."""
-def _repeat_at(pattern, j):
-    """Does a quantifier that repeats (+, *, {n,} or {n,m} with m > 1) start at pattern[j]? (is it, its length)"""
-    if j < len(pattern) and pattern[j] in "+*":
-        return True, 1
-    m = re.match(r"\{(\d+)(?:,(\d*))?\}", pattern[j:]) if j < len(pattern) and pattern[j] == "{" else None
-    if not m:
-        return False, 0
-    hi = None if m.group(2) == "" else (int(m.group(2)) if m.group(2) is not None else int(m.group(1)))
-    return hi is None or hi > 1, m.end()
+SCHEMA_DEPTH = 16          # levels of a registered tool's schema that are checked; a deeper one is refused
 
 
-def _compile_search_regex(pattern, ignore_case=False):
-    """Validate and compile a search_files regex, rejecting backreferences and a repeated group that can match the
-    same text more than one way: one holding a repetition, a ? or a | ((a+)+, (a|aa)+, (a?){26}). That is the
-    backtracking that makes a match take exponential time. No such guard is complete, so Gate.search also runs the
-    match in a child process stopped at the time limit (files.py: RegexMatcher)."""
-    if re.search(r"(?<!\\)(?:\\\\)*\\[1-9]|(?<!\\)(?:\\\\)*\(\?P=", pattern):
-        raise ValueError("regex backreferences are not supported")
-    # Walk groups outside [...]: each frame is whether the group so far holds a repetition, a ? or a |.
-    stack = [False]
-    in_class = False
-    i, n = 0, len(pattern)
-    while i < n:
-        ch = pattern[i]
-        if ch == "\\":
-            i += 2
-            continue
-        if in_class:
-            if ch == "]":
-                in_class = False
-            i += 1
-            continue
-        if ch == "[":
-            in_class = True
-            if i + 1 < n and pattern[i + 1] == "^":
-                i += 1
-            if i + 1 < n and pattern[i + 1] == "]":
-                i += 1
-            i += 1
-            continue
-        if ch == "(":
-            stack.append(False)
-            i += 2 if pattern[i + 1:i + 2] == "?" else 1      # (?:, (?i), (?P<n>: the ? is not a quantifier
-            continue
-        if ch == ")":
-            risky = stack.pop() if len(stack) > 1 else False
-            rep, length = _repeat_at(pattern, i + 1)
-            if risky and rep:
-                raise ValueError("regex repeats a group that holds a repetition, a ? or a |, which can take "
-                                 "exponential time; simplify the pattern")
-            if risky or rep or pattern[i + 1:i + 2] == "?":
-                stack[-1] = True
-            i += 1 + length
-            continue
-        if ch in "+*?|":
-            stack[-1] = True
-        elif ch == "{":
-            rep, length = _repeat_at(pattern, i)
-            if length:
-                if rep:
-                    stack[-1] = True
-                i += length
-                continue
-        i += 1
+def read_only_list(wd, listed, project_marks=(), session_marks=()):
+    """The read-only rules in force: the profile's read_only (listed), then the project's .hoplon/read-only, read
+    through wd (whose ! exempts only the project's own patterns: read_only_match decides each list apart), then
+    what you kept read-only for the project (project_marks) and marked for this session (session_marks). The one
+    way the list is built, for the file tools and for every sandbox."""
+    rules = read_only_rules("\n".join(listed if isinstance(listed, list) else []), "your profile")
+    if wd is not None:
+        try:
+            rules += read_only_rules(wd.read(READ_ONLY_FILE), READ_ONLY_FILE)
+        except (ValueError, OSError):
+            pass
+    for rel, is_dir, mark in project_marks:    # what you kept read-only for this project
+        if mark == "r":
+            rules.append((re.compile(re.escape(rel) + r"/?\Z"), False, rel + "/" if is_dir else rel,
+                          "this project"))
+    for rel, is_dir in session_marks:      # what you marked read-only here, for this session
+        rules.append((re.compile(re.escape(rel) + r"/?\Z"), False, rel + "/" if is_dir else rel, "this session"))
+    return rules
+
+
+def kept_choices(cfg, root, notice):
+    """What you kept for the project at root, as load_project_choices gives it, or None (said through notice)
+    when the file for it can't be read: then none of it applies."""
     try:
-        return re.compile(pattern, re.IGNORECASE if ignore_case else 0)
-    except re.error as e:
-        raise ValueError(f"invalid regex: {e}") from None
+        return load_project_choices(cfg, root)
+    except HoplonError as err:
+        notice(f"the permissions you kept for this project can't be read, so none apply: {err}")
+        return None
 
 
 class Gate:
@@ -409,6 +380,9 @@ class Gate:
                 raise HoplonError(f"tool '{name}' needs a description and a parameters object")
             if not isinstance(t.get("asks", True), bool):
                 raise HoplonError(f"tool '{name}': 'asks' must be true or false")
+            problem = Gate._schema_problem(params)
+            if problem:
+                raise HoplonError(f"tool '{name}': its parameters schema {problem}")
             origin = self.registered_origin(name, t.get("panel"))
             self.external[name] = {"type": "function",
                                    "function": {"name": name, "description": desc, "parameters": params}}
@@ -1063,24 +1037,12 @@ class Gate:
             self.own_writes[key] = hashlib.sha256(content.encode("utf-8")).hexdigest()
 
     def read_only_rules(self):
-        """The user's read-only list: the profile's read_only, then the project's .hoplon/read-only (whose ! exempts only the
-        project's own patterns: read_only_match decides each list apart). In a work session, the list is the real project's, not the copy's."""
+        """The user's read-only list as it stands (read_only_list). In a work session, the list is the real
+        project's, not the copy's."""
         w = getattr(self, "work", None)
-        wd = w.home if w else getattr(self, "wd", None)
-        listed = getattr(getattr(self, "profile", None), "read_only", None)
-        rules = read_only_rules("\n".join(listed if isinstance(listed, list) else []), "your profile")
-        if wd is not None:
-            try:
-                rules += read_only_rules(wd.read(READ_ONLY_FILE), READ_ONLY_FILE)
-            except (ValueError, OSError):
-                pass
-        for rel, is_dir, mark in getattr(self, "project_marks", ()):    # what you kept read-only for this project
-            if mark == "r":
-                rules.append((re.compile(re.escape(rel) + r"/?\Z"), False, rel + "/" if is_dir else rel,
-                              "this project"))
-        for rel, is_dir in getattr(self, "session_marks", ()):      # what you marked read-only here, for this session
-            rules.append((re.compile(re.escape(rel) + r"/?\Z"), False, rel + "/" if is_dir else rel, "this session"))
-        return rules
+        return read_only_list(w.home if w else getattr(self, "wd", None),
+                              getattr(getattr(self, "profile", None), "read_only", None),
+                              getattr(self, "project_marks", ()), getattr(self, "session_marks", ()))
 
     def read_only_why(self, path):
         """Why the model may not change path, or None: it is on the user's read-only list."""
@@ -1203,12 +1165,11 @@ class Gate:
         cfg = getattr(self, "cfg", None)
         if cfg is None:
             return
-        try:
-            choices, self.project_saved = load_project_choices(cfg, self.project_home)
-        except HoplonError as err:
+        kept = kept_choices(cfg, self.project_home, self.ui.notice)
+        if kept is None:
             self.project_saved = True           # there is a file: not asked again over it, and not used
-            self.ui.notice(f"the permissions you kept for this project can't be read, so none apply: {err}")
             return
+        choices, self.project_saved = kept
         self.project_asked = choices["asked"]
         self.project_marks = [m for m in choices["marks"] if m[2] == "r"]
         for rel, is_dir, mark in choices["marks"]:
@@ -1547,7 +1508,7 @@ class Gate:
             return None
         if q.kind in ("edit", "write", "delete") and self.work:
             q.fields["in_copy"] = True
-        if Gate.standing(self, q) != "work_copy":
+        if self.audit.out or Gate.standing(self, q) != "work_copy":     # no rule approves while the log is out
             return None
         self.decide([q])
         if q.decision != "accept":
@@ -1695,11 +1656,39 @@ class Gate:
                         limit=limit, error_only=error_only, reason=reason, **cleaned)
 
     @staticmethod
-    def _check_schema(val, schema, path="args", depth=0):
+    def _schema_problem(schema, depth=0):
+        """Why a registered tool's schema can't be checked against (nested too deeply, or a pattern that is invalid
+        or unsupported, wherever it is), or None."""
+        if not isinstance(schema, dict):
+            return None
+        if depth > SCHEMA_DEPTH:
+            return f"is nested more than {SCHEMA_DEPTH} levels deep"
+        if "pattern" in schema:
+            if not isinstance(schema["pattern"], str):
+                return "has a pattern that is not a string"
+            try:
+                _compile_search_regex(schema["pattern"])
+            except ValueError as e:
+                return f"has a pattern hoplon can't run ({e})"
+        below = []
+        for key in ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas"):
+            if isinstance(schema.get(key), dict):
+                below += schema[key].values()
+        for key in ("items", "additionalProperties", "additionalItems", "contains", "propertyNames", "not", "if",
+                    "then", "else", "allOf", "anyOf", "oneOf", "prefixItems"):
+            v = schema.get(key)
+            below += v if isinstance(v, list) else [v]
+        return next((why for why in (Gate._schema_problem(s, depth + 1) for s in below) if why), None)
+
+    @staticmethod
+    def _check_schema(val, schema, patterns, path="args", depth=0):
         """Validate a JSON value against a registered tool's JSON Schema (types, required, properties,
-        additionalProperties, enum, items, numeric/length/pattern bounds). Raises ValueError on mismatch."""
-        if not isinstance(schema, dict) or depth > 16:
+        additionalProperties, enum, items, numeric/length/pattern bounds). Raises ValueError on mismatch, and for
+        a schema nested too deeply to check. patterns: the PatternCheck that runs its patterns."""
+        if not isinstance(schema, dict):
             return
+        if depth > SCHEMA_DEPTH:
+            raise ValueError(f"{path}: the schema is nested more than {SCHEMA_DEPTH} levels deep")
         if "enum" in schema and isinstance(schema["enum"], list):
             if not any(type(val) is type(e) and val == e for e in schema["enum"]):
                 raise ValueError(f"{path}: value must be one of {schema['enum']!r}")
@@ -1731,10 +1720,11 @@ class Gate:
                 raise ValueError(f"{path}: longer than maxLength {schema['maxLength']}")
             if isinstance(schema.get("pattern"), str):
                 try:
-                    if not re.search(schema["pattern"], val):
-                        raise ValueError(f"{path}: does not match pattern")
-                except re.error:
-                    pass
+                    found = patterns.matches(schema["pattern"], val, whole=False)
+                except ValueError as e:
+                    raise ValueError(f"{path}: {e}") from None
+                if not found:
+                    raise ValueError(f"{path}: does not match pattern")
         elif type(val) in (int, float):
             if type(schema.get("minimum")) in (int, float) and val < schema["minimum"]:
                 raise ValueError(f"{path}: below minimum {schema['minimum']}")
@@ -1747,7 +1737,7 @@ class Gate:
                 raise ValueError(f"{path}: more than {schema['maxItems']} items")
             if isinstance(schema.get("items"), dict):
                 for i, item in enumerate(val):
-                    Gate._check_schema(item, schema["items"], f"{path}[{i}]", depth + 1)
+                    Gate._check_schema(item, schema["items"], patterns, f"{path}[{i}]", depth + 1)
         elif isinstance(val, dict):
             props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
             req = schema.get("required") if isinstance(schema.get("required"), list) else []
@@ -1757,16 +1747,17 @@ class Gate:
             addl = schema.get("additionalProperties", True)
             for k, v in val.items():
                 if k in props:
-                    Gate._check_schema(v, props[k], f"{path}.{k}", depth + 1)
+                    Gate._check_schema(v, props[k], patterns, f"{path}.{k}", depth + 1)
                 elif addl is False:
                     raise ValueError(f"{path}: unexpected field '{k}'")
                 elif isinstance(addl, dict):
-                    Gate._check_schema(v, addl, f"{path}.{k}", depth + 1)
+                    Gate._check_schema(v, addl, patterns, f"{path}.{k}", depth + 1)
 
     def build_external(self, pid, call_id, args, reason, name):
         schema = (self.external.get(name) or {}).get("function", {}).get("parameters")
         if isinstance(schema, dict):
-            Gate._check_schema(args, schema)
+            with PatternCheck() as patterns:
+                Gate._check_schema(args, schema, patterns)
         return Proposal(pid, "external", call_id, tool=name, args=args,
                         **self.external_origin.get(name, {"origin": "registered"}))
 
@@ -1961,12 +1952,13 @@ class Gate:
         mark = self.path_mark(parts, rules, found is True)
         return "?" if mark == "w" and found is None and getattr(self, "work", None) else mark
 
-    def dir_mark(self, parts, rules, budget):
+    def dir_mark(self, parts, rules, budget, excused=None):
         """A folder's mark: the one every file in it has, or None when they differ, or when that can't be told cheaply
         (budget, a list of the entries still to look at, runs out, or a folder is too big to list whole)."""
         first = self.path_mark(parts, rules)
         if first == "!":
             return first
+        excused = self.cfg.not_secret() if excused is None else excused     # read once for the whole folder
         seen, stack = None, [parts]
         while stack:
             cur = stack.pop()
@@ -1979,7 +1971,7 @@ class Gate:
                 return None
             for name, kind, _ in entries:
                 sub = cur + [name]
-                mark = self.file_mark(sub, rules) if kind == "file" else self.path_mark(sub, rules)
+                mark = self.file_mark(sub, rules, excused) if kind == "file" else self.path_mark(sub, rules)
                 if kind == "dir" and mark != "!":
                     stack.append(sub)
                 elif kind in ("file", "dir"):
@@ -2029,7 +2021,7 @@ class Gate:
                     row["secret"] = None
                 row["asks"] = not self.read_allowed(sub) or row["secret"] is not False
             mark = (self.file_mark(sub, rules, excused) if kind == "file" else
-                    self.dir_mark(sub, rules, budget) if kind == "dir" else None)
+                    self.dir_mark(sub, rules, budget, excused) if kind == "dir" else None)
             if mark:
                 row["mark"] = mark
             if "/".join(sub) in changed:
@@ -2045,7 +2037,7 @@ class Gate:
         secret = self.secret_text(text, path=path)
         if whole:
             shown, counts = text, {}
-            for k in sorted({k for k in self.secrets() if k and len(k) >= 8}, key=len, reverse=True):
+            for k in match_values(self.secrets()):
                 if k in shown:
                     counts["endpoint key"] = counts.get("endpoint key", 0) + shown.count(k)
                     shown = shown.replace(k, "[REDACTED endpoint key]")
@@ -2142,7 +2134,7 @@ class Gate:
         parts = split_rel(path)
         why = ("its name says it holds secrets, so it will still ask" if any(secret_name(x) for x in parts) else
                "files in .git always ask" if ".git" in parts else
-               "it holds the endpoint's key, so it will still ask" if any(k and k in text for k in self.secrets()) else
+               "it holds the endpoint's key, so it will still ask" if holds_value(text, self.secrets()) else
                "it changed while you decided, so it will ask again" if text_digest(text) != asked else None)
         if why:
             self.ui.notice(f"{path} not marked: {why}")
@@ -2172,7 +2164,7 @@ class Gate:
             text = self.wd.read("/".join(parts))
         except (ValueError, OSError) as err:
             no(str(err))
-        if any(k and k in text for k in self.secrets()):
+        if holds_value(text, self.secrets()):
             no("it holds the endpoint's key")
         if not looks_secret(text, "/".join(parts)):
             no("nothing in it looks like a secret, so there is nothing to mark")
@@ -2248,6 +2240,7 @@ class Gate:
                     self.grant(p, rule)
                     if rule in ("work_copy", "approved_file"):
                         p.fields["work" if rule == "work_copy" else "approved_file"] = True
+        unrecorded = set()      # the ids whose proposal record couldn't be written
         for p in props:
             p.decision = None
             if p.error:
@@ -2267,11 +2260,20 @@ class Gate:
                 rec["steps"] = [audit_step(st) for st in p.fields["steps"]]
             if p.kind == "work_plan" and p.fields.get("checks"):
                 rec["checks"] = {k: command_fingerprint(v) for k, v in p.fields["checks"].items()}
-            self.audit.log("proposal", **rec)
+            if not self.audit.log("proposal", **rec):
+                unrecorded.add(p.id)
         live = [p for p in props if not p.error]
         for p in live:
-            if p.auto:          # every approval by a rule, in the same record a user's decision gets
-                self.audit.log("decision", id=p.id, decision="accept", by=p.rule)
+            # A rule's approval stands only once both records are written: the proposal, and the same decision record
+            # a user's answer gets. Whatever else would go ahead without a question follows the same rule.
+            if p.auto:
+                if p.id in unrecorded or not self.audit.log("decision", id=p.id, decision="accept", by=p.rule):
+                    p.ungrant()
+            elif p.id in unrecorded:
+                if p.fields.pop("preapproved", None):       # a planned command: not to be run without asking
+                    p.fields.pop("plan_id", None)
+                if p.kind == "external":                    # the wrapper answers these: it must ask you first
+                    p.fields["must_ask"] = True
         for p in live:
             if p.kind == "samples":
                 self.ui.show_samples(p)
@@ -2301,11 +2303,15 @@ class Gate:
                     self.declined_skills.update(p.fields["names"])     # the model may not suggest them again
                 if p.kind in ("agent", "agent_write") and p.decision != "accept":
                     self.agents_started = max(0, self.agents_started - 1)    # it didn't start: a decline isn't counted
+                if p.kind == "agent" and p.decision != "accept":
+                    self.agents_this_turn = max(0, self.agents_this_turn - 1)     # nor in the turn's count
                 if p.kind == "agent_write" and p.decision != "accept":
                     self.writers_this_turn = max(0, self.writers_this_turn - 1)     # it didn't run: the turn may ask again
             if p.kind in ("edit", "write") and self.edits == "approved-files":
                 key = self.file_key(p.fields.get("path"))
-                if p.decision == "accept" and key and key not in self.approved_files:
+                if (p.decision == "accept" and key and key not in self.approved_files
+                        and not is_hidden(key.split("/"))             # auto_edit always asks for these, so they
+                        and not self.own_place(os.path.join(self.wd.root, key))):     # are not remembered
                     self.approved_files.add(key)
                     self.audit.log("edits_remember", path=key, id=p.id)
                     self.ui.edits(self.edits_info())
@@ -2382,6 +2388,8 @@ class Gate:
             return p.reply or f"error: {p.error}"
         kind = PROPOSAL_KINDS[p.kind]
         if not (kind.shown or kind.answered) and p.decision != "accept":
+            if p.unlogged and not self.ui.performs:
+                return f"not done: it would need the user's approval, as {UNLOGGED}, and there is nobody to ask"
             if p.fields.get("_asks"):
                 return f"declined by the user. (This change asked them rather than applying on its own: {p.fields['_asks']}.)"
             return "declined by the user"
@@ -3018,20 +3026,29 @@ class Gate:
         return (prof if prof is not None else self.cfg.live_timeout) or None
 
     def run_user(self, tset, tool, params):
-        """A tool the user asked for (a wrapper's run message): the same checks and limits as the
-        model's. Raises HoplonError when it can't be asked for; otherwise returns run_tool's result."""
+        """A tool asked for by a wrapper's run message: the same checks, approval and limits as the model's calls. One
+        that would ask if the model called it asks you here, on the same card and audited the same way, and runs
+        only on a yes; the rest run at once. Raises HoplonError when it can't be asked for, or you decline;
+        otherwise returns run_tool's result."""
         cmd = next((c for p in self.tool_sets if p.name == tset for c in p.tools.values() if c.name == tool), None)
         if not cmd:
             raise HoplonError(f"no tool {one_line(str(tset))[0]}.{one_line(str(tool))[0]} in an enabled tool set",
                              EXIT_USAGE, "unknown_tool")
-        if cmd.as_user and not cmd.auto:
-            raise HoplonError(f"{one_line(tset)[0]}.{one_line(tool)[0]} runs as {cmd.as_user}, so it asks every time: "
-                             "it can't be run from here", EXIT_USAGE, "asks")
         try:
-            values = cmd.check(params)
+            if cmd.auto:
+                return self.run_tool(cmd, cmd.check(params), "user")
+            if not self.ui.performs:
+                raise HoplonError(f"{one_line(tset)[0]}.{one_line(tool)[0]} asks first, and no one can answer here",
+                                  EXIT_USAGE, "asks")
+            self.counter += 1
+            p = Gate.build_tool(self, f"p{self.counter}", "", params, cmd.describe, cmd.function)
         except ValueError as e:
             raise HoplonError(str(e), EXIT_USAGE, "bad_params") from None
-        return self.run_tool(cmd, values, "user")
+        p.fields["asked_by"] = "user"       # so the card says it isn't the model's call
+        self.decide([p])
+        if p.decision != "accept":
+            raise HoplonError("declined by the user", EXIT_USAGE, "declined")
+        return self.run_tool(cmd, p.fields["params"], "user")
 
     def run_tool(self, cmd, values, by):
         """Run a tool whose parameters are already checked. Refused, not run, when the program changed,
@@ -3096,10 +3113,10 @@ class Gate:
                        sha256=hashlib.sha256(text.encode("utf-8", "replace")).hexdigest())
 
     def secret_text(self, text, excused=None, path=None):
-        """Does this text look like it holds secrets? The endpoint key always counts; the patterns don't for text you
-        said holds none (not-secret.json, matched by its sha256, so any change asks again). path: the file it is, so
-        a source file's unquoted values don't count (looks_secret)."""
-        if any(k and k in text for k in self.secrets()):
+        """Does this text look like it holds secrets? An endpoint key long enough to look for (KEY_MATCH_MIN) always
+        counts; the patterns don't for text you said holds none (not-secret.json, matched by its sha256, so any change
+        asks again). path: the file it is, so a source file's unquoted values don't count (looks_secret)."""
+        if holds_value(text, self.secrets()):
             return True
         if not looks_secret(text, path):
             return False

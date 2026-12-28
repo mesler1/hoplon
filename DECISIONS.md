@@ -32,7 +32,7 @@ tests:
 | Endpoint fields | Unknown fields are errors. Credentials in `headers` are refused. `params` may not override `model`, `messages` or `tools`. |
 | REPL input | `..` on a line by itself sends, and so does Ctrl-D. A `:` command works on an empty buffer. |
 | `:run` and `:sh` output | One editor buffer holds everything that will be sent: where it ran, the command as run, and the output (redacted and clipped). Colour codes are stripped, and hidden and control characters are shown as escapes and sent that way, with a header line saying so. What you save is sent exactly, with nothing added, so you can remove a secret from the command as well as from the output. An empty buffer sends nothing. |
-| Masking the endpoint key | Besides the patterns, the key's exact value is masked as `[REDACTED endpoint key]` in command output, JSON `attach` text and wrapper tool results. Values under 8 characters are not masked by value. `-f` files and `read_file` are still sent as they are. |
+| Masking the endpoint key | Besides the patterns, the key's exact value is masked as `[REDACTED endpoint key]` in command output, JSON `attach` text and wrapper tool results. Values under 8 characters are not looked for or masked by value; hoplon warns about such a key. `-f` files and `read_file` are still sent as they are. |
 | Masking speed | Every pattern runs in linear time: the name after a keyword is bounded at 64 characters, a URL scheme at 32, and a private-key block is only looked for up to the last END line. |
 | Edits the model may not read | If an edit can't be previewed (text not found or ambiguous, file missing or binary) and the model isn't allowed to read the file without asking, you see why locally. The model only gets "declined by the user", so it learns nothing about the file's contents. |
 | Approval and the file's state | Each write or edit is bound to the target's state when you reviewed it: its sha256, or that it didn't exist. If the file changed before it's applied, nothing is written and the model is told to propose again. In a batch of two writes to one file, the second is refused. |
@@ -107,9 +107,8 @@ not a guarantee.
 
 ## Known limitations
 
-1. **Size.** `hoplon` and `hoplon_core/` are about 17,500 lines (plus the optional `tui/`, panels,
-   tool sets and sandbox scripts). The JSON protocol, the REPL with `:run`/`:sh`, compaction
-   and blessing each take 200 to 300.
+1. **Size.** `hoplon` and `hoplon_core/` are about 18,000 lines (plus the optional `tui/`, panels,
+   tool sets and sandbox scripts).
 2. **`:sh` capture needs `script`** (util-linux), which is not in the standard library. If it's
    missing, hoplon opens the subshell without capture.
 3. **Editor leftovers.** Only vi, vim and nvim get flags that turn off swap and backup files. Other

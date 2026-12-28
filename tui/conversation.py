@@ -30,6 +30,7 @@ import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import palette  # noqa: E402
+import running  # noqa: E402
 from dock import NAME, Dock  # noqa: E402
 from features import disabled_names, load as load_features, shown_model, tui_setting  # noqa: E402
 from ipc import Hub  # noqa: E402
@@ -895,6 +896,8 @@ class Card(Block):
             out.append((f"step {ev.get('plan_step')} of the plan", Q))
         elif ev.get("off_plan"):
             out.append(("NOT in the plan you approved", W))
+        if ev.get("asked_by") == "user":
+            out.append(("a pane asked for this, not the model", A))
         plan_lines = writer_plan_lines(ev, self.state == "waiting") if k == "agent_write" else None
         if ev.get("reason") and plan_lines is None:
             out += [(ln, A if k == "plan" else Q) for ln in clean(str(ev["reason"])).split("\n")]
@@ -1205,6 +1208,8 @@ class Model:
         self.busy = False          # a turn is running
         self.busy_since = None     # monotonic timestamp when the current turn started
         self.turn_saw = False      # whether hoplon emitted any reply, proposal or notice during this turn
+        self.run_card = None       # the card of a run message that asks (a pane's), until its "ran"
+        self.run_busy = False      # busy only because of such a card, not a turn
         self.queued = []           # messages typed while busy
         self.queue_serial = 0      # the next UserMsg.qid
         self.outbox = []           # messages for hoplon
@@ -1388,13 +1393,16 @@ class Model:
                     self.actions.append(("plan_cmd", card))
             elif ev.get("kind") == "samples":
                 card.state = "shown"                    # nothing to approve: you make them, then /fixtures
-            elif ev.get("kind") == "external" and any(f.external(self, card, None) for f in self.features):
+            elif (ev.get("kind") == "external" and not ev.get("must_ask")   # hoplon says to ask you: no feature answers
+                  and any(f.external(self, card, None) for f in self.features)):
                 pass                                    # a feature answers it (a read-only call of a panel's)
             elif ev.get("kind") == "invalid":
                 card.state = "error"
                 card.detail = f"the model asked for a tool that does not exist: {ev.get('tool', '?')}"
             else:
                 self.pending.append(card)
+                if ev.get("asked_by") == "user":
+                    self.asking_run(card)
         elif t == "agent":
             if isinstance(ev.get("id"), str):
                 self.agents[ev["id"]] = dict(ev, at=time.monotonic())
@@ -1565,6 +1573,32 @@ class Model:
             for f in self.features:
                 if t in f.events:
                     f.event(self, ev)
+            if t == "ran":
+                self.run_answered(ev)
+
+    def asking_run(self, card):
+        """A run message asks you (no turn is going on, so no "done" follows): until its "ran", hoplon is busy, so
+        what you type waits in line and Ctrl-C and /stop decline it."""
+        self.run_card = card
+        if not self.busy:
+            self.busy, self.busy_since, self.run_busy = True, time.monotonic(), True
+            self.doing = "running the tool you allowed"
+
+    def run_answered(self, ev):
+        """A "ran": the card of the run that asked says how it went, and what waited goes on."""
+        card, self.run_card = self.run_card, None
+        if card:
+            if card in self.pending:
+                self.pending.remove(card)
+                card.state, card.detail = "stopped", "declined before you answered"
+            elif card.state == "accepted":
+                card.state = "error" if ev.get("error") else "done"
+                card.detail = (clean(str(ev["error"])) if ev.get("error") else
+                               f"exit {clean(str(ev.get('exit')))}; the output went to the pane that asked")
+            card.changed()
+        if self.run_busy:
+            self.busy, self.busy_since, self.run_busy, self.doing = False, None, False, None
+            self.next_queued()
 
     def take_context(self, ctx):
         """Remember where the limit came from, from a context dict (hello, done, cleared, model) or a context event.
@@ -1714,6 +1748,21 @@ class Model:
         else:
             parts.append(f"{dim}──────── ctx#[fg=default]")
         return " " + f" {dim}│#[fg=default] ".join(parts) + " "
+
+    def session_facts(self):
+        """What `hoplon-tui --list` shows of this conversation that can change: its profile, endpoint and state."""
+        h = self.hello or {}
+        if self.exited is not None:
+            state = "exited"
+        elif self.pending or self.ask:
+            state = "waiting"
+        elif self.busy:
+            state = "busy"
+        else:
+            state = "starting" if self.hello is None else "idle"
+        prof = (self.profile_state or {}).get("name") or (h.get("profile") or {}).get("name")
+        return {"profile": str(prof or ""), "endpoint": str((h.get("endpoint") or {}).get("name") or ""),
+                "state": state}
 
     def shell_title(self):
         """The shell pane's title: whether what you type there is live. A tmux format, so the host is reduced to
@@ -2180,7 +2229,8 @@ class Model:
             card.changed()
             self.send(answer(card, "result", status="declined" if not accept else "error", output=card.detail))
             return True
-        if accept and card.ev.get("kind") == "sandbox":
+        if accept and (card.ev.get("kind") == "sandbox" or
+                       card.ev.get("kind") == "finish" and (card.ev.get("test") or card.ev.get("check"))):
             card.start(self.can_stop())            # hoplon runs it as soon as it has the answer
         else:
             card.state = "accepted" if accept else "declined"
@@ -2841,6 +2891,7 @@ class App:
         self.status = None         # the sandbox part of tmux's status line, as last set
         self.container_at = 0.0    # when the shell pane's foreground was last looked at for a container
         self.header = None         # the header's information (tmux_header), as last set
+        self.facts = None          # what --list shows that changes (session_facts), as last set on the server
         self.shell_title = None    # the shell pane's title, as last set
         self.paste = None          # text of a bracketed paste in progress
         curses.curs_set(1)
@@ -2976,7 +3027,8 @@ class App:
                 lines.append([("  $ ", A), (fit(command_text(str(c.ev.get("argv", ""))).replace("\n", " "), w - 6), "")])
             if c.ev.get("kind") == "sandbox":
                 lines.append([("  $ ", A), (fit(command_text(c.ev.get("command", "")).replace("\n", "⏎"), w - 6), "")])
-                lines.append([("  The network is on: on a throwaway copy, but it could send what it reads anywhere.", R)])
+                if c.ev.get("network"):
+                    lines.append([("  The network is on: on a throwaway copy, but it could send what it reads anywhere.", R)])
             if c.ev.get("kind") == "work_plan":
                 lines.append([("  Once approved, each item is coded, tested and committed on the session's branch "
                                "without asking.", Q)])
@@ -4303,6 +4355,10 @@ class App:
             if header != self.header:
                 self.header = header
                 self.shell.tmux("set", "-g", "@hoplon_header", header)
+            facts = self.m.session_facts()
+            if facts != self.facts:
+                self.facts = facts
+                self.shell.tmux(*running.set_options(facts))
             title = self.m.shell_title()
             if title != self.shell_title:
                 self.shell_title = title
@@ -4334,6 +4390,9 @@ def arg_parser():
                     help="mount the project at its own host path inside sandboxed runs instead of /work")
     ap.add_argument("--no-panel", action="store_true", help="start without the info panel (/panel shows it)")
     ap.add_argument("--files", action="store_true", help="start with the file tree shown (/files shows or hides it)")
+    ap.add_argument("--list", action="store_true",
+                    help="list the hoplon-tui sessions running on this host and how to attach to each; starts and "
+                         "changes nothing (takes no other option)")
     ap.add_argument("--check", action="store_true", help=argparse.SUPPRESS)
     return ap
 
@@ -4341,6 +4400,10 @@ def arg_parser():
 def parse_args(argv):
     ap = arg_parser()
     args = ap.parse_args(argv)
+    if args.list:
+        plain = vars(ap.parse_args([]))
+        if any(v != plain[k] for k, v in vars(args).items() if k not in ("list", "check")):
+            ap.error("--list only lists what is running: it takes no option that starts a conversation")
     if args.no_save and args.session:
         ap.error("--no-save and -S can't go together: -S keeps the conversation in that session")
     if args.session is not None and not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", args.session):
@@ -4388,6 +4451,11 @@ def fresh_session(where, pick=None):
 
 def main(argv):
     args = parse_args(argv)
+    if args.list:
+        if args.check:                        # the launcher lists, before anything starts
+            print("list=1")
+            return 0
+        return running.main(["list"])
     if args.check:
         save = not args.no_save and (args.session or tui_setting("save_sessions", True, bool))
         if save:                  # the conversation is kept in a session, so it can be resumed
@@ -4395,6 +4463,7 @@ def main(argv):
             if not args.session:
                 args.session = fresh_session(where)
                 print(f"new_session={args.session}")
+            print(f"session={args.session}")
             print(f"session_file={os.path.join(where, args.session + '.json')}")
         return 0
     locale.setlocale(locale.LC_ALL, "")

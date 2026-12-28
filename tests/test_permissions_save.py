@@ -615,8 +615,7 @@ class TestFirstTimeFromHoplon(FromHoplon):
         self.project(self.PLAIN)
         with FakeAPI([reply("ok")]) as api:
             g = self.start(api)
-            g.p.stdin.close()
-            g.p.wait(timeout=60)
+            g.close()       # reads what it prints: unread, a full pipe would keep it from ending
         self.assertEqual(self.keys(), [])
 
     def test_unanswered_it_changes_nothing(self):

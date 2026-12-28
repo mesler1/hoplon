@@ -2,6 +2,7 @@
 that logs what it was given. Run: python3 -m unittest discover -s tests"""
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -11,6 +12,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
+
+from test_hoplon import G  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -28,6 +31,18 @@ exit 0
 """
 
 
+def scratch_base():
+    """A folder for the sandbox tests' temporary trees. Not under /tmp: sandbox/run never mounts from there. The
+    checkout; inside "sandbox/run tests", where that is read-only, /work; else your cache folder."""
+    never = ("/tmp", "/var/tmp", "/run", "/dev", os.path.realpath(os.environ.get("XDG_RUNTIME_DIR") or "/run"))
+    for d in (ROOT, "/work", os.path.join(os.path.expanduser("~"), ".cache")):
+        real = os.path.realpath(d)
+        if (os.path.isdir(real) and os.access(real, os.W_OK) and not any(c in real for c in " \t,:")
+                and not any(real == n or real.startswith(n + "/") for n in never)):
+            return real
+    raise unittest.SkipTest("no writable folder outside /tmp for the sandbox tests")
+
+
 def write(path, text, mode=0o755):
     with open(path, "w") as f:
         f.write(text)
@@ -36,7 +51,7 @@ def write(path, text, mode=0o755):
 
 class SandboxCase(unittest.TestCase):
     def setUp(self):
-        self._td = tempfile.TemporaryDirectory()
+        self._td = tempfile.TemporaryDirectory(prefix=".hoplon-test-", dir=scratch_base())
         self.addCleanup(self._td.cleanup)
         self.tmp = os.path.realpath(self._td.name)
         self.bin = self.p("fakebin")
@@ -61,7 +76,8 @@ class SandboxCase(unittest.TestCase):
     def run_sandbox(self, *args, mode="selfcheck", env=None, log_vars=""):
         e = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], HOME=self.home,
                  HOPLON_SANDBOX_STATE=self.state, FAKE_LOG=self.log, FAKE_LOG_VARS=log_vars)
-        for k in ("HOPLON_SANDBOX_HOOKS", "HOPLON_SANDBOX_RO", "HOPLON_KEY_ENV"):
+        for k in ("HOPLON_SANDBOX_HOOKS", "HOPLON_SANDBOX_RO", "HOPLON_KEY_ENV", "XDG_CONFIG_HOME", "XDG_STATE_HOME",
+                  "XDG_RUNTIME_DIR"):
             e.pop(k, None)
         e.update(env or {})
         return subprocess.run(["bash", RUN, mode, *args], env=e, capture_output=True, text=True, timeout=60)
@@ -302,6 +318,148 @@ class TestRoRequests(SandboxCase):
         self.assertIn(f"{d}:{d}:ro", args)
 
 
+class TestPrivateFolders(SandboxCase):
+    def mounted(self, args, d):
+        return f"{d}:{d}:ro" in args
+
+    def test_a_hook_cannot_mount_anything_in_your_home(self):
+        d = self.tree("home/modules/gcc")
+        link = self.p("way-in")
+        os.symlink(d, link)
+        self.hook("a", [f"ro {d}", f"ro {link}"])
+        r = self.run_sandbox()
+        args, _ = self.ok(r)
+        self.assertFalse(self.mounted(args, d))
+        self.assertIn(f"skipped ro {d} (is in your home directory)", r.stderr)
+        self.assertIn(f"skipped ro {link} (is in your home directory)", r.stderr)
+
+    def test_you_can_mount_an_ordinary_folder_in_your_home(self):
+        d = self.tree("home/opt/python-3.12")
+        args, _ = self.ok(self.run_sandbox(env={"HOPLON_SANDBOX_RO": d}))
+        self.assertTrue(self.mounted(args, d))
+
+    def test_private_folders_are_never_mounted(self):
+        places = [".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store", ".config/gcloud",
+                  ".config/hoplon", ".local/state/hoplon", ".local/share/hoplon-sandbox"]
+        for rel in places:
+            self.tree("home/" + rel + "/sub")
+        asked = [os.path.join(self.home, rel) for rel in places]
+        asked += [a + "/sub" for a in asked]                                    # in one
+        asked += [os.path.join(self.home, r) for r in (".config", ".local", ".local/share")]   # containing one
+        for d in asked:
+            with self.subTest(d=d):
+                self.refused(self.run_sandbox(env={"HOPLON_SANDBOX_RO": d}), "which is private")
+
+    def test_private_folders_that_do_not_exist_yet_still_count(self):
+        d = self.tree("home/.config")
+        self.refused(self.run_sandbox(env={"HOPLON_SANDBOX_RO": d}), "which is private")
+
+    def test_moved_config_state_and_sandbox_folders(self):
+        cfg, st = self.tree("elsewhere/cfg/hoplon"), self.tree("other/state/hoplon")
+        env = {"XDG_CONFIG_HOME": os.path.dirname(cfg), "XDG_STATE_HOME": os.path.dirname(st)}
+        for d in (cfg, os.path.dirname(cfg), st, os.path.dirname(st), self.state):
+            with self.subTest(d=d):
+                self.refused(self.run_sandbox(env=dict(env, HOPLON_SANDBOX_RO=d)), "which is private")
+        self.hook("a", [f"ro {cfg}"])
+        r = self.run_sandbox(env=env)
+        args, _ = self.ok(r)
+        self.assertFalse(self.mounted(args, cfg))
+
+    def test_a_link_to_a_private_folder_does_not_get_around_it(self):
+        keys = self.tree("keys/ssh")
+        os.symlink(keys, os.path.join(self.home, ".ssh"))
+        link = self.p("innocent")
+        os.symlink(keys, link)
+        for d in (keys, self.p("keys"), link):
+            with self.subTest(d=d):
+                self.refused(self.run_sandbox(env={"HOPLON_SANDBOX_RO": d}), "which is private")
+        self.hook("a", [f"ro {link}"])
+        args, _ = self.ok(self.run_sandbox())
+        self.assertFalse(self.mounted(args, keys))
+
+    def test_the_list_is_coding_modes_list(self):
+        with open(RUN) as f:
+            m = re.search(r"^private_under_home=\(([^)]*)\)$", f.read(), re.M)
+        self.assertEqual(tuple(m.group(1).split()), G.CODING_REFUSED_UNDER_HOME)
+
+
+class TestSocketPlaces(SandboxCase):
+    def check(self, d, env=None, why="is under"):
+        env = env or {}
+        self.refused(self.run_sandbox(env=dict(env, HOPLON_SANDBOX_RO=d)), why)
+        self.hook("a", [f"ro {d}"])
+        r = self.run_sandbox(env=env)
+        args, _ = self.ok(r)
+        self.assertFalse([a for a in args if a.startswith(os.path.realpath(d) + ":")], args)
+        self.assertIn(f"skipped ro {d} ({why}", r.stderr)
+        os.remove(os.path.join(self.hooks, "a"))
+        os.remove(self.log)
+
+    def test_folders_under_tmp_are_never_mounted(self):
+        for top in [t for t in ("/tmp", "/var/tmp") if os.access(t, os.W_OK)]:   # no /var/tmp inside a sandbox
+            with self.subTest(top=top):
+                d = tempfile.mkdtemp(dir=top)
+                self.addCleanup(shutil.rmtree, d)
+                self.check(d, why=f"is under {top}")
+                link = self.p("to-" + top.replace("/", ""))
+                os.symlink(d, link)
+                self.check(link, why=f"is under {top}")
+
+    def test_the_runtime_directory_wherever_it_is(self):
+        rt = self.tree("run-me/sub")
+        rt = os.path.dirname(rt)
+        link = self.p("rt-link")
+        os.symlink(rt, link)
+        for named in (rt, link):
+            for d in (rt, os.path.join(rt, "sub")):
+                with self.subTest(named=named, d=d):
+                    self.check(d, {"XDG_RUNTIME_DIR": named}, "is, is in or contains $XDG_RUNTIME_DIR")
+        deep = self.tree("outer/inner/rt")
+        self.check(self.p("outer"), {"XDG_RUNTIME_DIR": deep}, "is, is in or contains $XDG_RUNTIME_DIR")
+
+    def test_var_run(self):
+        if not os.path.isdir("/var/run"):
+            self.skipTest("no /var/run here")
+        self.refused(self.run_sandbox(env={"HOPLON_SANDBOX_RO": "/var/run"}), "the sandbox's own /run")
+
+
+class TestFoldersAbove(SandboxCase):
+    """Nobody else may be able to replace a folder above the hooks or a linked hook's target."""
+
+    def test_a_folder_above_the_hooks_directory(self):
+        hooks = self.tree("shared/mine/hooks")
+        self.hook("a", [], directory=hooks)
+        env = {"HOPLON_SANDBOX_HOOKS": hooks}
+        os.chmod(self.p("shared"), 0o777)
+        self.refused(self.run_sandbox(env=env), f"{self.p('shared')} can be changed by another user")
+        os.chmod(self.p("shared"), 0o1777)             # sticky, like /tmp: only you can replace what is yours
+        self.ok(self.run_sandbox(env=env))
+
+    def test_a_folder_above_a_linked_hooks_target(self):
+        real = self.tree("shared/mine")
+        target = self.hook("real", [], directory=real)
+        os.symlink(target, os.path.join(self.hooks, "a"))
+        os.chmod(self.p("shared"), 0o777)
+        self.refused(self.run_sandbox(), f"hook a: {self.p('shared')} can be changed by another user")
+        os.chmod(self.p("shared"), 0o755)
+        self.ok(self.run_sandbox())
+
+    def test_the_folder_holding_a_linked_hooks_directory(self):
+        real = self.tree("mine/hooks")
+        link = os.path.join(self.tree("shared"), "hooks")
+        os.symlink(real, link)
+        os.chmod(self.p("shared"), 0o777)
+        self.refused(self.run_sandbox(env={"HOPLON_SANDBOX_HOOKS": link}), "can be changed by another user")
+
+    def test_the_check_is_hoplon_tuis(self):
+        def functions(path):
+            with open(path) as f:
+                text = f.read()
+            return [re.search(r"^%s\(\) \{\n.*?^\}\n" % name, text, re.M | re.S).group(0)
+                    for name in ("own_group", "trusted")]
+        self.assertEqual(functions(RUN), functions(os.path.join(ROOT, "tui", "hoplon-tui")))
+
+
 class TestPathRequests(SandboxCase):
     def setUp(self):
         super().setUp()
@@ -399,6 +557,40 @@ class TestRefusedNames(SandboxCase):
             with self.subTest(line=line):
                 self.check(line)
 
+    def test_names_that_change_how_things_start_are_refused(self):
+        names = ("PROMPT_COMMAND PS0 PS1 PS4 CDPATH GLOBIGNORE BASH_ENV BASHOPTS SHELLOPTS ENV IFS INPUTRC ZDOTDIR "
+                 "PYTHONSTARTUP PYTHONHOME PERL5OPT PERL5DB RUBYOPT NODE_OPTIONS JAVA_TOOL_OPTIONS LUA_INIT "
+                 "GCONV_PATH GLIBC_TUNABLES LOCPATH OPENSSL_CONF GIT_DIR GIT_SSH_COMMAND GIT_CONFIG_COUNT "
+                 "http_proxy HTTPS_PROXY all_proxy no_proxy XDG_RUNTIME_DIR HOPLON_WHERE HOPLON_SANDBOX_WORK_HOST "
+                 "HOPLON_SANDBOX_NET HOPLON_MODULE_ROOTS").split()
+        for name in names:
+            for verb in ("env", "path"):
+                with self.subTest(line=f"{verb} {name}"):
+                    r = self.check(f"{verb} {name}", {name: "/usr/bin"})
+                    self.assertIn(name, r.stderr)
+
+    def test_search_paths_are_refused_unfiltered(self):
+        for name in ("PERL5LIB", "PERLLIB", "RUBYLIB", "NODE_PATH", "CLASSPATH"):
+            with self.subTest(name=name):
+                self.assertIn("search paths go through 'path'", self.check(f"env {name}").stderr)
+
+    def test_search_paths_still_go_through_path(self):
+        names = ["PATH", "PYTHONPATH", "LD_LIBRARY_PATH", "PERL5LIB"]
+        self.hook("a", [f"path {n}" for n in names])
+        usr = os.path.realpath("/usr/bin")
+        env = {n: usr for n in names}
+        env["PATH"] = self.bin + os.pathsep + usr       # the launcher still finds the fake podman
+        args, _ = self.ok(self.run_sandbox(env=env))
+        for n in names:
+            self.assertEqual(args[args.index(n) - 1], "-e")
+
+    def test_site_variables_still_pass(self):
+        names = ["EBROOTGCC", "MKLROOT", "I_MPI_ROOT", "LM_LICENSE_FILE", "OMP_NUM_THREADS", "CUDA_VISIBLE_DEVICES"]
+        self.hook("a", [f"env {n}" for n in names])
+        args, _ = self.ok(self.run_sandbox(env={n: "1" for n in names}))
+        for n in names:
+            self.assertIn(n, args)
+
     def test_names_are_refused_even_when_the_variable_is_unset(self):
         r = self.check("env LD_PRELOAD")
         self.assertIn("LD_PRELOAD", r.stderr)
@@ -423,10 +615,10 @@ class TestEnvRequests(SandboxCase):
         self.assertIn("env EBROOTGCC MKLROOT", r.stderr)
 
     def test_unset_variable_is_skipped_quietly(self):
-        self.hook("a", ["env HOPLON_TEST_NEVER_SET"])     # a name no real environment has
+        self.hook("a", ["env XYZZY_TEST_NEVER_SET"])     # a name no real environment has
         r = self.run_sandbox()
         args, _ = self.ok(r)
-        self.assertNotIn("HOPLON_TEST_NEVER_SET", args)
+        self.assertNotIn("XYZZY_TEST_NEVER_SET", args)
         self.assertNotIn("skipped", r.stderr)
 
     def test_hooks_apply_in_every_mode(self):

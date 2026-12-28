@@ -4,6 +4,8 @@ marked as taking them, kept out of compaction and the trace. Run: python3 -m uni
 import json
 import os
 import struct
+import subprocess
+import threading
 import sys
 import unittest
 import zlib
@@ -155,6 +157,61 @@ class TestEngine(Tmp):
         with self.assertRaises(G.HoplonError) as e:
             eng.attach_image(self.img, "test")
         self.assertIn('"vision": true', str(e.exception))
+
+
+class TestAttachOnlyRegularFiles(Tmp):
+    def test_a_named_pipe_or_a_folder_is_refused_without_waiting(self):
+        fifo = self.path("pipe")
+        os.mkfifo(fifo)
+        os.mkdir(self.path("folder"))
+        repl = G.Repl.__new__(G.Repl)          # do_attach refuses before it uses anything of the session
+        for path in (fifo, self.path("folder")):
+            got = []
+
+            def attach():
+                try:
+                    repl.do_attach(path)
+                except G.HoplonError as e:
+                    got.append(str(e))
+            t = threading.Thread(target=attach, daemon=True)
+            t.start()
+            t.join(5)
+            if t.is_alive():                                   # let the blocked open go before failing
+                os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+                self.fail(f"attaching {path} waited")
+            self.assertEqual(got, [f"{path} is not a regular file"])
+
+    def test_a_message_to_attach_one_is_refused_too(self):
+        root = self.path("run")
+        with FakeAPI([]) as api:
+            home, ep = make_home(root, api.url, vision=True)
+            bless_path(home, ep)
+            wd = os.path.join(root, "wd")
+            os.makedirs(os.path.join(wd, "folder"))
+            os.mkfifo(os.path.join(wd, "pipe"))
+            g = Proc(home, wd, ["-e", "test"])
+            g.until("hello")
+            for name in ("pipe", "folder"):
+                g.send({"type": "attach_image", "path": name})
+                self.assertIn("not a regular file", g.until("error", "image_attached").get("message", ""))
+            g.close()
+
+    def test_f_still_reads_a_pipe(self):
+        """hoplon -f <(command): the file named is a pipe, and is read."""
+        root = self.path("run")
+        r, w = os.pipe()
+        os.write(w, b"from a command\n")
+        os.close(w)
+        self.addCleanup(os.close, r)
+        with FakeAPI([reply("seen")]) as api:
+            home, ep = make_home(root, api.url)
+            bless_path(home, ep)
+            env = dict(os.environ, XDG_CONFIG_HOME=os.path.dirname(home))
+            done = subprocess.run([sys.executable, G.__file__, "-e", "test", "-f", f"/dev/fd/{r}", "what is it?"],
+                                  cwd=root, env=env, pass_fds=(r,), stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("from a command", api.requests[0]["body"]["messages"][-1]["content"])
 
 
 class TestAttachEndToEnd(Tmp):

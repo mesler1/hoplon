@@ -15,6 +15,7 @@ import datetime
 import difflib
 import email.utils
 import errno
+import fcntl
 import fnmatch
 import glob
 import hashlib
@@ -43,7 +44,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-RELEASE = "4.2.0"
+RELEASE = "4.2.1"
 
 
 def full_version(build):
@@ -142,6 +143,7 @@ RETRY_429_DEFAULT = 2          # base backoff seconds when Retry-After is absent
 DEFAULT_MIN_INTERVAL = 1.0     # default minimum seconds between requests to remote (non-loopback) endpoints
 MIN_INTERVAL_MAX = 300         # maximum allowed min_interval in seconds (0 turns pacing off)
 AUDIT_MAX_BYTES = 10 * 1024 * 1024   # rotate audit.log -> audit.log.1 at 10 MiB
+AUDIT_LOCK_SECONDS = 0.25      # longest a record waits for audit.log's lock before it is written without it
 AUDIT_PAGE_DEFAULT = 500       # entries per JSON audit page
 AUDIT_PAGE_MAX = 2000
 LOG_QUERY_CAP = 16384          # max characters returned by hoplon_log
@@ -518,8 +520,6 @@ _CODE_POINTER = re.compile(r"[-_.](?:env|var|file|path|store)$")
 # api_key=<key>, secret: xxxxxxxx. (A <...> holds a name: <Tr0ub4dor&3> still counts.)
 _CODE_PLACEHOLDER = re.compile(r"(?i)^(?:(?:my|your)[-_](?:[a-z]+[-_]){0,3}(?:token|key|secret|password|pass)"
                                r"|<[A-Za-z][\w-]*>|[x*]{4,}|[\w-]{0,12}(?:\.\.\.|\u2026))[`'\"),;]*$")   # and sk-...
-# Words of a sentence: a quoted value with spaces that holds one is a message (password_hint = "Enter your password",
-# "not_secret": "they hold none"), not a passphrase ("abc def ghi jkl", "correct horse battery staple").
 _CODE_FILE_NAME = re.compile(r"[\w./-]*\w\.(?:txt|json|jsonl|ya?ml|toml|ini|cfg|conf|md|py|js|ts|sh|pem|key|crt|"
                              r"env|log|csv|html?)")
 # Beside a name with token in it (not a key's or secret's), a quoted special token or words with no digit: a language
@@ -531,6 +531,22 @@ _CODE_NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:e-?\d+)?[,;)}\]]*")
 _CODE_VERSION = re.compile(r"[\^~<>=v ]*\d+(?:\.[\dx*]+)+(?:[-+][\w.]+)?")
 _PROSE_WORDS = frozenset("the a an and or of to in on for with is are was it its they them this that these be not no "
                          "by as at from your you if when would can will has have here there what which".split())
+# A quoted value with spaces is a message (password_hint = "Enter your password") only when every part of it is one a
+# message is written with (_is_message) and one is a common word (_PROSE_WORDS). A plain word is letters of any
+# alphabet, joined by an apostrophe, hyphen or slash, with quotes, brackets and sentence punctuation around it. Messages
+# also hold numbers ("at least 8"), "8-character" and "UTF-8", names of settings (api_key, API_KEY), format
+# placeholders (%s, {name}, ${VAR}), paths, file names and URLs. Other mixes of letters and digits, and punctuation
+# inside a word, are none of these.
+_MESSAGE_ESCAPE = re.compile(r"""\\[ntr"']""")
+_MESSAGE_PLACEHOLDER = re.compile(r"%(?:\([A-Za-z_]+\))?[-#+]*\d*(?:\.\d+)?[sdrifx%]"
+                                  r"|\$\{[A-Za-z_]\w*\}|\$(?:[A-Z_]+|\d)"
+                                  r"|\{(?:[A-Za-z_][\w.]*|\d)?(?:![rsa])?(?::[\w.<>^,+-]{0,12})?\}")
+_MESSAGE_PATH = re.compile(r"https?://[^\s@]+|(?:~|\.\.?)?(?:/[A-Za-z._-]+)+/?|[A-Za-z._-]+(?:/[A-Za-z._-]+)*/")
+_MESSAGE_OPENERS = "\"'`([{<*_\u00ab\u201c\u2018\u201e\u00bf\u00a1-"
+_MESSAGE_CLOSERS = "\"'`)]}>*_.,;:!?-\u00bb\u201d\u2019\u2026\u3002"
+_MESSAGE_SIGNS = frozenset("- -- & / + = == != <= >= -> => | # ~ \u2013 \u2014 \u00b7 \u2022 \u2192".split())
+_MESSAGE_NUMBER = re.compile(r"[#~$+-]?\d{1,6}(?:[.,:/-]\d{1,6})*%?|\d{1,4}(?:-[A-Za-z]+)+|[A-Z]{2,}-\d{1,4}")
+_MESSAGE_NAME = re.compile(r"[a-z]+(?:_[a-z]+)+|[A-Z]+(?:_[A-Z]+)+|[A-Za-z](?:\.[A-Za-z])+|\.[a-z]+")   # also e.g and .env
 # A string literal later in a statement whose value was excused as code: in a fallback (|| 'x', ?? "x", or "x"), a
 # later argument (getenv("NAME", "x"), sign(payload, "x")), or the argument of a call that isn't a lookup
 # (String::from("x"), Some("x")), it is a value the code uses, and can be the secret itself. A lookup's key, an
@@ -572,6 +588,27 @@ def _literal_in_statement(rest):
     return False
 
 
+def _is_plain_word(core):
+    """Letters (of any alphabet, with their marks), in parts joined by an apostrophe, hyphen or slash; "file(s")."""
+    core = core[:-2] if core.endswith("(s") else core
+    parts = core.replace("\u2019", "'").replace("/", "-").replace("'", "-").split("-")
+    return all(p and all(unicodedata.category(c)[0] in "LM" for c in p) for p in parts)
+
+
+def _is_message(value):
+    """Is every part of this quoted value one a message is written with (see _MESSAGE_PLACEHOLDER)? An escape such
+    as \\n counts as a space, and a last backslash is an escaped quote that ended the value early."""
+    for token in _MESSAGE_ESCAPE.sub(" ", value).rstrip("\\").split():
+        token = _MESSAGE_PLACEHOLDER.sub("", token)
+        core = token.lstrip(_MESSAGE_OPENERS).rstrip(_MESSAGE_CLOSERS)
+        if not core or token in _MESSAGE_SIGNS or _is_plain_word(core):
+            continue
+        if not any(rx.fullmatch(t) for t in (core, token.rstrip(_MESSAGE_CLOSERS))
+                   for rx in (_MESSAGE_NUMBER, _MESSAGE_NAME, _MESSAGE_PATH, _CODE_FILE_NAME)):
+            return False
+    return True
+
+
 def _code_stand_in(name, value, next_ch):
     """An unquoted value that is a type, a non-string literal, a run-time reference, a placeholder (sk-...), a
     JavaScript template, a call with a string argument, or a number or name beside a name that counts tokens
@@ -607,7 +644,8 @@ def _code_not_secret(m):
             else _CODE_MEASURE.search(name) and _CODE_NUMBER.fullmatch(value)):
         return True             # a model's token or a name for one ("<|im_end|>", "[PAD]", "image_token_index"), or
                                 # a number beside one ("final_token_p95_ms": 400.2)
-    if any(c.isspace() for c in value) and not _PROSE_WORDS.isdisjoint(re.findall(r"[a-z]+", value.lower())):
+    if any(c.isspace() for c in value) and not _PROSE_WORDS.isdisjoint(re.findall(r"[a-z]+", value.lower())) \
+            and _is_message(value):
         return True             # a quoted sentence: a message, not a passphrase
     if prefix.endswith(("'", '"')):
         return False
@@ -640,12 +678,25 @@ def is_code(path):
     return bool(path) and os.path.splitext(str(path))[1].lower() in CODE_SUFFIXES
 
 
+KEY_MATCH_MIN = 8       # characters: a shorter endpoint key is not looked for, or masked, by its value
+
+
+def match_values(values):
+    """The values long enough to be looked for by value (KEY_MATCH_MIN), longest first, each once."""
+    return sorted({v for v in values if isinstance(v, str) and len(v) >= KEY_MATCH_MIN}, key=len, reverse=True)
+
+
+def holds_value(text, values):
+    """Does text hold one of the values that are looked for by value (match_values)?"""
+    return any(v in text for v in match_values(values))
+
+
 def redact(text, secrets=(), code=False):
     """Mask exact secret values, then common secret patterns. Returns (text, {kind: count}).
-    Values under 8 characters are not masked by value. code: the text is a source file (is_code), where only a
+    Values under KEY_MATCH_MIN characters are not masked by value. code: the text is a source file (is_code), where only a
     quoted value beside a secret's name counts; every other pattern applies as everywhere."""
     counts = {}
-    for value in sorted({v for v in secrets if isinstance(v, str) and len(v) >= 8}, key=len, reverse=True):
+    for value in match_values(secrets):
         if value in text:
             counts["endpoint key"] = counts.get("endpoint key", 0) + text.count(value)
             text = text.replace(value, "[REDACTED endpoint key]")
@@ -793,31 +844,86 @@ def parse_iso_ts(ts):
         return None
 
 
+UNLOGGED = "the audit log can't be written"     # why a rule's approval doesn't stand; the model may be told this much
+
+
 class Audit:
     def __init__(self, path):
         self.path = path
+        self.out = False      # the last record couldn't be written: said once, until one is written again
+        self.notify = lambda msg: eprint(f"hoplon: {one_line(msg)[0]}")     # an Engine gives its front end's notice
+
+    @staticmethod
+    def _lock(fd, deadline):
+        """Lock the open log, trying until deadline. True: locked. False: held elsewhere all that time. None: this
+        file system has no locks."""
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.005)
+            except OSError:
+                return None
 
     def _rotate(self):
         try:
-            st = os.lstat(self.path)
-            if stat.S_ISREG(st.st_mode) and st.st_size >= AUDIT_MAX_BYTES:
-                os.replace(self.path, self.path + ".1")
+            os.replace(self.path, self.path + ".1")
+            return True
         except OSError:
-            pass
+            return False
+
+    def _open(self):
+        """The log, opened to append, after rotating it if it is full. The holder of the lock on the file the path
+        names rotates it and writes its record under that lock. While another holds it past the deadline, the record
+        is appended and the next one rotates. A file system with no locks still rotates."""
+        deadline = time.monotonic() + AUDIT_LOCK_SECONDS
+        rotated = False
+        while True:
+            fd = open_state_file(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+            try:
+                if self._lock(fd, deadline) is False:
+                    return fd
+                # Look again just before renaming: is the path still this file, and is it still full? With no locks,
+                # another writer could rotate in the instant between this look and the rename.
+                try:
+                    there = os.lstat(self.path)
+                except FileNotFoundError:
+                    there = None
+                if there and os.path.samestat(os.fstat(fd), there):
+                    if rotated or there.st_size < AUDIT_MAX_BYTES or not self._rotate():
+                        return fd
+                    rotated = True
+                elif time.monotonic() >= deadline:
+                    return fd
+            except BaseException:
+                os.close(fd)
+                raise
+            os.close(fd)     # rotated, here or by another hoplon: open the file the path names now
 
     def log(self, event, **fields):
+        """Append one record. True if it was written, or the log is off (no path); False if it couldn't be. The
+        first failure says so, and so does the first record written after one."""
         if not self.path:
-            return
+            return True
         rec = {"ts": now(), "event": event, "pid": os.getpid()}
         rec.update(fields)
         try:
             ensure_dir(os.path.dirname(self.path))
-            self._rotate()
-            fd = open_state_file(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
-            with os.fdopen(fd, "a", encoding="utf-8") as f:
+            with os.fdopen(self._open(), "a", encoding="utf-8") as f:     # closing it releases the lock
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         except (OSError, HoplonError) as e:
-            eprint(f"hoplon: warning: cannot write audit log: {e}")
+            if not self.out:
+                self.out = True
+                self.notify(f"{UNLOGGED} ({e}), so hoplon asks each time until it can be, and refuses where nobody "
+                            "can answer")
+            return False
+        if self.out:
+            self.out = False
+            self.notify("the audit log can be written again")
+        return True
 
     def records(self):
         """Read audit entries from the rotated copy (if any) and current log, oldest first."""
@@ -844,8 +950,8 @@ class Audit:
 
     @staticmethod
     def _redact_obj(obj, values=(), depth=0):
-        if depth > 12:
-            return obj
+        if depth > 12:      # too deep to mask, so not sent at all
+            return "[truncated]"
         if isinstance(obj, str):
             return redact(obj, values)[0]
         if isinstance(obj, list):

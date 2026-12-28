@@ -251,6 +251,78 @@ class TestSourceFiles(unittest.TestCase):
             self.assertEqual(sorted(files), [".envrc", "b.ts", "c.yml"])
 
 
+class TestQuotedSentences(unittest.TestCase):
+    """A quoted value with spaces is excused as a message only when every part of it is one a message is written
+    with. Made-up secrets."""
+    SECRET = "Tr0ub4dor in the 9 vaults!x"
+    LINE = f'password = "{SECRET}"'
+    MASKED = 'password = "[REDACTED]"'
+
+    def test_redact_and_looks_secret(self):
+        self.assertEqual(G.redact(self.LINE), (self.MASKED, {"secret assignment": 1}))
+        self.assertTrue(G.looks_secret(self.LINE))
+        for path in (".env", "a.py", "a.ts", "README.md"):
+            self.assertTrue(G.looks_secret(self.LINE, path), path)
+        self.assertEqual(G.redact(self.LINE, code=True)[0], self.MASKED)
+
+    def test_memory_and_the_audit_page(self):
+        self.assertTrue(G.memory_has_secret(self.LINE))
+        with tempfile.TemporaryDirectory() as d:
+            audit = G.Audit(os.path.join(d, "audit.log"))
+            audit.log("note", note=self.LINE)
+            entry, = audit.page(scope="all")["entries"]
+            self.assertEqual(entry["note"], self.MASKED)
+
+    def test_an_attachment_and_a_tools_result(self):
+        ui = G.JsonUI(io.StringIO(), io.StringIO())
+        ui.queue_attach({"text": self.LINE, "label": "env"})
+        self.assertIn(self.MASKED, ui.queue[0][1])
+        self.assertNotIn(self.SECRET, ui.queue[0][1])
+        with tempfile.TemporaryDirectory() as d:
+            eng = types.SimpleNamespace(audit=G.Audit(os.path.join(d, "audit.log")), secrets=lambda: [])
+            p = G.Proposal("e1", "external", "tc1", tool="job_details", args={})
+            p.decision, p.result = "ok", self.LINE
+            out = G.Engine.perform(eng, p)
+            self.assertIn(self.MASKED, out)
+            self.assertNotIn(self.SECRET, out)
+
+    def test_the_sandbox_hides_the_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("conf.yml", "a.py"):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(self.LINE + "\n")
+            box = G.Sandbox.__new__(G.Sandbox)
+            box.root, box.read_only, box.cache, box.excused = d, [], {}, lambda: set()
+            files, _ = box.masks()
+            self.assertEqual(sorted(files), ["a.py", "conf.yml"])
+
+    def test_one_common_word_does_not_excuse_the_rest(self):
+        for value in (
+                "the pa55word", "open the d00r", "Xk9#mQ2 is it", "correct horse for h4rse", "my cat is Fl!ffy",
+                "the blue$sky", "a horse;battery staple", "this is pa@ss", "the key=value9 one", "not so.Fast_9x",
+                "it was 12345678901 then", "the {Zq#7} of it", "look at /aB3/x9Q now", "the vault! opens?now"):
+            text = f'password = "{value}"'
+            self.assertEqual(G.redact(text), (self.MASKED, {"secret assignment": 1}), text)
+
+    def test_ordinary_messages_are_not_taken_for_a_secret(self):
+        for message in (
+                "Enter your password", "Password must be at least 8 characters.", "The token has expired: ",
+                "Your passwords don't match!", "Loading the secret from the vault...", "Re-enter the password, please",
+                "Type 'yes' to confirm (y/n)?", "No password given for %s", "The token {name!r} was not found",
+                "Set ${API_KEY} in your environment", "api_key and API_SECRET are not set",
+                "Could not read ~/.config/app/token from disk", "See https://example.com/docs/keys for help",
+                "The file(s) in src/ and .env are skipped", "Use an 8-character UTF-8 string, e.g. a word",
+                "Mot de passe oublié ? Cliquez on «Aide»", "Пароль is required — try again", "That is the wrong password\\n",
+                "You're 100% sure this is it?"):
+            text = f'password_hint = "{message}"'
+            self.assertEqual(G.redact(text), (text, {}), text)
+
+    def test_a_passphrase_of_plain_words_is_the_documented_limit(self):
+        text = 'passphrase = "the horse ate a battery and a staple"'
+        self.assertEqual(G.redact(text), (text, {}))
+        self.assertFalse(G.looks_secret(text))
+
+
 class TestEndpointKey(unittest.TestCase):
     def test_masked_under_an_unknown_variable_name(self):
         text = f"HPC_LLM_CRED={KEY}\nagain {KEY}"

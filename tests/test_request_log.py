@@ -2,11 +2,13 @@
 
 import datetime
 import email.utils
+import fcntl
 import http.server
 import io
 import json
 import os
 import socketserver
+import subprocess
 import sys
 import tempfile
 import threading
@@ -17,7 +19,7 @@ import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_coding_guard import Guard, Ui  # noqa: E402
-from test_hoplon import G  # noqa: E402
+from test_hoplon import G, SCRIPT, Tmp  # noqa: E402
 
 TUI_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tui")
 if TUI_DIR not in sys.path:
@@ -233,6 +235,150 @@ class TestRequestLogging(Guard):
         self.assertGreaterEqual(len(recs), 2)
         ms_vals = [r["ms"] for r in recs if r.get("event") == "request"]
         self.assertEqual(ms_vals, sorted(ms_vals))
+
+
+# One hoplon writing to a shared audit log: load it, say so, wait for the word, then log.
+WRITER = """
+import importlib.machinery, importlib.util, os, sys, time
+script, path, cap, who, count = sys.argv[1:]
+loader = importlib.machinery.SourceFileLoader("hoplon_mod", script)
+G = importlib.util.module_from_spec(importlib.util.spec_from_loader("hoplon_mod", loader))
+loader.exec_module(G)
+G.AUDIT_MAX_BYTES, G.AUDIT_LOCK_SECONDS = int(cap), 30
+replace = os.replace
+os.replace = lambda src, dst: (time.sleep(0.05), replace(src, dst))     # a slow rename: writers overlap
+print("ready", flush=True)
+sys.stdin.readline()
+for n in range(int(count)):
+    G.Audit(path).log("request", who=int(who), n=n, pad="x" * 200)
+"""
+
+
+class TestAuditSharedLog(Tmp):
+    """Several hoplons may write one audit log."""
+
+    def setUp(self):
+        super().setUp()
+        self.log = self.path("audit.log")
+        self.audit = G.Audit(self.log)
+
+    def events(self, *paths):
+        out = []
+        for p in paths:
+            with open(p, encoding="utf-8") as f:
+                out += [json.loads(ln)["event"] for ln in f]
+        return out
+
+    def fill(self, count=14):
+        """Write count records and return a size cap that the log has just reached."""
+        for i in range(count):
+            self.audit.log(f"old{i}")
+        return os.path.getsize(self.log)
+
+    def test_a_second_writer_cannot_rotate_while_the_first_is_rotating(self):
+        cap = self.fill()
+        paused, go, replace = threading.Event(), threading.Event(), os.replace
+
+        def slow_replace(src, dst):          # the first writer stops between its size check and its rename
+            if threading.current_thread().name == "first":
+                paused.set()
+                go.wait(10)
+            replace(src, dst)
+
+        with mock.patch.object(G, "AUDIT_MAX_BYTES", cap), mock.patch.object(G.os, "replace", slow_replace), \
+                mock.patch.object(G, "AUDIT_LOCK_SECONDS", 10, create=True):
+            first = threading.Thread(target=self.audit.log, args=("first",), name="first")
+            second = threading.Thread(target=G.Audit(self.log).log, args=("second",))
+            first.start()
+            self.assertTrue(paused.wait(5))
+            second.start()
+            second.join(0.3)                 # long enough to finish, if nothing made it wait
+            go.set()
+            first.join(5)
+            second.join(5)
+        self.assertEqual(self.events(self.log + ".1"), [f"old{i}" for i in range(14)])
+        self.assertEqual(sorted(self.events(self.log)), ["first", "second"])
+
+    def test_processes_writing_across_a_rotation_keep_every_record(self):
+        writers, count = 4, 100              # about 120 KB in all: one rotation at this cap, never two
+        procs = [subprocess.Popen([sys.executable, "-c", WRITER, SCRIPT, self.log, "80000", str(w), str(count)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) for w in range(writers)]
+        try:
+            for p in procs:
+                self.assertEqual(p.stdout.readline(), "ready\n")
+            for p in procs:                  # all loaded: start them together
+                p.stdin.write("go\n")
+                p.stdin.flush()
+            for p in procs:
+                self.assertEqual(p.wait(30), 0)
+        finally:
+            for p in procs:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+                p.stdin.close()
+                p.stdout.close()
+        self.assertTrue(os.path.exists(self.log + ".1"))
+        got = []
+        for path in (self.log + ".1", self.log):
+            with open(path, encoding="utf-8") as f:
+                got += [(r["who"], r["n"]) for r in map(json.loads, f)]      # a torn line would not parse
+        self.assertEqual(sorted(got), [(w, n) for w in range(writers) for n in range(count)])
+
+    def test_a_held_lock_delays_a_record_briefly_and_stops_rotation(self):
+        cap = self.fill(3)
+        with open(self.log, "rb") as holder, mock.patch.object(G, "AUDIT_MAX_BYTES", cap):
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            writer = threading.Thread(target=self.audit.log, args=("new",), daemon=True)
+            writer.start()
+            writer.join(3)
+            self.assertFalse(writer.is_alive(), "log() waited on a held lock")
+        self.assertEqual(self.events(self.log), ["old0", "old1", "old2", "new"])
+        self.assertFalse(os.path.exists(self.log + ".1"))
+
+    def test_without_file_locks_a_full_log_is_still_rotated(self):
+        cap = self.fill(3)
+        with mock.patch.object(G, "AUDIT_MAX_BYTES", cap), \
+                mock.patch.object(fcntl, "flock", side_effect=OSError("no locks here")), \
+                mock.patch.object(G.os, "replace", wraps=os.replace) as replace:
+            self.audit.log("new")
+        replace.assert_called_once_with(self.log, self.log + ".1")
+        self.assertEqual(self.events(self.log + ".1"), ["old0", "old1", "old2"])
+        self.assertEqual(self.events(self.log), ["new"])
+
+    def test_without_file_locks_a_log_another_writer_replaced_is_left_in_place(self):
+        cap = self.fill(3)
+
+        def another_rotates(fd, how):       # between this writer's open and its look at the path
+            if not os.path.exists(self.log + ".1"):
+                os.rename(self.log, self.log + ".1")
+                with open(self.log, "w", encoding="utf-8") as f:
+                    f.write(json.dumps({"event": "theirs"}) + "\n")
+                os.chmod(self.log, 0o600)
+            raise OSError("no locks here")
+
+        with mock.patch.object(G, "AUDIT_MAX_BYTES", cap), \
+                mock.patch.object(fcntl, "flock", side_effect=another_rotates), \
+                mock.patch.object(G.os, "replace", wraps=os.replace) as replace:
+            self.audit.log("new")
+        replace.assert_not_called()
+        self.assertEqual(self.events(self.log + ".1"), ["old0", "old1", "old2"])
+        self.assertEqual(self.events(self.log), ["theirs", "new"])
+
+    def test_a_value_too_deep_to_mask_is_replaced_in_a_page(self):
+        def nest(leaf, lists):
+            for _ in range(lists):
+                leaf = [leaf]
+            return leaf
+
+        # the record is level 0 and a field of it level 1, so a leaf inside 11 lists is at level 12
+        self.audit.log("x", kept=nest("plain", 11), text=nest("deep", 12), number=nest(7, 12),
+                       flag=nest(True, 12), none=nest(None, 12), box=nest({"a": "b"}, 12), far=nest("deep", 20))
+        entry = self.audit.page(scope="all")["entries"][0]
+        self.assertEqual(entry["kept"], nest("plain", 11))
+        for field in ("text", "number", "flag", "none", "box", "far"):
+            with self.subTest(field=field):
+                self.assertEqual(entry[field], nest("[truncated]", 12))
 
 
 class TestHoplonLogTool(Guard):

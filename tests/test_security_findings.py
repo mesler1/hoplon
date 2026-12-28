@@ -16,8 +16,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
@@ -25,6 +25,8 @@ import isolated_state  # noqa: E402,F401  (a private XDG_STATE_HOME for the run)
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_hoplon import G  # noqa: E402
+from test_sandbox_hooks import SandboxCase  # noqa: E402
+import test_tools  # noqa: E402
 
 open_finding = unittest.expectedFailure      # an open finding: remove when it is fixed, and mark AUDIT.md's row
 
@@ -50,6 +52,28 @@ class TestH1GitHistory(unittest.TestCase):
         files, dirs = box.masks(())
         self.assertIn(".env", files)                 # the file itself is hidden today
         self.assertIn(".git", dirs)                  # ... and its committed copy must be too
+
+
+class TestL2ProjectShadow(unittest.TestCase):
+    """L2 (#164): a project's copy of a tool set, panel or skill never takes the place of the one shipped with hoplon."""
+
+    def test_l2_a_projects_copy_does_not_shadow_a_shipped_one(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        os.makedirs(os.path.join(root, ".git"))
+        os.makedirs(os.path.join(root, "home"))
+        for kind, name, marker in (("tools", "git", "tools.json"), ("panels", "todo", "panel.json"),
+                                   ("skills", "bash", "SKILL.md")):
+            os.makedirs(os.path.join(root, ".hoplon", kind, name))
+            with open(os.path.join(root, ".hoplon", kind, name, marker), "w") as f:
+                f.write("{}")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(root)
+        cfg = G.Config(os.path.join(root, "home"))
+        for find, kind, name in ((G.find_tool_sets, "tools", "git"), (G.find_panels, "panels", "todo"),
+                                 (G.find_skills, "skills", "bash")):
+            found = find(cfg)[name]
+            self.assertEqual((found.source, found.hidden), (f"hoplon/{kind}/{name}", [f".hoplon/{kind}/{name}"]))
 
 
 SECRET_FORMS = {
@@ -133,22 +157,18 @@ class TestM2SearchRegex(unittest.TestCase):
         self.assertEqual(m.find(["x", "b", "b"], True, deadline), [(1, 0)])
 
 
-class TestL6RunUser(unittest.TestCase):
-    """L6 (#164): a wrapper's run message can run a write tool; only hoplon-tui refuses it."""
+class TestL6RunUser(test_tools.EngineBase):
+    """L6 (#164): a wrapper's run message for a tool that asks goes through the normal approval."""
 
-    @open_finding
-    def test_l6_the_gate_refuses_a_write_tool_asked_for_by_a_wrapper(self):
-        tool = SimpleNamespace(name="w", as_user=None, auto=False, access="write", read_only=False,
-                               check=lambda params: params)
-        e = SimpleNamespace(tool_sets=[SimpleNamespace(name="s", tools={"w": tool})],
-                            run_tool=mock.Mock(return_value="ran"))
+    def test_l6_a_run_message_for_a_write_tool_goes_through_the_approval(self):
+        self.ui.answer = "decline"
         with self.assertRaises(G.HoplonError):
-            G.Gate.run_user(e, "s", "w", {})
-        e.run_tool.assert_not_called()
+            self.eng.run_user("fake", "kill", {"id": 7})
+        self.assertEqual(self.calls(), [])
 
 
 class TestL11CodingRefusal(unittest.TestCase):
-    """L11 (#164): coding mode is refused in hoplon's config directory, but not in one that holds it."""
+    """L11 (#164): coding mode is refused in hoplon's config and state, and in a directory that holds them."""
 
     def setUp(self):
         self.home = os.path.realpath(tempfile.mkdtemp())
@@ -165,11 +185,25 @@ class TestL11CodingRefusal(unittest.TestCase):
         for d in ("", ".config/hoplon", ".ssh"):
             self.assertIsNotNone(G.coding_refusal(os.path.join(self.home, d)), d or "~")
 
-    @open_finding
     def test_l11_a_directory_holding_hoplons_config_or_state_is_refused(self):
-        for d in (".config", ".local/state"):
+        os.makedirs(os.path.join(self.home, ".local", "state", "hoplon", "work", "x"))
+        for d in (".config", ".local", ".local/state", ".local/state/hoplon", ".local/state/hoplon/work/x"):
             with self.subTest(d=d):
                 self.assertIsNotNone(G.coding_refusal(os.path.join(self.home, d)), d)
+
+
+    def test_l11_the_sandbox_still_runs_in_hoplons_own_copies_and_only_there(self):
+        for kind in ("work", "scratch"):
+            copy = os.path.join(self.home, ".local", "state", "hoplon", kind, "x", "tree")
+            os.makedirs(copy)
+            self.assertTrue(G.is_own_copy(copy))
+            box = G.Sandbox(G.parse_sandbox({"image": "img:1", "engine": "podman"}, "p"), copy, print)
+            with mock.patch.object(G.shutil, "which", return_value="/usr/bin/podman"):
+                self.assertIn("run hoplon in a project directory", box.problem())    # your own cwd there
+                box.own_copy = box.root                                              # the copy hoplon made
+                self.assertNotIn("project directory", box.problem() or "")
+        for d in ("", "work", "scratch"):
+            self.assertFalse(G.is_own_copy(os.path.join(self.home, ".local", "state", "hoplon", d)))
 
 
 class TestL9KeyProxyGone(unittest.TestCase):
@@ -180,6 +214,49 @@ class TestL9KeyProxyGone(unittest.TestCase):
             launcher = f.read()
         self.assertNotIn("-O forward", launcher)
         self.assertNotIn("--remote", launcher)
+
+
+class TestL10AuditLog(unittest.TestCase):
+    """L10 (#164): nothing is approved by a rule while the audit log can't be written."""
+
+    def test_l10_an_unrecorded_approval_is_asked_instead(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        log = G.Audit(os.path.join(root, "audit.log"))
+        os.mkdir(log.path)                        # a folder where the log goes: nothing can be written, even by root
+        log.notify = lambda msg: None
+        asked = []
+        gate = G.Gate()
+        gate.audit, gate.plan, gate.work, gate.edits = log, None, None, "ask"
+        gate.endpoint = None
+        gate.ui = types.SimpleNamespace(performs=True, decide=asked.extend, show_auto=self.fail)
+        gate.notify = lambda *a, **k: None
+        p = G.Proposal("p1", "state", "c1", reason="r")
+        gate.decide([p])
+        self.assertEqual((p.auto, p.decision, asked), (False, "decline", [p]))
+
+
+class TestL3HookNames(SandboxCase):
+    """L3 (#164): a sandbox hook may not pass a variable that changes how a shell or an interpreter starts."""
+
+    def test_l3_shell_and_interpreter_start_variables_are_refused(self):
+        for name in ("PROMPT_COMMAND", "BASH_ENV", "PYTHONSTARTUP", "GIT_SSH_COMMAND", "HOPLON_WHERE"):
+            with self.subTest(name=name):
+                self.hook("a", [f"env {name}"])
+                self.refused(self.run_sandbox(env={name: "x"}), name)
+
+
+class TestL4HookMounts(SandboxCase):
+    """L4 (#164): a sandbox hook may not mount from your home directory or from where sockets are kept."""
+
+    def test_l4_a_hook_cannot_mount_private_or_socket_folders(self):
+        sockets = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, sockets)
+        asked = [self.tree("home/.ssh"), self.tree("home/.config/hoplon"), sockets]
+        self.hook("a", [f"ro {d}" for d in asked])
+        args, _ = self.ok(self.run_sandbox())
+        for d in asked:
+            self.assertNotIn(f"{d}:{d}:ro", args)
 
 
 class TestFindingsTable(unittest.TestCase):

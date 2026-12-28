@@ -53,7 +53,7 @@ for Apptainer. Use that when the project needs tools or a system the host doesn'
   `.pypirc`, `.git-credentials`, private keys and keystores, directories such as `.aws` and `.ssh`,
   every `.git` directory (its history holds every file ever committed, the hidden ones too, so git in a
   sandboxed run finds no repository), and any file whose contents look like a secret (including
-  the endpoint's key; only a file's first 256 KiB are looked at). Before the command runs, hoplon checks inside the container that each
+  an endpoint key of 8 characters or more; only a file's first 256 KiB are looked at). Before the command runs, hoplon checks inside the container that each
   of them really is empty, and refuses to run it if one isn't. Virtual environments (directories
   with a `pyvenv.cfg`) and `node_modules` aren't scanned. A folder hoplon can't list (one you can enter but
   not read, such as `chmod 111`) is hidden whole, since what is in it can't be checked. Your home directory, `/tmp` and `/run`
@@ -200,7 +200,9 @@ the model's builds and tests see, you can start an interactive shell in the exac
 
 Only the user can start it — the model has no tool for it. It runs the same throwaway copy, secret
 masking (`_SHELL_GUARD` verifies every hidden path is empty before starting the shell), read-only
-root, and offline/network setting as `run_in_sandbox`, and records `sandbox_shell` /
+root, and offline/network setting as `run_in_sandbox`, mounts your [read-only files](endpoints-and-profiles.md)
+read-only (the profile's list, `.hoplon/read-only` and what you kept for the project; `/sandbox shell` adds this
+session's marks), and records `sandbox_shell` /
 `sandbox_shell_exit` in the audit log. Changes made inside it are discarded when you exit.
 
 ## Command lines on a shared host
@@ -272,7 +274,7 @@ endpoints there, and set `HOPLON_KEY_ENV` to the key variable to pass in.
 | --- | --- |
 | `HOPLON_SANDBOX_WORK` | Host directory mounted at `/work` (default `./sandbox-work`). |
 | `HOPLON_SANDBOX_PYTHON` | The Python to run inside (default `python3`). It must be under `/usr` or a directory you add. |
-| `HOPLON_SANDBOX_RO` | More host directories to mount read-only at the same path, colon-separated, for a Python or editor outside `/usr`. Your home directory is refused. |
+| `HOPLON_SANDBOX_RO` | More host directories to mount read-only at the same path, colon-separated, for a Python or editor outside `/usr`. Refused: your home directory itself (a folder in it is fine); credential folders such as `~/.ssh` and hoplon's own config and state folders, with anything in or containing one; and anything under `/tmp`, `/var/tmp`, `/run` or `$XDG_RUNTIME_DIR`. |
 | `HOPLON_SANDBOX_HOOKS` | Directory of sandbox hooks (default `~/.local/share/hoplon-sandbox/hooks`). See [Hooks](hooks.md). |
 
 Anything your user can read under `/usr` and `/etc` can be read inside the sandbox, and
@@ -285,7 +287,9 @@ Isolation leaves things behind: samples folders, work session copies kept after 
 `hoplon/work-N` branches in your repositories, a sandbox container or temp file left by a crash,
 hoplon-tui's private folders and tmux servers. `hoplon --leftovers` (`:leftovers` in the REPL,
 `/leftovers` in hoplon-tui) lists everything of these that is still there, with its size and age,
-whether it is in use, why it is likely stale, and the exact command that removes it:
+whether it is in use, why it is likely stale, and the exact command that removes it. A running hoplon-tui's tmux
+server is listed with its conversation, its folder and the command that attaches to it
+([If the connection drops](hoplon-tui.md#if-the-connection-drops)):
 
 | What | Where | Likely stale when |
 | --- | --- | --- |
@@ -294,7 +298,7 @@ whether it is in use, why it is likely stale, and the exact command that removes
 | temporary tree | `~/.local/state/hoplon/scratch` | its session has ended (never marked safe: it holds work that wasn't copied back) |
 | `hoplon/work-N` branch | each repository a work session ran in, and the current one | it is merged into your current branch |
 | sandbox container | `podman ps -a`, named `hoplon-PID-…` | the hoplon that started it has exited |
-| temp file or folder | `$TMPDIR`, `hoplon-*` | it is over an hour old |
+| temp file or folder (yours) | `$TMPDIR`, `hoplon-*` | it is over an hour old and none of your processes holds it |
 | hoplon-tui folder, tmux server | `$XDG_RUNTIME_DIR/hoplon-tui.*` (else `$TMPDIR`, else `/tmp`; one made on another host is never called stale), `/tmp/tmux-UID/hoplon-tui-*` (tmux's own folder: `$TMUX_TMPDIR`, else `/tmp`) | nothing answers on its socket |
 
 Each copy and temporary tree records which agent made it (`main`, or a writing sub-agent's id), whether it
@@ -305,7 +309,9 @@ does not keep them: the notice counts them and the copy stays until you have loo
 commits its branch lacks.
 
 Some temp files can hold what you saw or typed: editor buffers you reviewed a command or plan
-in, and `:sh` captures. Many alike (old tmux sockets, say) are listed as one entry with one
+in, memories being edited, hoplon-tui's raw and plain-text pager folders, and `:sh` captures. One that a
+process of yours still holds (it names it, works in it or has it open) is listed as in use and never removed;
+where hoplon can't look (no `/proc`), none is marked safe. Many alike (old tmux sockets, say) are listed as one entry with one
 command.
 
 `hoplon --clean-stale` (`:leftovers clean`, `/leftovers clean`) removes the stale ones it can

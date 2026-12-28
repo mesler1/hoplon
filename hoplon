@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""hoplon: a small client for OpenAI-compatible APIs.
+"""hoplon: a client for OpenAI-compatible APIs.
 
 The model never executes anything on your system. It proposes a command or a file operation,
 the scaffold (this REPL, or a wrapper speaking JSON Lines) presents it, and a

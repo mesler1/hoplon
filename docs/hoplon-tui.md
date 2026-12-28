@@ -28,6 +28,32 @@ be resumed: its conversation ran on that host.
 to resume. `{"save_sessions": false}` in `~/.config/hoplon/tui.json` makes that the default; `-S NAME`
 still saves to the session you name.
 
+## If the connection drops
+
+hoplon-tui runs in a tmux server of its own, so a lost terminal (a dropped ssh connection, a closed window)
+doesn't end it: the conversation keeps going, and a question waits for your answer. On the same host:
+
+```
+$ hoplon-tui --list
+tui-k7f3qa  /home/you/src/myproject  profile coder · endpoint work-llm  2 h old  detached  waiting for an answer
+    tmux -L hoplon-tui-41234 attach
+```
+
+One line per session: its name (`(not saved)` with `--no-save`), the folder it was started in, profile and
+endpoint, how long it has run, whether a terminal is attached, and `idle`, `busy`, `waiting for an answer` or
+`exited` (`starting` for a moment at first). Below it is the command that attaches, which `--list` prints and
+never runs. It starts nothing and changes nothing, and lists only what is yours on this host: log in to the same
+node of a cluster.
+
+- A server started by an older hoplon-tui is listed with its folder and age, and says the rest isn't recorded.
+- A tmux server that doesn't answer within two seconds is listed as such.
+- It looks for the sockets `hoplon-tui-PID` in tmux's socket folder (`$TMUX_TMPDIR`, else `/tmp`), and for those
+  hoplon-tui's private folders record. With a `HOPLON_TUI_SOCKET` of your own, the private folder is the only
+  way to it: once that is gone (at your last logout, `$XDG_RUNTIME_DIR` is removed) it isn't listed, though
+  `tmux -L NAME attach` still works. Sessions on the default socket names are still listed in full.
+- After your last logout, the panes keep the connections they had, but hoplon-tui's menus and tabs, which need
+  the private folder, no longer work in that session.
+
 ## While hoplon is replying
 
 You can keep typing while hoplon works. A message waits, marked `queued`, and goes when the reply ends.
@@ -141,7 +167,7 @@ In coding mode, reading a file that looks like it holds secrets asks first. If i
 like `token = token.strip()` can look like a password), answer `a` (send it, stop asking) instead of `y` (send it once): hoplon
 remembers that exact text in `~/.config/hoplon/not-secret.json` and won't ask about it again, skip
 it in searches or hide it from sandboxed runs, until the file changes. A file holding the endpoint's
-key always asks. Remove an entry from that file, or the file, to be asked again.
+key (of 8 characters or more) always asks. Remove an entry from that file, or the file, to be asked again.
 
 You don't have to wait for the model to read a file. In the files pane, a file hoplon thinks holds
 secrets is marked ⚠; `s` on it shows it in the pager as it is (only the endpoint's key masked), then
@@ -326,7 +352,8 @@ session on another host, which has no way back to hoplon-tui.
 ## Images
 
 `/attach PATH` attaches a PNG or JPEG image to your next message, for an endpoint whose model takes images: one
-whose file has `"vision": true`. The REPL's `:attach PATH` does the same for an image. hoplon reads the file.
+whose file has `"vision": true`. The REPL's `:attach PATH` does the same for an image. hoplon reads the file, which must be a regular file (not
+a folder, pipe or device; `hoplon -f` does read a pipe, as in `-f <(command)`).
 
 - An image goes exactly as the file is, and what goes is your decision: hoplon can't mask what is in it. Look at a
   screenshot before you attach it: a key, a password or a private message in it goes to the endpoint. So does its

@@ -74,10 +74,11 @@ def read_image(path):
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError as e:
         raise ImageError(f"cannot read it: {e.strerror}")
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):        # looked at before fdopen, which refuses a folder with an error of its own
+        os.close(fd)
+        raise ImageError("not a regular file")
     with os.fdopen(fd, "rb") as f:
-        st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise ImageError("not a regular file")
         if st.st_size > IMAGE_CAP:
             raise ImageError(f"it is {st.st_size} bytes; hoplon takes images up to {IMAGE_CAP} "
                              "(it can't shrink one: save a smaller copy)")

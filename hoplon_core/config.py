@@ -157,7 +157,7 @@ class Config:
 
     def set_not_secret(self, digest, path):
         n = self.not_secret()
-        n[digest] = {"path": path, "when": datetime.datetime.now().isoformat(timespec="seconds")}
+        n[digest] = {"path": path, "when": now()}
         write_private(self.not_secret_path, json.dumps(n, indent=2, sort_keys=True) + "\n")
 
 
@@ -184,9 +184,11 @@ class Skill:
 
 
 def find_skills(cfg):
+    """Every skill, by name. The first directory that has a name wins: ~/.config/hoplon/skills, then config.json's
+    skill_dirs, then hoplon's own skills/, then .hoplon/skills in the project. A skill of the same name found later
+    is not used; the one in use lists where it is (hidden)."""
     seen = {}
-    bundled = bundled_dir("skills")
-    for d in list(cfg.skill_dirs) + project_hoplon_dirs("skills") + ([bundled] if bundled else []):
+    for d in search_dirs(cfg.skill_dirs, "skills"):
         try:
             names = sorted(os.listdir(d))
         except OSError:
@@ -606,6 +608,35 @@ def text_or_none(data):
         return None
 
 
+def project_lines(cfg, kind, path):
+    """What the blessing screen adds for a tool set, panel or skill (kind) that comes from a project: that it does,
+    and, when another copy of its name wins over it, that this one won't be used under that name. It comes from a
+    project if its real path is under a .hoplon folder, whichever folder hoplon runs in, unless you named the
+    directory it is in as yours. Nothing for any other."""
+    real = os.path.realpath(path)
+    where = os.path.dirname(real)
+    what, folder, find, own = {
+        "tool_set": ("tool set", "tools", find_tool_sets, cfg.tool_dirs),
+        "panel": ("panel", "panels", find_panels, [os.path.join(cfg.home, "panels")]),
+        "skill": ("skill", "skills", find_skills, cfg.skill_dirs)}[kind]
+    if ".hoplon" not in where.split("/") or where in [os.path.realpath(d) for d in own]:
+        return []
+    lines = [f"  [!] this {what} comes from the project: it is under the project's .hoplon folder"]
+    # Only one in a folder that is searched is a copy a rename would bring into use.
+    if where.endswith(f"/.hoplon/{folder}"):
+        name = os.path.basename(path)
+        first = find(cfg).get(name)
+        here = [os.path.realpath(d) for d in project_hoplon_dirs(folder)]
+        # Run from outside this project, a copy in the project hoplon runs in has nothing to do with this one.
+        if first and os.path.realpath(first.path) != real and (
+                where in here or os.path.dirname(os.path.realpath(first.path)) not in here):
+            also = {"tool_set": ' (and "name" in its tools.json)', "panel": ' (and "name" in its panel.json, if it '
+                    'has one)', "skill": ""}[kind]
+            lines.append(f"  [!] {first.source} has this name and wins over it: this copy won't be used under the "
+                         f"name {one_line(name)[0]}. Renaming its folder{also} makes it available.")
+    return lines
+
+
 def bless(cfg, path, ask, view=None):
     """Show what is being blessed and record its hash if the user confirms. view(text): for a directory, offers its
     files in full first (the pager), from the same read that is hashed, so what you can read is what you bless."""
@@ -650,6 +681,8 @@ def bless(cfg, path, ask, view=None):
         if panel:
             print(f"  hoplon-tui runs {one_line(panel.program)[0]} as you, outside the sandbox, when you open the "
                   "panel. The model reaches it only while you unlock it.")
+        for line in project_lines(cfg, "tool_set" if tset else "panel" if panel else "skill", path):
+            print(line)
         entry = {"kind": "tool_set" if tset else "panel" if panel else "skill", "name": os.path.basename(path),
                  "hash": h}
         name = one_line(os.path.basename(path))[0]
@@ -864,8 +897,9 @@ def memory_parse_title(text):
 
 
 def memory_has_secret(text, values=()):
-    """True if text looks like a secret or contains any endpoint key value (never excused by not-secret.json)."""
-    return bool(looks_secret(text) or any(v and v in text for v in values))
+    """True if text looks like a secret or contains an endpoint key of KEY_MATCH_MIN characters or more (never
+    excused by not-secret.json)."""
+    return bool(looks_secret(text) or holds_value(text, values))
 
 
 def memory_stale_paths(text, root):

@@ -28,6 +28,8 @@ import sys
 import tempfile
 import time
 
+from running import start_dir
+
 from . import Feature
 
 PANEL_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
@@ -488,7 +490,8 @@ class Panels(Feature):
         pid = app.shell.tmux("new-window", "-d", "-n", f"tab {name}",
                              "-e", f"HOPLON_TUI_STATE={app.state_dir}", "-e", f"HOPLON_TUI_PANEL={name}",
                              "-e", "PYTHONDONTWRITEBYTECODE=1",       # a __pycache__ would change what you blessed
-                             "-e", f"PYTHONPATH={tui}", "-c", os.path.dirname(path), "-P", "-F", "#{pane_id}",
+                             "-e", f"PYTHONPATH={tui}", "-c", start_dir(os.path.dirname(path)),
+                             "-P", "-F", "#{pane_id}",
                              cmd).strip()
         if not pid:
             app.m.note(f"could not start the {name} panel", c.R)

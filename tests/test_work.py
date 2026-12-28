@@ -1753,6 +1753,33 @@ class TestWorkParts(unittest.TestCase):
         r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.stdout.split(), ["finished", "exit", str(128 + signal.SIGTERM)])
 
+    def test_a_signal_as_emit_takes_its_lock_does_not_stop_the_exit(self):
+        """The exception of a signal can leave the lock taken, with nothing to release it: what hoplon says as it
+        exits, on the same thread, must still get through."""
+        script = (f"import importlib.machinery, importlib.util, os, signal, sys\n"
+                  f"l = importlib.machinery.SourceFileLoader('g', {SCRIPT!r})\n"
+                  "s = importlib.util.spec_from_loader('g', l); G = importlib.util.module_from_spec(s); l.exec_module(G)\n"
+                  "G.exit_on_signals()\n"
+                  "ui = G.JsonUI()\n"
+                  "class Interrupted:\n"                 # hoplon's own lock, with the signal just after it is taken
+                  "    def __init__(self, lock):\n"
+                  "        self.lock, self.sent = lock, False\n"
+                  "    def __enter__(self):\n"
+                  "        self.lock.__enter__()\n"
+                  "        if not self.sent:\n"
+                  "            self.sent = True\n"
+                  "            os.kill(os.getpid(), signal.SIGTERM)\n"
+                  "    def __exit__(self, *exc):\n"
+                  "        return self.lock.__exit__(*exc)\n"
+                  "ui._write_lock = Interrupted(ui._write_lock)\n"
+                  "try:\n"
+                  "    ui.notice('never said')\n"
+                  "finally:\n"
+                  "    ui.notice('exiting')\n")
+        r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual([json.loads(x)["message"] for x in r.stdout.splitlines()], ["exiting"], r.stderr)
+        self.assertEqual(r.returncode, 128 + signal.SIGTERM)
+
     def test_work_end_stops_a_session_that_is_still_starting(self):
         import queue
         ui = G.JsonUI(inp=None, out=open(os.devnull, "w"))
@@ -2246,7 +2273,9 @@ class TestMergeBranches(unittest.TestCase):
     def test_diff_branch_looks_at_that_one_and_changes_nothing(self):
         out = self.repl("diff hoplon/work-1")
         self.assertIn("+TWO", out)
-        self.assertNotIn("bee", out)
+        for theirs in ("+bee", "b.txt"):         # not a bare "bee": a commit's hash can hold that
+            self.assertNotIn(theirs, out)
+            self.assertIn(theirs, self.repl("diff hoplon/work-2"))
         self.assertEqual(self.waiting(), ["hoplon/work-1", "hoplon/work-2"])
 
     def test_an_unknown_branch_is_refused_saying_which_wait(self):

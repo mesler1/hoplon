@@ -665,6 +665,7 @@ class Sandbox:
     def __init__(self, conf, root, notice, environ=None):
         self.conf, self.root, self.notice = conf, os.path.realpath(root), notice
         self.display_root = self.root       # stays the project's real path even during a work session (same_path)
+        self.own_copy = None                # hoplon's own copy of the project, while root is one (problem())
         self.read_only = []                 # the user's read-only rules (read_only_rules), set by the engine
         self.ro_paths = []                  # what masks() found they cover: mounted read-only
         self.podman = shutil.which("podman")
@@ -723,7 +724,7 @@ class Sandbox:
                         "(use a local .sif file or directory, or leave image out to use this host's OS)")
             if not os.path.exists(img):
                 return f"apptainer image {self.conf['image']} does not exist"
-        refused = coding_refusal(self.root)
+        refused = None if self.root == self.own_copy else coding_refusal(self.root)
         if refused:     # even with --coding-anywhere: the copy would hold all of it, and nothing here asks
             return f"this is {refused[0]}; run hoplon in a project directory"
         return None
@@ -835,7 +836,7 @@ class Sandbox:
                         LOOKS_SECRET.clear()
                     looks = LOOKS_SECRET[(digest, is_code(path))] = looks_secret(text, path)
                     LOOKS["dirty"] = True
-                self.cache[key] = (looks, digest, any(v and v in text for v in values))
+                self.cache[key] = (looks, digest, holds_value(text, values))
             looks, digest, holds = self.cache[key]
             if holds or not looks:
                 return holds
@@ -957,8 +958,8 @@ class Sandbox:
             if note:
                 parts.append(note)
             eprint(f"hoplon: sandbox shell ({', '.join(parts)}) — changes are discarded; exit to return")
-        with tempfile.TemporaryDirectory(prefix="hoplon-empty-") as empty, \
-                tempfile.TemporaryDirectory(prefix="hoplon-root-") as scratch:
+        with held_dir(prefix="hoplon-empty-") as empty, \
+                held_dir(prefix="hoplon-root-") as scratch:
             host = (None if self.conf["image"]
                     else host_root(scratch, engine=self.engine, work_dir=self.work_dir,
                                    extra_dirs=self.modules["mounts"]))
@@ -1022,8 +1023,8 @@ class Sandbox:
                     on_output(masked, truncated)
         started, failed = False, None
         is_apptainer = self.engine == "apptainer"
-        with tempfile.TemporaryDirectory(prefix="hoplon-empty-") as empty, \
-                tempfile.TemporaryDirectory(prefix="hoplon-root-") as scratch:
+        with held_dir(prefix="hoplon-empty-") as empty, \
+                held_dir(prefix="hoplon-root-") as scratch:
             host = (None if self.conf["image"]
                     else host_root(scratch, engine=self.engine, work_dir=self.work_dir,
                                    extra_dirs=self.modules["mounts"]))
@@ -1320,11 +1321,22 @@ def git_has(top, rel, data):
     return h(b"blob %d\0" % len(data) + data).hexdigest() == oid
 
 
+@contextlib.contextmanager
+def held_dir(prefix):
+    """A temporary folder, held open while it is in use, so the leftovers listing can tell (processes_hold)."""
+    with tempfile.TemporaryDirectory(prefix=prefix) as d:
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            yield d
+        finally:
+            os.close(fd)
+
+
 def git_save(top, rel, data, executable=False):
     """Save one file's content in the repository at top as a commit on refs/hoplon/saved, and nowhere else: not on
     a branch, in the index or in the working tree, and no hook or signing runs. Each commit holds that one file,
     its parent the previous save. Returns the commit id. Raises HoplonError."""
-    with tempfile.TemporaryDirectory(prefix="hoplon-save-") as d:
+    with held_dir(prefix="hoplon-save-") as d:
         blob_file = os.path.join(d, "blob")
         with open(blob_file, "wb") as f:
             f.write(data)
@@ -1751,7 +1763,7 @@ def secret_report(root, values, excused, scanner=None):
             except OSError:
                 out.append(row)
                 continue
-            if any(v and v in text for v in values):
+            if holds_value(text, values):
                 row["why"] = "endpoint_key"
                 out.append(row)
                 continue
@@ -2215,6 +2227,7 @@ class Scratch:
     def __init__(self, home, folder_root, rules, base):
         self.home, self.folder, self.rules, self.base = home, folder_root, rules, base
         self.top = os.path.join(home, "tree")
+        self.keys = set()       # endpoint keys no copy-back may carry into the folder (plan)
 
     @classmethod
     def create(cls, folder, rules, agent=None, session=None):
@@ -2299,10 +2312,13 @@ class Scratch:
         dest = os.path.join(self.folder, rel)
         return None if os.path.islink(dest) else dest
 
-    def plan(self, head, protected=None, excused=None):
+    def plan(self, head, protected=None, excused=None, keys=()):
         """What copy_back would do: [(status, rel, what)], what being "copy", "delete" or why it won't. protected:
         names -> those of them on your read-only list, which are never copied back. excused: () -> the digests of
-        the files you marked as holding no secret (Config.not_secret), which are copied back though they look it."""
+        the files you marked as holding no secret (Config.not_secret), which are copied back though they look it.
+        keys: the endpoint keys: a file holding one is never copied back. They are remembered, as a later call may
+        not have them all (a work session's planner's is gone once it ends)."""
+        self.keys |= {k.encode("utf-8", "replace") for k in match_values(keys)}
         out = []
         changes = self.changes(head)
         listed = set(protected([rel for _, rel, _ in changes])) if protected else set()
@@ -2323,6 +2339,9 @@ class Scratch:
                 continue
             new = self.blob(head, rel) if status != "D" else None
             text = new[:WRITE_CAP].decode("utf-8", "replace") if new is not None else ""    # as work_edit reads it
+            if new is not None and any(k in new for k in self.keys):
+                out.append((status, rel, "the new version holds an endpoint key: not copied"))
+                continue
             if new is not None and looks_secret(text, rel) and text_digest(text) not in (excused() if excused else ()):
                 out.append((status, rel, "the new version looks secret: not copied"))
                 continue
@@ -2342,9 +2361,9 @@ class Scratch:
             return "you changed it in your folder since the snapshot: not copied"
         return None
 
-    def copy_back(self, head, protected=None, excused=None):
+    def copy_back(self, head, protected=None, excused=None, keys=()):
         """Copy each writable file the work changed into the folder (or delete it), unless you changed it there
-        since the snapshot or it is on your read-only list (protected, as for plan). Returns plan(head) as done:
+        since the snapshot or it is on your read-only list (protected and keys, as for plan). Returns plan(head) as done:
         (done [(status, rel)], skipped [(rel, why)])."""
         done, skipped = [], []
         modes = {}
@@ -2353,7 +2372,7 @@ class Scratch:
             if entry:
                 meta, _, rel = entry.partition("\t")
                 modes[rel] = meta.split()[0]
-        for status, rel, what in self.plan(head, protected, excused):
+        for status, rel, what in self.plan(head, protected, excused, keys):
             if what not in ("copy", "delete"):
                 skipped.append((rel, what))
                 continue
@@ -2730,6 +2749,7 @@ CODING_RISKS = {     # what --coding-anywhere exposes, by the kind of place; sho
     "above": "every file under here that is not hidden: your whole home directory, and other people's and the "
              "system's files where you can read them",
     "config": "your endpoint files, every saved session and the audit log; a key file here is read like any other",
+    "state": "what hoplon keeps about your projects, the copies its work sessions make of them included",
     "credentials": "the credentials kept here; only the ones hoplon recognises as secrets will still ask",
 }
 
@@ -2746,12 +2766,23 @@ def coding_refusal(cwd):
         return "your home directory", "home"
     if inside(home, here):
         return "a directory that contains your home directory", "above"
-    if inside(here, os.path.realpath(config_home())):
-        return "hoplon's own config directory", "config"
+    for name, own in (("config", config_home()), ("state", os.path.join(state_home(), "hoplon"))):
+        own = os.path.realpath(own)
+        if inside(here, own):
+            return f"hoplon's own {name} directory", name
+        if inside(own, here):
+            return f"a directory that holds hoplon's {name} directory", name
     for d in CODING_REFUSED_UNDER_HOME:
         if inside(here, os.path.realpath(os.path.join(home, d))):     # ~/.ssh may be a link to elsewhere
             return f"~/{d}, which holds credentials", "credentials"
     return None
+
+
+def is_own_copy(path):
+    """Is path inside one of the copies hoplon makes itself, for a work session or a temporary tree? They are under
+    its state directory, where coding mode is refused, and hold only what was copied into them."""
+    here = os.path.realpath(path)
+    return any(here.startswith(os.path.realpath(d).rstrip("/") + "/") for d in (work_home(), scratch_home()))
 
 
 def projects_file():
@@ -2762,18 +2793,14 @@ def remember_project(top):
     """Note a repository a work session ran in, so leftovers can look for its hoplon/work-N branches later."""
     path = projects_file()
     try:
-        known = json.load(open(path, encoding="utf-8"))
+        with open(path, encoding="utf-8") as f:
+            known = json.load(f)
         known = [k for k in known if isinstance(k, str)] if isinstance(known, list) else []
     except (OSError, ValueError):
         known = []
     if top in known:
         return
     try:
-        ensure_dir(os.path.dirname(path))
-        tmp = path + f".{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(known + [top], f)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        write_private(path, json.dumps(known + [top]))
     except OSError:
         pass                        # only the listing is poorer for it

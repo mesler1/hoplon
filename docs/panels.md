@@ -6,8 +6,8 @@ own. You always have full use of it there. The model reaches it only while you u
 
 ## Where panels live
 
-Each panel is a directory under `~/.config/hoplon/panels/` (`$XDG_CONFIG_HOME/hoplon/panels/`), project `.hoplon/panels/`,
-or hoplon's own `panels/` (searched in that order), named for the panel:
+Each panel is a directory under `~/.config/hoplon/panels/` (`$XDG_CONFIG_HOME/hoplon/panels/`), hoplon's own `panels/`,
+or the project's `.hoplon/panels/` (searched in that order, and the first of a name is the one used), named for the panel:
 a lowercase letter, then up to 30 lowercase letters, digits or `-`. It holds a `panel.json` and the program:
 
 ```json
@@ -73,7 +73,8 @@ panel is. The info panel shows the same for each open panel, with its functions 
 
 Locking or closing the panel takes the tools back. hoplon fences and masks secrets in each answer and caps it before the model
 gets it, and logs each answer in the audit log (`external_result`, with `origin`, `panel`, `function` and `source`). hoplon can't check that a "read-only" function
-changes nothing: that is the panel's word, and you blessed it.
+changes nothing: that is the panel's word, and you blessed it. While hoplon's audit log can't be written, the context and
+the read-only functions ask on their card too.
 
 ## Writing one
 

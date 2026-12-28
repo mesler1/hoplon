@@ -12,6 +12,15 @@ import os
 import shutil
 import tempfile
 
+# Listing leftovers asks every running hoplon-tui's tmux server what it holds, so tests get a tmux socket directory of
+# their own: your sessions are never asked. It is the same from run to run, so that a later run can still end the test
+# servers a killed one left (tests/test_tui.py, end_abandoned_test_servers).
+TMUX = os.path.join("/tmp", f"hoplon-test-tmux-{os.getuid()}")
+os.makedirs(TMUX, mode=0o700, exist_ok=True)
+if os.lstat(TMUX).st_uid != os.getuid():
+    TMUX = tempfile.mkdtemp(prefix="hoplon-test-tmux-")
+os.environ["TMUX_TMPDIR"] = TMUX
+
 PATH = tempfile.mkdtemp(prefix="hoplon-test-state-")
 atexit.register(shutil.rmtree, PATH, True)
 os.environ["XDG_STATE_HOME"] = PATH

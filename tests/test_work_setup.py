@@ -391,6 +391,42 @@ class TestWorkOutsideGit(FakePodman):
             self.assertEqual(f.read(), "old\n")
         self.assertTrue(os.path.isdir(merged["kept"]))                 # kept, so the work isn't lost
 
+    def test_a_file_holding_an_endpoint_key_is_not_copied_back(self):
+        key = "Zq8vLr2nTp6wXc4m"          # nothing about it looks secret
+        root = self.project({"a.txt": "hi\n"})
+        self.env.update(XDG_STATE_HOME=self.path("state"), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        COPY_TEST_KEY=key)
+        turns = [call("propose_work_plan", goal="g", items=["make two files"]),
+                 call("write_file", path="leak.txt", content="see " + key + "\n", reason="r"),
+                 call("write_file", path="fine.txt", content="fine\n", reason="r"),
+                 call("finish_item", n=1, summary="made them"),
+                 reply("Done.")]
+        with FakeAPI(turns) as api:
+            make = test_work.make_home
+            with mock.patch.object(test_work, "make_home",
+                                   lambda *a, **kw: make(*a, key_env="COPY_TEST_KEY", **kw)):
+                g = self.start(api)
+            g.until("hello")
+            g.send({"type": "work", "task": "t"})
+            lists = g.until("error")["setup"]
+            g.send({"type": "work", "task": "t", "setup": {"mode": "scratch", "list": lists["scratch"]["list"]}})
+            self.approve(g)
+            while True:
+                ended = g.until("work", "proposal")
+                if ended["type"] == "work" and ended["state"] == "ended":
+                    break
+                if ended["type"] == "proposal" and not ended.get("auto"):     # the write holding the key asks
+                    g.send({"type": "decision", "id": ended["id"], "digest": ended["digest"], "decision": "accept"})
+            g.until("done")
+            g.send({"type": "merge"})
+            merged = g.until("merge")
+            g.close()
+        plan = {p["path"]: p["what"] for p in ended["scratch"]["plan"]}           # as the session ends (turn.py)
+        self.assertEqual(plan, {"leak.txt": "the new version holds an endpoint key: not copied", "fine.txt": "copy"})
+        self.assertEqual(merged["skipped"], [["leak.txt", plan["leak.txt"]]])     # and at :merge (front.py)
+        self.assertFalse(os.path.exists(os.path.join(root, "leak.txt")))
+        self.assertTrue(os.path.exists(os.path.join(root, "fine.txt")))
+
     # -- several ended sessions waiting at once: each temporary tree is a repository of its own
 
     def one_item(self, path):
@@ -538,8 +574,8 @@ class TestScratchCopyBack(unittest.TestCase):
         s.writable = lambda rel: True
         plan = s.plan
 
-        def plan_then_save(head, protected=None, excused=None):
-            out = plan(head, protected, excused)
+        def plan_then_save(head, protected=None, excused=None, keys=()):
+            out = plan(head, protected, excused, keys)
             with open(os.path.join(folder, "b.txt"), "w") as f:
                 f.write("mine\n")
             return out
@@ -649,6 +685,7 @@ class TestScratchCopyBack(unittest.TestCase):
         self.assertEqual(skipped, [("other.py", "read-only: not copied")])
         self.assertTrue(os.path.exists(os.path.join(folder, "src", "a", "b.py")))
         self.assertFalse(os.path.exists(os.path.join(folder, "other.py")))
+
 
 
 if __name__ == "__main__":

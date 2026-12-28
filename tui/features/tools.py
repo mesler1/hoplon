@@ -10,13 +10,16 @@ The pane connects to the private socket as "tools:NAME" (tui/ipc.py) and may onl
   insert  put text in the input box (where you see it before anything is sent)
   attach  offer text for your next message, which opens in your editor first, like shell context
 
-A tool that isn't read-only is never run from a pane: the model's own calls of it ask you, and so must a pane's.
+A tool that isn't read-only is never run from a pane. A read-only one that asks (it uses the network, unless you let
+it run without asking) shows its card in the conversation pane, and runs only if you accept (gate.py decides).
 """
 
 import os
 import re
 import shlex
 import sys
+
+from running import start_dir
 
 from . import Feature
 
@@ -209,7 +212,7 @@ class ToolSets(Feature):
         pid = app.shell.tmux("new-window", "-d", "-n", f"tab {name}",            # parked, until the dock shows it
                              "-e", f"HOPLON_TUI_STATE={app.state_dir}", "-e", f"HOPLON_TUI_SET={name}",
                              "-e", f"PYTHONPATH={tui}", "-e", "PYTHONDONTWRITEBYTECODE=1",
-                             "-c", os.path.dirname(path), "-P", "-F", "#{pane_id}",
+                             "-c", start_dir(os.path.dirname(path)), "-P", "-F", "#{pane_id}",
                              cmd).strip()
         if not pid:
             app.m.note(f"could not start the {name} pane", self.core.R)

@@ -134,7 +134,8 @@ class Hub:
         self.srv.bind(self.path)
         os.chmod(self.path, 0o600)
         self.srv.listen(MAX_CLIENTS)
-        threading.Thread(target=self._accept, daemon=True).start()
+        self.accepting = threading.Thread(target=self._accept, daemon=True)
+        self.accepting.start()
 
     def _accept(self):
         while True:
@@ -201,6 +202,11 @@ class Hub:
         with self.lock:
             self.closed = True
             connections = list(self.connections)
+        try:
+            self.srv.shutdown(socket.SHUT_RDWR)     # wakes accept(): close() alone leaves it waiting
+        except OSError:
+            pass
+        self.accepting.join(2)      # before close(): its number may be reused, and accept() would take from that one
         self.srv.close()
         for conn in connections:
             try:

@@ -31,7 +31,7 @@ model, default skills, sampling settings and coding mode:
 - A profile's `params` override the endpoint's. Put the model maker's recommended sampling settings in
   the endpoint, and only change them in a profile for a reason.
 - `"coding": true` turns coding mode on, as `--coding` does. A project directory under your home is
-  fine. It is refused in `~` itself, `/`, hoplon's config directory and credential directories such as
+  fine. It is refused in `~` itself, `/`, hoplon's config and state directories (and any directory holding them, such as `~/.local`) and credential directories such as
   `~/.ssh`, where hoplon prints a notice and leaves it off. Only you can override that, with
   `--coding-anywhere` on the command line. The REPL banner and the JSON `hello` event say where coding
   mode came from.
@@ -111,9 +111,9 @@ header and lists the changes in the info panel. Quitting with unsaved changes as
 | Field | Required | What it takes |
 | --- | --- | --- |
 | `name` | yes | a non-empty string |
-| `base_url` | yes | an `https` URL, or `http` to this machine; plain HTTP elsewhere needs `allow_http` |
+| `base_url` | yes | an `https` URL, or `http` to this machine, with no spaces or control characters; plain HTTP elsewhere needs `allow_http` |
 | `model` | yes | a model name the server lists, or one of `aliases` |
-| `key_env` or `key_file` | no (not both) | a variable name, or a path to a file only you can read |
+| `key_env` or `key_file` | no (not both) | a variable name, or a path to a file only you can read. hoplon looks for and masks the key by its value only if it has 8 characters or more, and warns about a shorter one |
 | `context_limit` | no, the model's size from the server's list, else 64000 | a whole number of tokens, from 1 to 10,000,000; see below |
 | `timeout` | no, 120 | seconds to wait for a reply to start, and then for each next part of it: a number from 1 to 3600. When it runs out, the error says so and names this file, so you can raise it (a slow or busy server, or a long conversation for a local model to read first) |
 | `min_interval` | no, `config.json`'s `min_interval` (default 1.0 s) for remote endpoints, 0 for loopback | minimum seconds between consecutive requests to this endpoint: a number from 0 to 300 (`0` disables pacing) |
@@ -202,7 +202,7 @@ bigger or cheaper model suits. You can ask for one in plain words ("ask a sub-ag
 - **What it can do.** Only what coding mode does without asking: read, list and search, and offline
   sandboxed runs. Anything that would ask you, such as a file that looks like a secret, is refused, and
   the sub-agent is told to say in its report what it needed. A file holding the session's endpoint key
-  counts as a secret here too. This one can't write, delete, run anything live, suggest skills or
+  (of 8 characters or more) counts as a secret here too. This one can't write, delete, run anything live, suggest skills or
   start sub-agents of its own; to change files the model uses `delegate_write` (below).
 - **Limits.** 12 steps, 10 minutes and 200,000 tokens (estimated when the server reports none); near a
   limit it is asked for its report, a request that would take it past its tokens isn't sent, and a

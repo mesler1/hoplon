@@ -101,7 +101,7 @@ class Endpoint:
                 raise HoplonError(f"{path}: params may not set '{k}'", EXIT_PROFILE)
         if type(self.params.get("stream", True)) is not bool:
             raise HoplonError(f"{path}: params' 'stream' must be true or false", EXIT_PROFILE)
-        if any(c in self.base_url for c in "\r\n\t "):
+        if any(c <= " " or "\x7f" <= c <= "\x9f" for c in self.base_url):      # a space, or C0, DEL or C1
             raise HoplonError(f"{path}: base_url must not contain whitespace or control characters", EXIT_PROFILE)
         try:
             u = urllib.parse.urlsplit(self.base_url)
@@ -744,9 +744,10 @@ class Client:
                     fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
                     if isinstance(fn.get("name"), str) and fn["name"]:
                         slot["name"] += fn["name"]
-                    if isinstance(fn.get("arguments"), str) and fn["arguments"]:
-                        slot["args"].append(fn["arguments"])
-                        slot["size"] = slot.get("size", 0) + len(fn["arguments"].encode("utf-8"))
+                    if fn.get("arguments") not in (None, "", {}):    # text in pieces, or an object whole
+                        piece = _arguments(fn["arguments"])
+                        slot["args"].append(piece)
+                        slot["size"] = slot.get("size", 0) + len(piece.encode("utf-8", "surrogatepass"))
                 if on_progress and time.time() - told >= PROGRESS_EVERY and pieces:
                     told = time.time()
                     on_progress(progress_report(reasoning, delta, calls, pieces, thinking))

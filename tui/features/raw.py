@@ -16,11 +16,6 @@ def pretty(text):
         return text
 
 
-def safe_lines(text):
-    """Text for the pager: control and invisible characters shown as escapes, as everywhere else."""
-    return "\n".join(clean(ln) for ln in text.split("\n"))
-
-
 class Raw(Feature):
     name = "raw"
     commands = {

@@ -168,7 +168,7 @@ class TestGate(Guard):
 
     def logged(self, eng):
         records = []
-        eng.audit.log = lambda event, **f: records.append((event, f))
+        eng.audit.log = lambda event, **f: records.append((event, f)) or True       # written, as Audit.log says
         return records
 
     def test_every_automatic_approval_is_audited_with_its_rule_before_it_is_accepted(self):

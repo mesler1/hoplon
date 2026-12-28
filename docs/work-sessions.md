@@ -202,7 +202,7 @@ session starts, and the model is told which paths are writable.
 file by file. `:merge` (`m` in hoplon-tui) copies the writable files the work changed into your
 folder, or deletes one the work deleted; `:merge diff` (`d`) shows the diff first. A file is not
 copied if it isn't writable, if you changed it in your folder since the snapshot, if a symlink is in
-its way, or if its new version looks secret; those are listed, and the temporary tree is then kept
+its way, or if its new version looks secret or holds an endpoint key (of 8 characters or more); those are listed, and the temporary tree is then kept
 so the work isn't lost (`:leftovers` lists it). Otherwise the tree is removed once the work is
 copied. A file the work made keeps the mode git recorded; one it changed keeps yours. Nothing is
 copied without your `:merge`. Every check above is made for the branch you name, whichever others are

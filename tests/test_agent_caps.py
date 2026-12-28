@@ -183,6 +183,21 @@ class TestCapsOnReaders(AgentCase):
         self.assertIn("per_session limit is reached (1 sub-agents started this session, at most 1 in all)",
                       self.tool_results(api.requests[-1])[-1])
 
+    def test_a_decline_gives_back_its_place_in_the_turn(self):
+        turns = [call("delegate", task="t1", endpoint="other", reason="r"),
+                 call("delegate", task="t2", reason="r"), reply("r2"), reply("ok")]
+        with FakeAPI(turns) as api:
+            g = self.start(api, "--coding", profile={"agents": {"per_turn": 1}})
+            self.other_endpoint(api)
+            g.until("hello")
+            g.send({"type": "user", "text": "go"})
+            p = g.until("proposal")
+            g.send({"type": "decision", "id": p["id"], "digest": p["digest"], "decision": "decline"})
+            g.until("done")
+            g.close()
+        self.assertEqual(len([r for r in self.audit() if r["event"] == "agent_start"]), 1)
+        self.assertEqual([r for r in self.audit() if r.get("by") == "agent_refused"], [])
+
     def test_the_tool_description_states_the_limits_that_apply(self):
         def description(agents):
             shutil.rmtree(self.path("home"), ignore_errors=True)        # a fresh home for each
