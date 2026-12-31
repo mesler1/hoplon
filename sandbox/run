@@ -28,14 +28,16 @@
 #   HOPLON_SANDBOX_WORK    host dir mounted at /work for "hoplon" and "shell" (default ./sandbox-work)
 #   HOPLON_SANDBOX_PYTHON  the Python to run inside (default python3); it must live under a mounted directory
 #   HOPLON_SANDBOX_RO      more host directories to mount read-only at the same path, colon-separated
-#                         (for a Python or editor outside /usr, for example /opt/python-3.12)
+#                         (for a Python or editor outside /usr, for example /opt/python-3.12). Refused: your home
+#                         directory, private folders, and anything under /tmp, /var/tmp, /run or $XDG_RUNTIME_DIR
 #   HOPLON_SANDBOX_HOOKS   directory of sandbox hooks (default $HOPLON_SANDBOX_STATE/hooks); see below
 #   HOPLON_KEY_ENV         key variable to pass through (for "live", default: the endpoint's key_env)
 #
 # Hooks: every executable file in the hooks directory is run, in name order, before the sandbox
 # starts, with the mode as its argument. Each prints requests (ro DIR, path NAME, env NAME) to add
 # read-only mounts and pass variables by name. The directory and files must be yours and closed to
-# group and others. A hook that fails stops the sandbox. See HOOKS.md.
+# group and others, and no one else may be able to replace a folder above them. A hook's "ro" also
+# refuses everything in your home directory. A hook that fails stops the sandbox. See HOOKS.md.
 set -euo pipefail
 
 die() { echo "sandbox/run: $1" >&2; exit "${2:-1}"; }
@@ -62,12 +64,38 @@ rm_bin=$(command -v rm) || die "rm is required"
 ro_dirs=(/usr /etc)
 inside() { [[ "$1" == "$2" || "$1" == "${2%/}"/* ]]; }   # is path $1 at or under directory $2?
 
+# Folders that are never mounted, by either route, nor anything in them or above them. private_under_home
+# is the list coding mode refuses (CODING_REFUSED_UNDER_HOME in hoplon_core/sandbox.py; a test compares
+# them); hoplon's own config and state folders are added, where XDG puts them and at their defaults.
+private_under_home=(.ssh .gnupg .aws .kube .docker .password-store .config/gcloud)
+private_dirs=()
+for d in "${private_under_home[@]}" .config/hoplon .local/state/hoplon .local/share/hoplon-sandbox; do
+  private_dirs+=("$HOME/$d")
+done
+private_dirs+=("${XDG_CONFIG_HOME:-$HOME/.config}/hoplon" "${XDG_STATE_HOME:-$HOME/.local/state}/hoplon" "$state")
+
+# Is $1 (a real path) a private folder, in one, or does it contain one? Sets ro_reason when it is.
+is_private() {
+  local p q
+  for p in "${private_dirs[@]}"; do
+    # as written, with only the folders above resolved, and fully resolved: any of them may be a link
+    for q in "$p" "$(realpath -m -- "$(dirname -- "$p")")/$(basename -- "$p")" "$(realpath -m -- "$p")"; do
+      if inside "$1" "$q" || inside "$q" "$1"; then
+        ro_reason="is, is in or contains $p, which is private; refusing"
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
 # Can $1 be mounted read-only? Sets ro_dir (resolved when it exists) and, on failure, ro_reason.
-# Used for HOPLON_SANDBOX_RO and for hooks' "ro" requests, so the rules are the same.
+# Used for HOPLON_SANDBOX_RO and, with "hook" as $2, for hooks' "ro" requests. The rules are the same,
+# except that a hook may name nothing in your home directory (you may: a Python can live there).
 ro_dir=
 ro_reason=
 ro_check() {
-  local d=$1 own
+  local d=$1 by=${2:-} own rt
   ro_dir=$d
   if ! [[ "$d" == /* && -d "$d" && "$d" != *[[:space:],:]* ]]; then
     ro_reason="is not an absolute path to a directory (or has a space, comma or colon)"
@@ -89,12 +117,25 @@ ro_check() {
       return 1
     fi
   done
-  for own in /proc /sys /dev /run; do   # sockets and devices work through a read-only mount, so none of these
+  # sockets and devices work through a read-only mount, so none of the places they are kept
+  for own in /proc /sys /dev /run /var/run /tmp /var/tmp; do
     if inside "$d" "$own"; then
       ro_reason="is under $own, which is never mounted from the host"
       return 1
     fi
   done
+  if [[ "${XDG_RUNTIME_DIR:-}" == /* ]]; then   # wherever it points
+    rt=$(realpath -m -- "$XDG_RUNTIME_DIR")
+    if inside "$d" "$rt" || inside "$rt" "$d"; then
+      ro_reason="is, is in or contains \$XDG_RUNTIME_DIR, where sockets are kept; refusing"
+      return 1
+    fi
+  fi
+  if is_private "$d"; then return 1; fi
+  if [[ "$by" == hook ]] && inside "$d" "$(realpath -m -- "$HOME")"; then
+    ro_reason="is in your home directory; a hook cannot mount that"
+    return 1
+  fi
 }
 ro_add() {  # add $ro_dir to ro_dirs unless it is already listed
   local x
@@ -127,13 +168,61 @@ mine_only() {  # is $1 owned by this user and not writable by group or others?
   (( (8#$perm & 8#022) == 0 ))
 }
 
-hook_name_ok() {  # $1 = variable name from a hook, $2 = request, $3 = hook; die unless it may be passed
+# own_group and trusted are copies of the ones in tui/hoplon-tui (a test keeps them the same).
+# trusted: can only you and root change what $1 names? It and every folder above it must be yours or
+# root's, and closed to writing by others (your own private group aside), or be a sticky folder.
+own_group() {
+  local m
+  [ "$1" = "$(id -un)" ] && [ "$2" = "$(id -g)" ] || return 1
+  m=$(getent group "$1") || return 1
+  [ -z "${m##*:}" ]
+}
+trusted() {
+  local p u g gid a me
+  p=$(readlink -f -- "$1") || return 1
+  me=$(id -u)
+  while :; do
+    read -r u g gid a < <(stat -L -c '%u %G %g %a' -- "$p" 2>/dev/null) || return 1
+    [ "$u" = 0 ] || [ "$u" = "$me" ] || return 1
+    if (( 8#$a & 2 )) || { (( 8#$a & 16 )) && ! own_group "$g" "$gid"; }; then
+      [ -d "$p" ] && (( 8#$a & 512 )) || return 1
+    fi
+    [ "$p" = / ] && return 0
+    p=$(dirname -- "$p")
+  done
+}
+
+trusted_or_die() {  # $1 = an existing path, $2 = what it is, for the message
+  local p
+  trusted "$1" && return 0
+  p=$(realpath -- "$1")
+  while [[ "$p" != / ]] && ! trusted "$(dirname -- "$p")"; do p=$(dirname -- "$p"); done
+  die "$2: $p can be changed by another user (it is not yours or root's, or others may write to it and it is not sticky); refusing" 2
+}
+
+# May a hook pass this variable? Refused: what the launcher sets itself, hoplon's own settings, and names
+# that change how a shell, loader, interpreter or git starts, or where the network goes. A list of refused
+# names, not of allowed ones: the variables a site needs (modules, MPI, licence paths) have any name at all.
+hook_name_ok() {  # $1 = variable name from a hook, $2 = request, $3 = hook, $4 = verb; die unless it may be passed
   local n=$1
   [[ "$n" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "hook $3: '$2' names a variable that is not a plain identifier" 2
   case "$n" in
-    HOME|XDG_CONFIG_HOME|HOPLON_SANDBOX) die "hook $3: '$2' names $n, which the sandbox sets itself" 2 ;;
-    LD_LIBRARY_PATH) ;;
-    LD_*) die "hook $3: '$2' names $n; loader variables are not passed" 2 ;;
+    PATH|PYTHONPATH|LD_LIBRARY_PATH)
+      [[ "$4" == path ]] || die "hook $3: '$2' is refused; search paths go through 'path'" 2 ;;
+    PERL5LIB|PERLLIB|RUBYLIB|NODE_PATH|CLASSPATH)
+      [[ "$4" == path ]] || die "hook $3: '$2' is refused; search paths go through 'path'" 2 ;;
+    HOME|XDG_*|HOPLON_*)
+      die "hook $3: '$2' names $n, which the sandbox or hoplon sets itself" 2 ;;
+    LD_*|GCONV_PATH|LOCPATH|NLSPATH|GLIBC_TUNABLES|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS|OPENSSL_CONF|OPENSSL_ENGINES|OPENSSL_MODULES)
+      die "hook $3: '$2' names $n; loader variables are not passed" 2 ;;
+    BASH*|SHELLOPTS|ENV|IFS|PROMPT_COMMAND|PS[0-4]|CDPATH|GLOBIGNORE|INPUTRC|FPATH|ZDOTDIR|POSIXLY_CORRECT)
+      die "hook $3: '$2' names $n; variables that change how a shell starts are not passed" 2 ;;
+    PYTHON*|PERL5OPT|PERL5DB|RUBYOPT|NODE_OPTIONS|NODE_REPL_EXTERNAL_MODULE|JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|LUA_INIT*|R_PROFILE*|R_ENVIRON*)
+      die "hook $3: '$2' names $n; variables that change how an interpreter starts are not passed" 2 ;;
+    GIT_*)
+      die "hook $3: '$2' names $n; git's variables are not passed" 2 ;;
+    *_[Pp][Rr][Oo][Xx][Yy])
+      die "hook $3: '$2' names $n; proxy variables are not passed" 2 ;;
   esac
 }
 
@@ -144,6 +233,9 @@ run_hooks() {  # $1 = mode
   if ! [[ -d "$real" ]] || ! mine_only "$real"; then
     die "hooks directory $real is not a directory owned by you and closed to group and others; refusing" 2
   fi
+  trusted_or_die "$real" "hooks directory $real"
+  # a linked hooks directory is only as safe as the folder holding the link
+  if [[ -L "${dir%/}" ]]; then trusted_or_die "$(dirname -- "${dir%/}")" "hooks directory $dir"; fi
   while IFS= read -r -d '' f; do
     name=${f##*/}
     if ! [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then
@@ -153,6 +245,7 @@ run_hooks() {  # $1 = mode
     resolved=$(realpath -e "$f") || die "hook $name: cannot resolve $f" 2
     [[ -f "$resolved" ]] || die "hook $name: $resolved is not a regular file" 2
     mine_only "$resolved" || die "hook $name: $resolved is not owned by you or is writable by group or others; refusing" 2
+    trusted_or_die "$resolved" "hook $name"
     if ! [[ -x "$resolved" ]]; then
       echo "sandbox/run: hook $name ignored: not executable" >&2
       continue
@@ -167,12 +260,7 @@ run_hooks() {  # $1 = mode
       [[ "$line" =~ ^[[:space:]]*$ || "$line" == '#'* ]] && continue
       if [[ "$line" != *[[:cntrl:]]* && "$line" =~ ^(ro|path|env)\ ([^[:space:]]+)$ ]]; then
         verb=${BASH_REMATCH[1]} arg=${BASH_REMATCH[2]}
-        if [[ "$verb" != ro ]]; then hook_name_ok "$arg" "$line" "$name"; fi
-        if [[ "$verb" == env ]]; then
-          case "$arg" in
-            PATH|PYTHONPATH|LD_*) die "hook $name: '$line' is refused; search paths go through 'path'" 2 ;;
-          esac
-        fi
+        if [[ "$verb" != ro ]]; then hook_name_ok "$arg" "$line" "$name" "$verb"; fi
         req_hook+=("$idx") req_verb+=("$verb") req_arg+=("$arg")
       else
         die "hook $name: unknown request $(printf %q "${line:0:200}"); the sandbox does not start" 2
@@ -185,7 +273,7 @@ apply_hook_ro() {
   local i d covered
   for i in "${!req_verb[@]}"; do
     [[ "${req_verb[i]}" == ro ]] || continue
-    if ! ro_check "${req_arg[i]}"; then
+    if ! ro_check "${req_arg[i]}" hook; then
       rep_skip[${req_hook[i]}]+="${rep_skip[${req_hook[i]}]:+; }skipped ro ${req_arg[i]} (${ro_reason%%;*})"
       continue
     fi

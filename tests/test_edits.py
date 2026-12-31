@@ -161,6 +161,17 @@ class TestApprovedFiles(Edits):
             self.assertEqual(self.get("new.txt"), "hello\n")
             g.close()
 
+    def test_a_hidden_file_is_not_remembered(self):
+        turns = [edit(".settings", "one", "two"), reply("ok")]
+        with FakeAPI(turns) as api:
+            g = self.start(api)
+            self.put(".settings", "one\n")
+            (p,) = self.turn(g, ["accept"])
+            g.send({"type": "edits"})
+            self.assertEqual(g.until("edits")["files"], [])
+            g.close()
+        self.assertNotIn("edits_remember", [e["event"] for e in self.audit()])
+
     def test_a_new_process_asks_again(self):
         turns = [edit("a.txt", "one", "two"), reply("ok")]
         with FakeAPI(turns + [edit("a.txt", "two", "three"), reply("ok")]) as api:
@@ -216,6 +227,19 @@ class TestProfileAndRepl(T.Tmp):
         self.assertIn("usage: :edits", text)
         self.assertEqual(eng.edits, "ask")
 
+
+
+class TestOwnPlaceIsNotRemembered(T.Tmp):
+    def test_an_accepted_edit_in_an_own_place_stays_off_the_list(self):
+        cfg = T.G.Config(self.path("home", "hoplon"))
+        cfg.ensure()
+        ep = T.G.Endpoint({"name": "t", "base_url": "https://llm.invalid/v1", "model": "m"}, "t.json")
+        eng = T.G.Engine(cfg, ep, T.G.Session(cfg), T.G.PlainUI())
+        eng.edits = "approved-files"
+        eng.own_place = lambda path: True
+        eng.ui.decide = lambda pending: [setattr(p, "decision", "accept") for p in pending]
+        eng.decide([T.G.Proposal("p1", "edit", "c1", path="a.txt", diff="", reason="r")])
+        self.assertEqual(eng.approved_files, set())
 
 
 class TestOwnPlaces(unittest.TestCase):

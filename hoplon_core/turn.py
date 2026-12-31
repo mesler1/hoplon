@@ -296,6 +296,7 @@ AGENT_NO_RUN = "You can't run anything."
 AGENT_LATE = "That was your last step: write your report now, from what you have, and call no tool."
 AGENT_REFUSED = ("not done: it would need the user's approval, and a sub-agent never asks. Say in your report what "
                  "you would have needed.")
+AGENT_UNLOGGED = f" It would need their approval because {UNLOGGED}."
 
 # Added to the system prompt while a blessed skill could be suggested.
 SKILL_RULES = """
@@ -526,7 +527,8 @@ def asked_line(q):
     f = q.fields
     if q.kind == "allow":
         return one_line(f"to {f.get('tool') or 'write'} {f.get('path')}, which the plan's list doesn't let it write")[0][:300]
-    why = f.get("_asks") or ("it looks like it holds secrets" if f.get("secret") else "")
+    why = f.get("_asks") or ("it looks like it holds secrets" if f.get("secret") else
+                             UNLOGGED if q.unlogged else "")
     verb = {"edit": "to edit", "write": "to write", "delete": "to delete", "read": "to read", "list": "to list",
             "search": "to search", "sandbox": "to run"}.get(q.kind, f"for a {q.kind}")
     return one_line(f"{verb} {proposal_target(q)}" + (f" ({why})" if why else ""))[0][:300]
@@ -595,6 +597,9 @@ class AgentUI:
             self.asked.append(p)
 
 
+SHORT_KEY_WARNED = set()        # endpoints this process has warned about (Engine.warn_short_key)
+
+
 class Engine(Gate):
     """The loop: send, turn tool calls into proposals, collect decisions, send again."""
 
@@ -608,6 +613,7 @@ class Engine(Gate):
         self.client = client or Client(endpoint, profile.params if profile else None,
                                        min_interval=endpoint.effective_min_interval(cfg.min_interval))
         self.audit = cfg.audit
+        self.audit.notify = ui.notice       # the log's own two messages; sub-agents share the log, so once in all
         self.wd = Workdir(os.getcwd())
         self.fixtures = None     # this job's samples folder (Fixtures), made when first needed
         self.external = {}       # name -> tool schema registered by a wrapper
@@ -1003,6 +1009,7 @@ class Engine(Gate):
                 if tokens + ahead > cap:   # even a last request for its report would go past it
                     ended = "limit"
                     break
+                self.warn_short_key(ep, client)
                 try:
                     show()
                     msg, usage = client.chat(wire(msgs, ep.vision), None if late else child.tools(), text)
@@ -1039,7 +1046,7 @@ class Engine(Gate):
                     elif q.error:
                         result = q.reply or f"error: {q.error}"
                     elif q.decision != "accept":
-                        result = AGENT_REFUSED
+                        result = AGENT_REFUSED + (AGENT_UNLOGGED if q.unlogged else "")
                     else:
                         show(kind=q.kind, target=proposal_target(q))
                         result = child.perform(q)
@@ -1177,6 +1184,7 @@ class Engine(Gate):
         self.approved_files.clear()     # approvals are for files in the project, not the copy
         self.wd = Workdir(tree.wd)
         self.box.root, self.box.where = os.path.realpath(tree.wd), self.runs_in + "/" + BOXED + "work"
+        self.box.own_copy = self.box.root
         self.audit.log("work_start", branch=tree.branch, base=tree.base, path=tree.path, steps=w.steps,
                        seconds=w.seconds, source="delegate_write", agent=self.agent, planner=None,
                        writable=w.scratch.writable_paths() if scratch else w.listed.writable_paths(),
@@ -1435,6 +1443,7 @@ class Engine(Gate):
         self.clear_plan()
         self.wd = Workdir(tree.wd)
         self.box.root, self.box.where = os.path.realpath(tree.wd), self.runs_in + "/" + BOXED + "work"
+        self.box.own_copy = self.box.root
         self.audit.log("work_start", branch=tree.branch, base=tree.base, path=tree.path, steps=self.work.steps,
                        planner=({"name": planner[0].name, "base_url": planner[0].base_url, "model": planner[0].model}
                                 if planner else None),
@@ -1530,7 +1539,7 @@ class Engine(Gate):
             try:
                 plan = w.scratch.plan(w.tree.published,
                                       lambda names: self.read_only_among(names, w.tree.sub),
-                                      self.cfg.not_secret)
+                                      self.cfg.not_secret, self.secrets())
             except HoplonError as e:
                 problems.append(f"what would be copied back could not be worked out: {e}")
         elif w.scratch and not problems:
@@ -1539,6 +1548,7 @@ class Engine(Gate):
                        removed=removed, problems=problems, **({"agent": self.agent} if self.agent else {}))
         self.work, self.wd = None, w.home
         self.box.root, self.box.where = os.path.realpath(w.home.root), self.runs_in
+        self.box.own_copy = None
         fx = getattr(self, "fixtures", None)
         if fx and fx.used_in_work and not self.agent:       # a sub-agent's fixtures are its parent's: not its to clear
             try:
@@ -1957,6 +1967,16 @@ class Engine(Gate):
 
     # -- sending
 
+    def warn_short_key(self, ep, client):
+        """Say, once for each endpoint in this process, that its key is too short to be looked for or masked by its
+        value (KEY_MATCH_MIN). Neither the key nor its length is said. An endpoint without a key gets no warning."""
+        key = getattr(client, "_key", None)
+        if not key or match_values([key]) or ep.name in SHORT_KEY_WARNED:
+            return
+        SHORT_KEY_WARNED.add(ep.name)
+        self.ui.notice(f"[!] endpoint '{ep.name}' has a short key: hoplon does not look for or mask that key by its "
+                       "value, so use a longer key if you need that")
+
     def send(self, max_tokens=None, tools=True):
         summary = bool(getattr(self, "_summary_req", False))
         msgs = [self.system()] + wire(self.session.messages, self.active()[0].vision)
@@ -1997,6 +2017,7 @@ class Engine(Gate):
             self.ui.notice(f"rate limited (HTTP 429); retrying in {wait:.0f} s ({attempt}/{max_retries})...")
             return _wait_interruptible(wait)
 
+        self.warn_short_key(ep, client)
         self.ui.waiting(True)
         try:
             if isinstance(client, Client):
@@ -2187,7 +2208,7 @@ class Engine(Gate):
             props = props[:end + 1] if end is not None else props
             self.commands = [c for c in self.commands if c not in after]    # nor left for a bare :run to open
             self.decide(props)
-            if any(not p.auto and not p.error for p in props):
+            if any(not p.auto and not p.error and not (p.unlogged and p.decision != "accept") for p in props):
                 step = 0                # you decided something: you are the brake, so the count starts again
             ended = stopped = False
             moved = None        # a plan, finish or retry that took effect: what follows it was decided for before

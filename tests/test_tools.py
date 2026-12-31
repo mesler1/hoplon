@@ -753,9 +753,9 @@ class TestBlessing(ToolSetBase):
         self.assertEqual((row["as"], row["auto"]), ("root", False))
         self.assertIsNone([c for c in fake_row(G.tool_set_rows(self.cfg, ["fake"]))["tools"]
                            if c["name"] == "queue"][0]["as"])
-        with self.assertRaises(G.HoplonError) as e:                # a pane can't run it either
+        with self.assertRaises(G.HoplonError) as e:                # a run message asks, as the model's call does
             eng.run_user("fake", "status", {"unit": "nginx"})
-        self.assertIn("runs as root, so it asks every time", str(e.exception))
+        self.assertEqual(e.exception.kind, "declined")
 
     def test_a_tool_run_as_root_may_be_let_run_when_blessing(self):
         self.sudo_set()
@@ -852,7 +852,9 @@ class Ui(G.PlainUI):
         self.results.append((p.id, status, note, extra))
 
 
-class TestRunning(ToolSetBase):
+class EngineBase(ToolSetBase):
+    """The fake set, blessed, in an engine whose user declines unless ui.answer says otherwise."""
+
     def setUp(self):
         super().setUp()
         self.home, _ = make_home(self.tmp, "http://127.0.0.1:1/v1")
@@ -868,6 +870,9 @@ class TestRunning(ToolSetBase):
         with open(os.path.join(self.home, "audit.log")) as f:
             return [json.loads(x) for x in f if '"tool_run"' in x]
 
+
+
+class TestRunning(EngineBase):
     def model(self, name, **args):
         p = self.eng.make_proposal({"id": "c1", "function": {"name": name, "arguments": json.dumps(args)}})
         self.eng.decide([p])
@@ -1062,7 +1067,8 @@ class TestRunning(ToolSetBase):
         self.assertIn("gone", self.eng.run_user("fake", "job", {"id": 2})["error"])
 
     def test_the_user_runs_with_the_same_checks(self):
-        r = self.eng.run_user("fake", "kill", {"id": 7})          # not read-only: the user decided by clicking
+        self.ui.answer = "accept"
+        r = self.eng.run_user("fake", "kill", {"id": 7})          # not read-only: it asks first
         self.assertEqual((r["exit"], self.calls()[0]["args"]), (3, ["kill", "7"]))
         self.assertEqual(self.audit()[0]["by"], "user")
         with self.assertRaises(G.HoplonError) as cm:
@@ -1092,6 +1098,89 @@ class TestRunning(ToolSetBase):
 
 
 # ---------------------------------------------------------------- over JSON
+
+class TestRunMessage(EngineBase):
+    """A run message asks whenever the model's call would."""
+
+    def records(self):
+        with open(os.path.join(self.home, "audit.log")) as f:
+            return [json.loads(x) for x in f]
+
+    def test_a_run_message_asks_on_the_same_card(self):
+        cards = []
+        self.ui.decide = lambda pending: [cards.append(p.event()) or setattr(p, "decision", "accept") for p in pending]
+        r = self.eng.run_user("fake", "kill", {"id": 7})
+        self.assertEqual((r["exit"], self.calls()[0]["args"]), (3, ["kill", "7"]))
+        self.assertEqual([(c["kind"], c["set"], c["tool"], c["asked_by"]) for c in cards],
+                         [("tool", "fake", "kill", "user")])
+        events = [e["event"] for e in self.records()]
+        self.assertLess(events.index("proposal"), events.index("decision"))
+        self.assertLess(events.index("decision"), events.index("tool_run"))
+
+    def test_a_declined_run_does_not_run(self):
+        with self.assertRaises(G.HoplonError) as e:
+            self.eng.run_user("fake", "kill", {"id": 7})
+        self.assertEqual((e.exception.kind, self.calls()), ("declined", []))
+
+    def test_it_is_refused_where_no_one_can_answer(self):
+        self.ui.performs = False
+        self.ui.answer = "accept"
+        with self.assertRaises(G.HoplonError) as e:
+            self.eng.run_user("fake", "kill", {"id": 7})
+        self.assertEqual((e.exception.kind, self.calls()), ("asks", []))
+
+    def test_a_tool_that_needs_no_approval_runs_at_once(self):
+        self.ui.decide = lambda pending: self.fail("asked")
+        self.assertEqual(self.eng.run_user("fake", "job", {"id": 1})["exit"], 3)
+
+
+class TestPatterns(ToolSetBase):
+    """A tool set's patterns are matched in a child process with a time limit."""
+
+    SLOW = r"x\w*\w*\w*\w*\w*y"        # polynomial: seconds on a long value, so the test ends without the limit too
+
+    def test_a_slow_pattern_is_stopped_and_the_value_refused(self):
+        param = G.ToolParam({"pattern": self.SLOW}, "t")
+        with mock.patch.object(G, "PATTERN_SECONDS", 0.3):
+            start = time.monotonic()
+            with self.assertRaises(ValueError) as e:
+                param.check("x" + "a" * 240 + "!")
+        self.assertIn("within the time limit", str(e.exception))
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertEqual(param.check("xaay"), "xaay")
+
+    def test_a_pattern_hoplon_cant_run_refuses_the_set(self):
+        for pattern in (r"(a+)+", r"(a)\1", r"("):
+            with self.assertRaises(ValueError) as e:
+                G.ToolParam({"pattern": pattern}, "t")
+            self.assertIn("t.pattern is not a regular expression hoplon runs", str(e.exception), pattern)
+
+    def test_the_whole_value_must_match(self):
+        check = G.ToolParam({"pattern": "cat|dog"}, "t").check
+        self.assertEqual((check("cat"), check("dog")), ("cat", "dog"))
+        for value in ("cats", "hotdog", "cat dog"):
+            self.assertRaises(ValueError, check, value)
+        self.assertEqual(G.ToolParam({"pattern": "(?i)yes|no"}, "t").check("NO"), "NO")
+
+    def test_every_bundled_set_loads_and_its_patterns_match_as_before(self):
+        tools = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
+        samples = ["", "a", "ab_1", "1", "123", "a.service", "a@b.timer", "HEAD", "main", "v1.2.3", "ls", "git-log",
+                   "node01", "123_4", "a b", "-x", "a;b", "a/b", "x" * 300]
+        seen = 0
+        for name in sorted(os.listdir(tools)):
+            tset = G.ToolSet(name, os.path.join(tools, name))
+            self.assertIsNone(tset.error, name)
+            for cmd in tset.tools.values():
+                for param in cmd.params.values():
+                    if param.kind != "pattern":
+                        continue
+                    seen += 1
+                    with G.PatternCheck() as patterns:
+                        for value in samples:
+                            self.assertEqual(patterns.matches(param.rule, value, whole=True),
+                                             bool(re.fullmatch(param.rule, value)), (name, param.rule, value))
+        self.assertGreater(seen, 7)
+
 
 class TestJson(ToolSetBase):
     def start(self, api, args=("--tools", "fake"), bless=True):
@@ -1219,6 +1308,29 @@ class TestJson(ToolSetBase):
         runs = [e for e in self.audit() if e["event"] == "tool_run"]
         self.assertEqual([r["by"] for r in runs], ["user"])
         self.assertEqual(len(self.calls()), 1)
+
+    def test_a_run_that_asks_shows_a_card_and_holds_what_comes_meanwhile(self):
+        with FakeAPI([]) as api:
+            g = self.start(api)
+            g.send({"type": "run", "id": "a", "set": "fake", "tool": "kill", "params": {"id": "4"}})
+            p = g.until("proposal", "ran")
+            self.assertEqual((p["type"], p.get("asked_by")), ("proposal", "user"))
+            self.assertEqual(self.calls(), [])
+            g.send({"type": "run", "id": "b", "set": "fake", "tool": "kill", "params": {"id": "5"}})
+            g.send({"type": "decision", "id": p["id"], "digest": p["digest"], "decision": "accept"})
+            ran = g.until("ran")
+            self.assertEqual((ran["id"], ran["exit"]), ("a", 3))
+            self.assertEqual([e for e in g.events if e["type"] == "error"], [])   # "b" is kept, not turned away
+            q = g.until("proposal", "error")                      # the second one, held until the first was answered
+            self.assertEqual(q["type"], "proposal", q)
+            g.send({"type": "stop"})
+            ran = g.until("ran", "error")
+            self.assertEqual((ran["type"], ran.get("id"), ran.get("error")), ("ran", "b", "declined by the user"), ran)
+            g.send({"type": "run", "id": "c", "set": "fake", "tool": "job", "params": {"id": "6"}})
+            self.assertEqual(g.until("ran")["exit"], 3)          # the stop doesn't reach the next one
+            g.close()
+        self.assertNotEqual(p["id"], q["id"])
+        self.assertEqual([c["args"] for c in self.calls()], [["kill", "4"], ["job", "6"]])
 
     def test_run_needs_an_enabled_tool_set_and_can_be_switched(self):
         with FakeAPI([]) as api:

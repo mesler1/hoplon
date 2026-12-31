@@ -7,6 +7,8 @@ import shlex
 import subprocess
 import sys
 
+from running import start_dir
+
 from . import Feature
 
 
@@ -28,6 +30,7 @@ def sandbox_shell_argv(core, spec):
         argv += ["--sandbox-root", spec["root"]]
     if spec.get("fixtures"):
         argv += ["--sandbox-fixtures", spec["fixtures"]]
+    argv += [f"--sandbox-read-only={p}" for p in spec.get("read_only") or ()]     # this session's marks
     return argv
 
 
@@ -118,6 +121,12 @@ class SandboxInfo(Feature):
         work_feat = next((f for f in m.features if f.name == "work"), None)
         fx_feat = next((f for f in m.features if f.name == "fixtures"), None)
         work_root = (work_feat.info or {}).get("path") if work_feat else None
+        # what you marked read-only for this session, as hoplon last said it: the shell mounts it read-only too
+        perm_feat = next((f for f in m.features if f.name == "permissions"), None)
+        places = (perm_feat.info or {}).get("files") if perm_feat else None
+        folder = places[0] if isinstance(places, list) and places and isinstance(places[0], dict) else {}
+        marked = [x["pattern"] for x in folder.get("read_only") or [] if isinstance(x, dict)
+                  and x.get("source") == "this session" and isinstance(x.get("pattern"), str)]
         fx_info = (fx_feat.info or {}) if fx_feat else {}
         fx_dir = fx_info.get("dir") if fx_info.get("approved") else None
         spec = {
@@ -129,6 +138,7 @@ class SandboxInfo(Feature):
             "cwd": h.get("cwd") or os.getcwd(),
             "root": work_root if isinstance(work_root, str) and work_root else None,
             "fixtures": fx_dir if isinstance(fx_dir, str) and fx_dir else None,
+            "read_only": marked,
         }
         m.actions.append(("sandbox_shell", spec))
 
@@ -140,7 +150,7 @@ class SandboxInfo(Feature):
             return None
         cmd = popup_command(c, spec).replace("#", "##")         # a popup's command is a tmux format
         cwd = spec.get("cwd") or os.getcwd()
-        code = subprocess.call(["tmux", "display-popup", "-E", "-w", "90%", "-h", "85%", "-d", cwd,
+        code = subprocess.call(["tmux", "display-popup", "-E", "-w", "90%", "-h", "85%", "-d", start_dir(cwd),
                                 "-T", " sandbox shell ", cmd])
         app.m.note("sandbox shell closed" if code == 0 else f"sandbox shell exited with code {code}",
                    c.Q if code == 0 else c.W)

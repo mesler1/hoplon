@@ -38,7 +38,8 @@ It is used whenever you don't give `-p`. See [Configuration](configuration.md).
 ### Where should I start hoplon?
 
 In your project's own directory. That is the folder the model works in. Coding mode and the sandbox
-are refused in your home directory, a directory above it, and credential directories such as `~/.ssh`.
+are refused in your home directory, a directory above it, hoplon's own config and state directories (and directories
+holding them, such as `~/.config`), and credential directories such as `~/.ssh`.
 
 ### How do I get a release, and which version am I running?
 
@@ -46,21 +47,21 @@ Releases are git tags named `hoplon-vX.Y.Z`. In your clone:
 
 ```bash
 git fetch --tags
-git checkout hoplon-v4.2.0
+git checkout hoplon-v4.2.1
 ```
 
 Check the tag's signature too, with the allowed keys in `.github/allowed_signers` (read from a
 trusted copy, such as the one on `main`):
 
 ```bash
-git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=<that file> verify-tag hoplon-v4.2.0
+git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=<that file> verify-tag hoplon-v4.2.1
 ```
 
 A release you downloaded from GitHub was checked by the release workflow, but `git verify-tag` is
 the check you can make yourself.
 
-`hoplon --version` says what is running: `4.2.0` on the release itself, `4.2.0+abc1234` on a later
-commit, and `4.2.0+abc1234.dirty` when you have changes that aren't committed. So a version never
+`hoplon --version` says what is running: `4.2.1` on the release itself, `4.2.1+abc1234` on a later
+commit, and `4.2.1+abc1234.dirty` when you have changes that aren't committed. So a version never
 claims a release it isn't.
 
 ## Endpoints and models
@@ -106,10 +107,18 @@ in hoplon-tui) shows the files and switches the mode for the session. For change
 all, use a [work session](#work-sessions). See
 [Endpoints and profiles](endpoints-and-profiles.md).
 
+### It says the audit log can't be written, and everything asks
+
+hoplon records every approval it makes on its own before acting on it. While it can't write
+`audit.log` (a full disk, wrong permissions, something else where the file goes), it makes none: reads in
+coding mode, offline sandboxed runs, a work session's edits and the rest ask you instead, and where
+nobody can answer they are refused. Fix what the message names. The next record that is written ends
+it; you don't have to restart. See [SECURITY.md](../SECURITY.md).
+
 ### Which files count as secrets, and can I see them before a run?
 
 Files such as `.env*`, `.netrc`, private keys and keystores, directories such as `.aws` and `.ssh`, every
-`.git` directory, and any file whose contents look like a secret, your endpoint's key included. They
+`.git` directory, and any file whose contents look like a secret, your endpoint's key included if it has 8 characters or more. They
 are hidden from the sandbox, and reading or editing one asks. `:secrets` (`/secrets` in hoplon-tui, or
 `hoplon --secrets` from the shell) lists what is hidden and why, so you can mark test fixtures that
 hold no real secret before a run. See [Sandboxed runs](sandbox.md#sandboxed-runs).

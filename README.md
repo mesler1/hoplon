@@ -2,11 +2,12 @@
 
 A coding agent for power users who want full control over everything it does.
 
-**Zero dependencies.** A small Python program, a few modules and about 17,000 lines, using only the
-standard library. There's nothing to `pip install` and nothing pulled in. `hoplon_core/gate.py` alone
-decides what runs, so that's the file to read first, and your own agent can read all of it before you
-run it ([AUDIT.md](AUDIT.md) maps each security claim to its code and test). All it needs is Python
-3.10 or newer: when your `python3` is older (3.6 on SLES 15 and RHEL 8), hoplon runs itself with the newest
+**Zero dependencies.** Hoplon is plain Python using only the standard library, so there's nothing to
+`pip install` and nothing pulled in. It isn't tiny: about 18,000 lines, plus about 12,400 for the optional
+terminal UI. You don't have to read all of it to check the part that matters most. What runs is decided in
+one file, `hoplon_core/gate.py` (about 3,100 lines), so start there. Your own agent can read the rest before
+you run it ([AUDIT.md](AUDIT.md) maps each security claim to its code and test). All it needs is Python 3.10
+or newer: when your `python3` is older (3.6 on SLES 15 and RHEL 8), hoplon runs itself with the newest
 `python3.1x` it finds on your `PATH` that no other user could have put there, or the one `HOPLON_PYTHON` names
 (a full path). The terminal UI is optional and adds tmux 3.2 or newer.
 
@@ -27,7 +28,8 @@ run it ([AUDIT.md](AUDIT.md) maps each security claim to its code and test). All
   keys are masked in output.
 - **Your project can't configure the agent.** No endpoint, profile or setting comes from the folder
   you work in, and every endpoint, profile, skill and memory needs your approval. The project's
-  `.hoplon/` can only add read-only rules, which restrict the model.
+  `.hoplon/` can carry tool sets, panels, skills and memory, each used only after you bless it, and a
+  list of read-only files, which only restricts the model.
 - **What you approve is what happens.** An approval is tied to the exact change you saw.
 - **Autonomy on a leash.** Work sessions run in a private copy, and you merge the result yourself.
 

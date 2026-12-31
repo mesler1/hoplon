@@ -107,20 +107,8 @@ class PlainUI:
         for p in pending:
             p.decision = "decline" if p.kind != "external" else "declined"
             what = p.fields.get("path") or p.fields.get("tool") or p.fields.get("goal") or p.fields.get("argv")
-            self.notice(f"{p.kind} proposal {p.id} ({one_line(str(what))[0]}) declined: no terminal")
-
-    def queue_image(self, msg):
-        path = msg.get("path")
-        if not isinstance(path, str) or not path:
-            self.error("attach_image needs 'path'", "bad_message")
-            return
-        try:
-            i = self.engine.attach_image(path, "wrapper")
-        except HoplonError as err:
-            self.error(str(err), err.kind)
-            return
-        self.emit({"type": "image_attached", "path": path, "waiting": len(self.engine.images),
-                   **{k: i[k] for k in ("kind", "width", "height", "bytes", "tokens", "sha256")}})
+            self.notice(f"{p.kind} proposal {p.id} ({one_line(str(what))[0]}) declined: no terminal"
+                        + (f", and {UNLOGGED}" if p.unlogged else ""))
 
     def result(self, p, status, note, **extra):
         pass
@@ -351,8 +339,21 @@ class TtyUI(PlainUI):
                 head = (f"Delete {path} ({f['size']} bytes):\n  it can't be shown: {one_line(f['undiffable'])[0]}"
                         if f.get("undiffable") else f"Delete {path}:\n{margin(f['diff'] or '(an empty file)')}")
             elif p.kind == "sandbox":
-                head = (f"Run in the sandbox, with the network ON:\n    $ {show_exact(f['command'])}\n"
-                        "It works on a throwaway copy of the project, but it could send what it reads anywhere.")
+                head = (f"Run in the sandbox, with the network {'ON' if f.get('network') else 'off'}:\n"
+                        f"    $ {show_exact(f['command'])}\nIt works on a throwaway copy of the project"
+                        + (", but it could send what it reads anywhere." if f.get("network") else "."))
+            elif p.kind == "finish":
+                checks = "".join(f"\n  {label}: {show_exact(f[k])}" for k, label in (("test", "test"), ("check", "check"))
+                                 if f.get(k))
+                head = f"Finish item {f.get('n', '?')}: {one_line(f.get('summary', ''))[0]}{checks}"
+            elif p.kind == "retry":
+                head = f"Try item {f.get('n', '?')} again: {one_line(f.get('hint', ''))[0]}"
+            elif p.kind == "log":
+                head = f"Let the model query hoplon's audit log ({one_line(str(f.get('mode', 'summary')))[0]})?"
+            elif p.kind == "state":
+                head = "Let the model read this session's settings?"
+            elif p.kind == "memory_read":
+                head = f"Read memory {one_line(f.get('scope', '?'))[0]}/{one_line(f.get('name', '?'))[0]}?"
             elif p.kind == "tool":
                 head = (f"Run {tool_label(p.event())}, from {one_line(f['source'])[0]} (a tool that "
                         + ("its set says only reads" if f.get("access") == "read" else "changes something")
@@ -566,7 +567,7 @@ class JsonUI:
         self.busy = False        # a turn is going on (run_json sets it, under lock)
         self.starting_work = False   # that turn is starting a work session (it may not be on yet)
         self.lock = threading.Lock()
-        self._write_lock = threading.Lock()
+        self._write_lock = threading.RLock()    # a signal can leave it held; the exit must still get to emit
         self.again = []          # messages read while a stop came in, handled next
 
     def emit(self, ev):
@@ -690,73 +691,80 @@ class JsonUI:
             "id": plan["id"], "goal": plan["goal"],
             "steps": [{k: v for k, v in st.items() if not k.startswith("_")} for st in plan["steps"]]}})
 
+    holding = False     # a run message's card waits, between turns: other messages wait their turn (decide)
+
     def decide(self, pending):
         """Emit every blocking proposal, then wait for decisions in any order.
         No answer, EOF, or an unknown ID means decline. A decision must echo the proposal's digest; one that
         doesn't is refused and the proposal still waits (see digest)."""
-        for p in pending:
-            ev = self._flag_event(p, p.event())
-            ev["digest"] = p.digest = digest(ev)
-            self.emit(ev)
-        waiting = {p.id: p for p in pending}
-        while waiting:
-            msg = self.read()
-            if msg is None or (self.engine and self.engine.halt):
-                if msg is not None and msg.get("type") != "halt":
-                    self.again.append(msg)      # not lost: it is handled after the turn
-                break
-            t = msg.get("type")
-            if t == "halt":
-                continue
-            pid = msg.get("id")
-            if t in ("decision", "result") and pid in waiting and msg.get("digest") != waiting[pid].digest:
-                self.error(f"{pid}: that answer is for a proposal other than the one waiting (its digest is "
-                           f"{'missing' if 'digest' not in msg else 'different'}); it still waits", "digest_mismatch")
-            elif t == "decision" and pid in waiting and waiting[pid].kind != "external":
-                p = waiting.pop(pid)
-                p.decision = msg.get("decision") if msg.get("decision") in ("accept", "decline") else "decline"
-                if p.decision == "accept" and msg.get("not_secret") is True and p.fields.get("secret"):
-                    p.fields["_not_secret"] = True
-                if p.kind == "memory" and p.decision == "accept" and "edited_text" in msg:
-                    edited = msg.get("edited_text")
-                    if isinstance(edited, str) and edited.strip():
-                        p.fields["_edited_text"] = edited
-                    else:
+        held, waiting = [], {p.id: p for p in pending}
+        try:
+            for p in pending:
+                ev = self._flag_event(p, p.event())
+                ev["digest"] = p.digest = digest(ev)
+                self.emit(ev)
+            while waiting:
+                msg = self.read()
+                if msg is None or (self.engine and self.engine.halt):
+                    if msg is not None and msg.get("type") != "halt":
+                        self.again.append(msg)      # not lost: it is handled after the turn
+                    break
+                t = msg.get("type")
+                if t == "halt":
+                    continue
+                pid = msg.get("id")
+                if t in ("decision", "result") and pid in waiting and msg.get("digest") != waiting[pid].digest:
+                    self.error(f"{pid}: that answer is for a proposal other than the one waiting (its digest is "
+                               f"{'missing' if 'digest' not in msg else 'different'}); it still waits", "digest_mismatch")
+                elif t == "decision" and pid in waiting and waiting[pid].kind != "external":
+                    p = waiting.pop(pid)
+                    p.decision = msg.get("decision") if msg.get("decision") in ("accept", "decline") else "decline"
+                    if p.decision == "accept" and msg.get("not_secret") is True and p.fields.get("secret"):
+                        p.fields["_not_secret"] = True
+                    if p.kind == "memory" and p.decision == "accept" and "edited_text" in msg:
+                        edited = msg.get("edited_text")
+                        if isinstance(edited, str) and edited.strip():
+                            p.fields["_edited_text"] = edited
+                        else:
+                            p.decision = "decline"
+                            self.error(f"{pid}: edited_text must be non-empty text; the memory proposal was declined",
+                                       "bad_message")
+                    if p.kind == "allow" and p.decision == "accept":
+                        p.scope = msg.get("scope", "file")
+                        if p.scope not in ("file", "folder") or (p.scope == "folder" and not p.fields.get("folder")):
+                            p.decision = "decline"
+                            self.error(f"{pid}: scope must be \"file\" or \"folder\" (a folder only if the proposal "
+                                       "offers one); it was declined", "bad_message")
+                    if p.kind == "plan" and p.decision == "accept" and not plan_choice(p, msg):
                         p.decision = "decline"
-                        self.error(f"{pid}: edited_text must be non-empty text; the memory proposal was declined",
-                                   "bad_message")
-                if p.kind == "allow" and p.decision == "accept":
-                    p.scope = msg.get("scope", "file")
-                    if p.scope not in ("file", "folder") or (p.scope == "folder" and not p.fields.get("folder")):
-                        p.decision = "decline"
-                        self.error(f"{pid}: scope must be \"file\" or \"folder\" (a folder only if the proposal "
-                                   "offers one); it was declined", "bad_message")
-                if p.kind == "plan" and p.decision == "accept" and not plan_choice(p, msg):
-                    p.decision = "decline"
-                    self.error(f"{pid}: approve must list step numbers, and edits map a command step's number to "
-                               "its new command; the plan was declined", "bad_message")
-            elif t == "result" and pid in waiting and waiting[pid].kind == "external":
-                p = waiting.pop(pid)
-                p.decision = msg.get("status") if msg.get("status") in ("ok", "declined", "error") else "declined"
-                p.result = msg.get("output", "")
-            elif t in ("decision", "result"):
-                self.error(f"no pending proposal {pid!r} of that kind", "unknown_id")
-            elif t == "attach":
-                self.queue_attach(msg)
-            elif t == "attach_image":
-                self.queue_image(msg)
-            elif t in INSPECT:
-                inspect(self.engine, self, msg)
-            elif t in ("shell_run", "shell_run_exit"):
-                log_shell_event(self.engine, self, msg)
-            elif t == "stop":
-                self.error("nothing is running in the sandbox", "not_running")
-            elif t == "work_allow":         # the engine waits for these decisions: nothing else is changing the list
-                self.work_allow(msg)
-            elif self.answer_now(msg):
-                pass
-            else:
-                self.error(f"'{t}' is not allowed while proposals are pending", "busy")
+                        self.error(f"{pid}: approve must list step numbers, and edits map a command step's number to "
+                                   "its new command; the plan was declined", "bad_message")
+                elif t == "result" and pid in waiting and waiting[pid].kind == "external":
+                    p = waiting.pop(pid)
+                    p.decision = msg.get("status") if msg.get("status") in ("ok", "declined", "error") else "declined"
+                    p.result = msg.get("output", "")
+                elif t in ("decision", "result"):
+                    self.error(f"no pending proposal {pid!r} of that kind", "unknown_id")
+                elif t == "attach":
+                    self.queue_attach(msg)
+                elif t == "attach_image":
+                    self.queue_image(msg)
+                elif t in INSPECT:
+                    inspect(self.engine, self, msg)
+                elif t in ("shell_run", "shell_run_exit"):
+                    log_shell_event(self.engine, self, msg)
+                elif t == "stop":
+                    self.error("nothing is running in the sandbox", "not_running")
+                elif t == "work_allow":         # the engine waits for these decisions: nothing else is changing the list
+                    self.work_allow(msg)
+                elif self.answer_now(msg):
+                    pass
+                elif self.holding:
+                    held.append(msg)            # handled, in order, once this is over
+                else:
+                    self.error(f"'{t}' is not allowed while proposals are pending", "busy")
+        finally:
+            self.again = held + self.again
         for p in waiting.values():
             p.decision = "declined" if p.kind == "external" else "decline"
             p.result = ""
@@ -1159,13 +1167,13 @@ def merge_act(e, m, front):
                           EXIT_USAGE, "merge")
     protected = lambda names: e.read_only_among(names, r.get("sub", "."))    # noqa: E731
     if sc and m.get("diff"):
-        plan = scratch_plan_text(sc.plan(r["head"], protected, e.cfg.not_secret))
+        plan = scratch_plan_text(sc.plan(r["head"], protected, e.cfg.not_secret, e.secrets()))
         text = run_git(["log", "-p", "--stat", "--no-ext-diff", "--no-textconv", "--reverse",
                         f"{sc.base}..{r['head']}"], sc.top)[1]
         return {"branch": r["branch"], "waiting": waiting_branches(e),
                 "diff": f"Copying back into {sc.folder}:\n" + "\n".join(plan) + "\n\n" + text[:2_000_000]}
     if sc:
-        done, skipped = sc.copy_back(r["head"], protected, e.cfg.not_secret)
+        done, skipped = sc.copy_back(r["head"], protected, e.cfg.not_secret, e.secrets())
         merge_done(e, r)
         kept = None
         if skipped:
@@ -1503,7 +1511,7 @@ def not_secret_ask(e, m):
     marks = []
     for p in (x["path"] for x in m["marks"]):
         rel = os.path.relpath(os.path.join(m["cwd"], p), e.wd.root)
-        if rel.startswith(".."):
+        if rel == ".." or rel.startswith("../"):
             print(f"{show_exact(p)}: not in the project, skipped")
             continue
         try:
@@ -2695,6 +2703,12 @@ class Repl:
             print(f"hoplon: {exact(str(err))[0]}")
 
     def do_attach(self, path):
+        try:        # looked at before it is opened: opening a named pipe would wait for someone to write to it
+            regular = stat.S_ISREG(os.stat(os.path.expanduser(path)).st_mode)
+        except OSError as e:
+            raise HoplonError(f"cannot read {path}: {e.strerror}", EXIT_USAGE)
+        if not regular:
+            raise HoplonError(f"{path} is not a regular file", EXIT_USAGE)
         if is_image_file(path):
             i = self.e.attach_image(path, "repl")
             print(f"attached {one_line(path)[0]} ({i['kind']} {i['width']}x{i['height']}, {i['bytes']} bytes, about "
@@ -3041,15 +3055,28 @@ def run_json(engine, ui, first_prompt, attachments, after_hello=()):
             if type(rid) not in (int, str):
                 ui.error("run needs 'id': a string or a number, which the answer repeats", "bad_message")
                 continue
+            # A run that asks waits for an answer between turns, so it counts as busy, as a turn does: stop declines
+            # what is waiting, work_end comes after it, and other messages wait their turn.
+            with ui.lock:
+                ui.busy = ui.holding = True
             try:
                 r = engine.run_user(msg.get("set"), msg.get("tool"), msg.get("params", {}))
             except HoplonError as err:
                 r = {"error": str(err)}
+            finally:
+                with ui.lock:
+                    ui.busy, ui.holding, why, engine.halt = False, False, engine.halt, None
+                    Sandbox.stop.clear()
             if r["error"]:
                 ui.emit({"type": "ran", "id": rid, "error": r["error"]})
             else:
                 ui.emit({"type": "ran", "id": rid, "exit": r["exit"], "output": r["output"], "note": r["note"],
                          "cached": r["cached"] is not None, "ms": r["ms"], "redacted": r["redacted"]})
+            if why == "end" and engine.work:        # work_end came while its card waited
+                try:
+                    engine.end_work("ended")
+                except HoplonError as err:
+                    ui.error(str(err), err.kind)
         elif t == "files":
             list_files(engine, ui, msg)
         elif t == "read":
@@ -3111,6 +3138,7 @@ def arg_parser():
     ap.add_argument("--sandbox-network", choices=("on", "off"), help=argparse.SUPPRESS)
     ap.add_argument("--sandbox-root", metavar="DIR", help=argparse.SUPPRESS)
     ap.add_argument("--sandbox-fixtures", metavar="DIR", help=argparse.SUPPRESS)
+    ap.add_argument("--sandbox-read-only", metavar="PATH", action="append", default=[], help=argparse.SUPPRESS)
     ap.add_argument("--json", action="store_true", help="JSON Lines over stdio, for wrappers")
     ap.add_argument("--bless", metavar="PATH",
                     help="review and bless a skill or tool set directory, endpoint, profile, hook or memory file")
@@ -3197,11 +3225,23 @@ def run_sandbox_shell_cli(cfg, args):
         root = args.sandbox_root
     set_looks_file(os.path.join(cfg.home, "secret-scan.json"))
     box = Sandbox(conf, root, eprint)
+    if args.sandbox_root and is_own_copy(box.root):     # hoplon-tui, on a work session's copy
+        box.own_copy = box.root
     box.display_root = os.path.realpath(os.getcwd())
     if conf.get("modules"):
         box.modules = detect_modules(work_target=box.work_dir)
     box.excused = cfg.not_secret
     box.where = where_path(sandbox_info())
+    # The read-only list, built as the engine builds it. It is the project's here, whatever --sandbox-root holds.
+    project = os.path.realpath(os.getcwd())
+    kept = kept_choices(cfg, project, eprint)
+    marks = []
+    for mark in args.sandbox_read_only:
+        try:
+            marks.append(("/".join(split_rel(mark)), mark.endswith("/")))
+        except ValueError as e:
+            raise HoplonError(f"--sandbox-read-only {show_exact(mark)}: {e}", EXIT_USAGE, "sandbox") from None
+    box.read_only = read_only_list(Workdir(project), persona.read_only, kept[0]["marks"] if kept else (), marks)
     problem = box.problem()
     if problem:
         raise HoplonError(f"the model's sandbox can't run here: {problem}", EXIT_USAGE, "sandbox")

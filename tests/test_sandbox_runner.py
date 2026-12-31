@@ -152,11 +152,13 @@ class TestSandboxConfig(unittest.TestCase):
                 box = G.Sandbox(conf(), ".", print)
                 self.assertIn("not a supported way to run it", box.problem() or "", env)
                 self.assertIn("won't work here", box.info()["problem"])
+        project = tempfile.TemporaryDirectory()         # not /tmp itself: the run's private state directory is under it
+        self.addCleanup(project.cleanup)
         for there in (False, True):                     # "none" says it is not one, whatever the marker files say
             with mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "none"}), \
                     mock.patch.object(G.shutil, "which", return_value="/usr/bin/podman"), \
                     mock.patch.object(G.os.path, "exists", return_value=there):
-                self.assertIsNone(G.Sandbox(conf(), "/tmp", print).problem())
+                self.assertIsNone(G.Sandbox(conf(), project.name, print).problem())
         with mock.patch.dict(os.environ, {"HOPLON_SANDBOX": "testbox"}), mock.patch.object(G.shutil, "which", return_value=None):
             self.assertIn("container", G.Sandbox(conf(), ".", print).problem())    # not "podman is not installed"
 
@@ -1436,6 +1438,71 @@ class TestSandboxShell(Tmp):
             events = [json.loads(ln)["event"] for ln in f if ln.strip()]
         self.assertIn("sandbox_shell", events)
         self.assertIn("sandbox_shell_exit", events)
+
+    def test_the_shell_command_mounts_the_read_only_list_read_only(self):
+        """hoplon --sandbox-shell, which /sandbox shell runs too: the profile's list, the project's, what you kept and
+        this session's marks, read from your project even when a work copy is what's mounted."""
+        import pty
+        proj, copy = self.path("proj"), self.path("copy")
+        names = ["by-profile", "by-project", "by-keeping", "by-session", "free"]
+        for root in (proj, copy):
+            os.makedirs(os.path.join(root, ".hoplon"))
+            for n in names:
+                with open(os.path.join(root, n), "w") as f:
+                    f.write("x\n")
+        with open(os.path.join(proj, ".hoplon", "read-only"), "w") as f:       # the copy has no list of its own
+            f.write("by-project\n")
+        home, ep_path = make_home(self.tmp, "http://127.0.0.1:1/v1")
+        bless_path(home, ep_path)
+        prof_path = write_json(os.path.join(home, "profiles", "coder.json"),
+                               {"name": "coder", "endpoint": "test", "coding": True, "read_only": ["by-profile"],
+                                "sandbox": {"image": "alpine:3"}})
+        bless_path(home, prof_path)
+        log = self.path("podman.log")
+        fake_bin = self.path("bin")
+        os.makedirs(fake_bin)
+        with open(os.path.join(fake_bin, "podman"), "w") as f:
+            f.write(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {shlex.quote(log)}\nexit 0\n")
+        os.chmod(os.path.join(fake_bin, "podman"), 0o755)
+        G.save_project_choices(G.Config(home), proj, {"asked": None, "marks": [("by-keeping", False, "r")]})
+        env = dict(os.environ, XDG_CONFIG_HOME=os.path.dirname(home), HOPLON_SANDBOX="none",
+                   PATH=fake_bin + os.pathsep + os.environ["PATH"])
+        hoplon_bin = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hoplon")
+
+        def shell(*more):
+            master, slave = pty.openpty()
+            try:
+                r = subprocess.run([sys.executable, hoplon_bin, "--sandbox-shell", "-p", "coder",
+                                    "--sandbox-read-only=by-session", *more], cwd=proj, env=env, stdin=slave,
+                                   stdout=slave, stderr=subprocess.PIPE, text=True, timeout=30)
+            finally:
+                os.close(master)
+                os.close(slave)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(log) as f:
+                args = f.read().splitlines()
+            return sorted(n for n in names if any(a.endswith(f":/work/{n}:ro") for a in args))
+
+        self.assertEqual(shell(), ["by-keeping", "by-profile", "by-project", "by-session"])
+        with mock.patch.dict(env):                      # a work copy, as hoplon-tui passes it (not one of hoplon's own)
+            env["HOPLON_SANDBOX"] = "none"
+            self.assertEqual(shell("--sandbox-root", copy), ["by-keeping", "by-profile", "by-project", "by-session"])
+
+    def test_tui_sandbox_shell_passes_the_session_marks(self):
+        tui_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tui")
+        if tui_dir not in sys.path:
+            sys.path.insert(0, tui_dir)
+        import conversation as C
+        from features import sandbox as SB
+        m = C.Model()
+        m.hello = {"profile": {"name": "coder"}, "cwd": "/p", "features": []}
+        m.runner = {"engine": "podman", "network": False, "problem": None}
+        perm = next(f for f in m.features if f.name == "permissions")
+        perm.info = {"files": [{"place": "folder", "read_only": [{"pattern": "data/", "source": "this session"},
+                                                                {"pattern": "a.h5", "source": "this project"}]}]}
+        m.submit("/sandbox shell")
+        argv = SB.sandbox_shell_argv(C, m.actions[0][1])
+        self.assertEqual([a for a in argv if a.startswith("--sandbox-read-only")], ["--sandbox-read-only=data/"])
 
     def test_tui_sandbox_shell_command_and_popup_argv(self):
         tui_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tui")

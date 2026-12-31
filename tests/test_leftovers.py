@@ -3,6 +3,7 @@ and why, the exact command that removes it, and a clean that removes only what i
 place it looks is pointed into a temp directory here (TMPDIR, XDG_RUNTIME_DIR, TMUX_TMPDIR, XDG_STATE_HOME, a fake
 podman on PATH), so the tests never see, or touch, the real ones."""
 
+import ast
 import io
 import json
 import os
@@ -219,6 +220,81 @@ class TestScan(Places):
         self.assertEqual(names["hoplon-tui.AAAA"]["stale"], "no hoplon-tui is listening in it")
         self.assertIsNone(names["hoplon-tui.BBBB"]["stale"])
         self.assertIn("socket file is left", names["hoplon-tui-123"]["stale"])
+
+    def test_a_tmux_socket_of_another_user_is_not_listed(self):
+        sockets = os.path.join(self.tmux, f"tmux-{os.getuid()}")
+        self.write(os.path.join(sockets, "hoplon-tui-123"), "")
+        self.assertEqual(len(G.leftover_tui([], sockets)), 1)
+        mine = os.getuid()
+        with mock.patch.object(G.os, "getuid", lambda: mine + 1):
+            self.assertEqual(G.leftover_tui([], sockets), [])
+
+    def test_a_temporary_file_or_folder_in_use_is_never_safe_to_remove(self):
+        folder = os.path.join(self.tmpdir, "hoplon-root-inuse")
+        buffer = os.path.join(self.tmpdir, "hoplon-mem-inuse.md")
+        os.makedirs(folder)
+        self.write(buffer, "x")
+        self.old(folder)
+        self.old(buffer)
+        holders = [subprocess.Popen(["sleep", "60"], cwd=folder),                  # works in one
+                   subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", buffer])]    # names the other
+        for p in holders:
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+        items = {os.path.basename(i["path"]): i for i in G.leftover_temp(self.tmpdir)}
+        for name in ("hoplon-root-inuse", "hoplon-mem-inuse.md"):
+            self.assertEqual((items[name]["stale"], items[name]["safe"], items[name]["remove"]), (None, False, ""))
+            self.assertIn("in use", items[name]["what"])
+        for p in holders:
+            p.kill()
+            p.wait()
+        items = G.leftover_temp(self.tmpdir)
+        self.assertEqual([bool(i["safe"]) for i in items], [True, True])
+
+    def test_a_folder_hoplon_holds_for_a_run_is_in_use(self):
+        with G.held_dir(prefix="hoplon-empty-") as d:
+            self.old(d)
+            (item,) = G.leftover_temp(self.tmpdir)
+            self.assertEqual((item["stale"], item["safe"]), (None, False))
+
+    def test_every_temporary_name_hoplon_makes_is_listed(self):
+        """Every file or folder the source makes in the system's temporary folder, by the start and end of its
+        name, is one leftover_temp knows. A call with dir= makes it elsewhere."""
+        root = os.path.dirname(HERE) if os.path.basename(HERE) == "tests" else HERE
+        makers = {"mkstemp": False, "mkdtemp": True, "TemporaryDirectory": True, "held_dir": True,
+                  "NamedTemporaryFile": False}
+        sources = [os.path.join(root, "hoplon")]
+        for top in ("hoplon_core", "tui", "tools", "panels"):
+            for d, _, files in os.walk(os.path.join(root, top)):
+                sources += [os.path.join(d, f) for f in files if f.endswith(".py") or f == "hoplon-tui"]
+        found = set()
+        for path in sources:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            if text.startswith(("#!/bin/sh", "#!/usr/bin/env bash", "#!/bin/bash")):
+                continue
+            for node in ast.walk(ast.parse(text)):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "attr", getattr(node.func, "id", None))
+                kw = {k.arg: k.value for k in node.keywords}
+                if name not in makers or "dir" in kw:
+                    continue
+                if name == "TemporaryDirectory" and isinstance(kw.get("prefix"), ast.Name):
+                    continue                                    # held_dir itself: its callers are checked
+                where = f"{os.path.relpath(path, root)}:{node.lineno}"
+                self.assertIsInstance(kw.get("prefix"), ast.Constant, f"{where}: give the name a literal prefix")
+                suffix = kw["suffix"].value if "suffix" in kw else ""
+                found.add((kw["prefix"].value, suffix, makers[name]))
+        with open(os.path.join(root, "sandbox", "run"), encoding="utf-8") as f:
+            found |= {(m, "", True) for m in re.findall(r"mktemp -d [^\n]*/(hoplon-[\w-]*?)X{4,}", f.read())}
+        self.assertIn(("hoplon-sbx-", "", True), found)
+        self.assertGreater(len(found), 8)
+        for prefix, suffix, is_dir in sorted(found):
+            with self.subTest(prefix=prefix, suffix=suffix):
+                path = os.path.join(self.tmpdir, prefix + "q1w2e3r4" + suffix)
+                os.mkdir(path) if is_dir else self.write(path, "x")
+                self.assertIn(path, [i["path"] for i in G.leftover_temp(self.tmpdir)])
 
     def test_clean_removes_only_what_is_stale_and_safe_now(self):
         proj = self.repo("proj")

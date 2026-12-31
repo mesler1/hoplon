@@ -95,6 +95,20 @@ class TestClientStreamGuards(unittest.TestCase):
                                      {"id": "b", "function": {"name": "read_file", "arguments": [1]}}])
         self.assertEqual([t["function"]["arguments"] for t in msg["tool_calls"]], ['{"path": "a"}', "[1]"])
 
+    def test_arguments_streamed_as_an_object_stay_with_the_call(self):
+        raw = (b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read_file",'
+               b'"arguments":{"path":"\\u00e9.txt"}}}]},"finish_reason":"tool_calls"}]}\n\n')
+        _, (msg, _) = self._sse_stream(raw)
+        self.assertEqual(msg["tool_calls"][0]["function"]["arguments"], '{"path": "\u00e9.txt"}')
+
+    def test_an_empty_object_before_arguments_sent_as_text_adds_nothing(self):
+        raw = (b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read_file",'
+               b'"arguments":{}}}]}}]}\n\n'
+               b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\\"path\\": \\"a\\"}"}}]},'
+               b'"finish_reason":"tool_calls"}]}\n\n')
+        _, (msg, _) = self._sse_stream(raw)
+        self.assertEqual(msg["tool_calls"][0]["function"]["arguments"], '{"path": "a"}')
+
     def test_empty_stream_body_raises(self):
         me = types.SimpleNamespace(_got=lambda line: None, _clean=G.Client._clean)
         with self.assertRaises(G.HoplonError) as cm:

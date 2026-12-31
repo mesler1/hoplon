@@ -11,6 +11,11 @@
 LEFTOVER_TEMP_AGE = 3600        # a temp file whose maker can't be known is likely stale after this many seconds
 SOCKET_PATH_MAX = 107           # bytes in a socket address's path (Linux)
 SYSTEM_TMP = "/tmp"
+TUI_RECORD = "session"          # what hoplon-tui writes in its private folder, beside "host" (tui/running.py)
+TUI_QUERY_TIMEOUT = 2           # seconds one tmux server has to answer
+# What hoplon-tui sets on its own tmux server, each as an option @hoplon_NAME, percent-encoded so that tmux has
+# nothing in it to expand or to take for a command separator (tui/running.py, encode)
+TUI_OPTIONS = ("record", "session", "saved", "folder", "state_dir", "profile", "endpoint", "state")
 CONTAINER_NAME = re.compile(r"hoplon-(\d+)-\d+-[0-9a-f]{12}\Z")
 GUARD_NAME = re.compile(r"hoplon-guard-[0-9a-f]{12}\Z")
 
@@ -83,7 +88,8 @@ def leftover_fixtures(root):
                 continue
             meta = os.path.join(gpath, job + ".json")
             try:
-                m = json.load(open(meta, encoding="utf-8"))
+                with open(meta, encoding="utf-8") as f:
+                    m = json.load(f)
                 m = m if isinstance(m, dict) else {}
             except (OSError, ValueError):
                 m = {}
@@ -177,7 +183,8 @@ def leftover_copies(base):
         if not os.path.isdir(home) or os.path.islink(home):
             continue
         try:
-            rec = json.load(open(os.path.join(home, "hoplon.json"), encoding="utf-8"))
+            with open(os.path.join(home, "hoplon.json"), encoding="utf-8") as f:
+                rec = json.load(f)
             rec = rec if isinstance(rec, dict) else {}
         except (OSError, ValueError):
             rec = {}
@@ -250,7 +257,8 @@ def leftover_scratch(base):
         if not os.path.isdir(home) or os.path.islink(home):
             continue
         try:
-            rec = json.load(open(os.path.join(home, "scratch.json"), encoding="utf-8"))
+            with open(os.path.join(home, "scratch.json"), encoding="utf-8") as f:
+                rec = json.load(f)
             rec = rec if isinstance(rec, dict) else {}
         except (OSError, ValueError):
             rec = {}
@@ -339,18 +347,63 @@ def leftover_containers():
     return out
 
 
+# What hoplon (and sandbox/run) makes in the system's temporary folder, by the start of its name: (prefix, suffix,
+# whether it is a folder, what it is). The first that fits is used, so the plain "hoplon-" is last.
+TEMP_KINDS = (
+    ("hoplon-empty-", "", True, "an empty folder hidden files are covered with during a run"),
+    ("hoplon-root-", "", True, "the root a sandboxed run or shell is given"),
+    ("hoplon-save-", "", True, "a file's earlier version on its way into git"),
+    ("hoplon-sbx-", "", True, "a scratch root from sandbox/run"),
+    ("hoplon-tui-raw-", "", True, "hoplon-tui's folder for raw output in a pager: it may hold what was sent and received"),
+    ("hoplon-tui-plain-", "", True, "hoplon-tui's folder for plain text to select: it may hold part of a conversation"),
+    ("hoplon-sh-", "", False, "a captured :sh session: it may hold what you typed and saw"),
+    ("hoplon-raw-", "", False, "a raw-output file for the pager"),
+    ("hoplon-mem-", ".md", False, "a memory being edited"),
+    ("hoplon-", ".txt", False, "an editor buffer: it may hold a command, plan or text you reviewed"),
+)
+
+
+def processes_hold():
+    """What your running processes refer to: each one's command line, environment, working folder and open files,
+    as bytes. A temporary file or folder named in any of it is in use. None where there is no /proc to ask."""
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return None
+    held, uid = [], os.getuid()
+    for pid in pids:
+        base = f"/proc/{pid}"
+        try:
+            if os.stat(base).st_uid != uid:
+                continue
+        except OSError:
+            continue
+        for part in ("cmdline", "environ"):
+            try:
+                with open(f"{base}/{part}", "rb") as f:
+                    held.append(f.read())
+            except OSError:
+                pass
+        links = [f"{base}/cwd"]
+        try:
+            links += [f"{base}/fd/{n}" for n in os.listdir(f"{base}/fd")]
+        except OSError:
+            pass
+        for link in links:
+            try:
+                held.append(os.fsencode(os.readlink(link)))
+            except OSError:
+                pass
+    return b"\0".join(held)
+
+
 def leftover_temp(tmp):
     out = []
     try:
         names = sorted(os.listdir(tmp))
     except OSError:
         return out
-    kinds = (("hoplon-empty-", True, "an empty folder hidden files are covered with during a run"),
-             ("hoplon-sbx-", True, "a scratch root from sandbox/run"),
-             ("hoplon-sh-", False, "a captured :sh session: it may hold what you typed and saw"),
-             ("hoplon-raw-", False, "a raw-output file for the pager"),
-             ("hoplon-", False, "an editor buffer: it may hold a command, plan or text you reviewed"))
-    uid = os.getuid()
+    uid, held = os.getuid(), processes_hold()
     for name in names:
         path = os.path.join(tmp, name)
         try:
@@ -359,14 +412,17 @@ def leftover_temp(tmp):
             continue
         if st.st_uid != uid:
             continue
-        for prefix, is_dir, what in kinds:
-            if not name.startswith(prefix) or stat.S_ISDIR(st.st_mode) != is_dir:
+        for prefix, suffix, is_dir, what in TEMP_KINDS:
+            if not (name.startswith(prefix) and name.endswith(suffix)) or stat.S_ISDIR(st.st_mode) != is_dir:
                 continue
-            if prefix == "hoplon-" and not name.endswith(".txt"):
-                break
             age = time.time() - st.st_mtime
+            if held is not None and any(os.fsencode(p) in held for p in (path, os.path.realpath(path))):
+                out.append(leftover("temp", what + ", in use", path, age, None, ""))
+                break
             stale = f"left over, {age // 3600:.0f} h old" if age >= LEFTOVER_TEMP_AGE else None
-            out.append(leftover("temp", what, path, age, stale, sh("rm", "-rf", "--", path)))
+            out.append(leftover("temp", what, path, age, stale, sh("rm", "-rf", "--", path),
+                                safe=held is not None,        # without /proc, nobody can say it isn't in use
+                                note="" if held is not None else "hoplon can't tell whether it is in use here"))
             break
     return out
 
@@ -421,6 +477,136 @@ def made_on(path):
         return None
 
 
+def tui_tmux_dir():
+    """Where tmux keeps your servers' sockets."""
+    return os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}")
+
+
+def own_socket(path):
+    try:
+        st = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return stat.S_ISSOCK(st.st_mode) and st.st_uid == os.getuid()
+
+
+def tui_record(folder):
+    """What a hoplon-tui private folder records about its tmux server, or None."""
+    try:
+        rec = json.loads(read_regular(os.path.join(folder, TUI_RECORD), 65536))
+    except (OSError, ValueError, RecursionError, HoplonError):
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def tui_sockets(runtimes, tmux_dir):
+    """The tmux sockets that may be a hoplon-tui's, each once: {path: whether only a private folder's record names
+    it}. They are those named hoplon-tui-PID, and those recorded in a private folder of yours made on this host,
+    which covers a HOPLON_TUI_SOCKET of your own."""
+    found, seen = {}, set()
+
+    def add(path, recorded):
+        if own_socket(path) and os.path.realpath(path) not in seen:
+            seen.add(os.path.realpath(path))
+            found[path] = recorded
+
+    try:
+        names = sorted(os.listdir(tmux_dir))
+    except OSError:
+        names = []
+    for name in names:
+        if re.fullmatch(r"hoplon-tui-\d+", name):
+            add(os.path.join(tmux_dir, name), False)
+    for base in runtimes:
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            continue
+        for name in names:
+            folder = os.path.join(base, name)
+            try:
+                st = os.lstat(folder)
+            except OSError:
+                continue
+            if not (name.startswith("hoplon-tui.") and stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()):
+                continue
+            host, rec = made_on(folder), tui_record(folder)
+            if rec is None or (host and host != os.uname().nodename):
+                continue
+            path, sock = rec.get("socket_path"), rec.get("socket")
+            if isinstance(path, str) and os.path.isabs(path) and own_socket(path):
+                add(path, True)
+            elif isinstance(sock, str) and sock and "/" not in sock and "\0" not in sock:
+                add(os.path.join(tmux_dir, sock), True)
+    return found
+
+
+def tui_query(path):
+    """Ask the tmux server at path for hoplon-tui's session: what it records, {"hung": True} if it does not answer
+    in time, or None if it has none. The command starts no server and changes nothing."""
+    # session_path, which an older hoplon-tui's server has too, goes last: it alone may hold the separator
+    fmt = ("#{start_time}|#{session_attached}|" + "".join(f"#{{@hoplon_{k}}}|" for k in TUI_OPTIONS)
+           + "#{session_path}")
+    try:
+        r = subprocess.run(["tmux", "-u", "-S", path, "display-message", "-p", "-t", "=hoplon:", fmt],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=TUI_QUERY_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return {"hung": True}
+    except (OSError, ValueError):
+        return None
+    parts = r.stdout.decode("utf-8", "surrogateescape").removesuffix("\n").split("|", len(TUI_OPTIONS) + 2)
+    if r.returncode != 0 or len(parts) != len(TUI_OPTIONS) + 3 or not (parts[0].isdigit() and parts[1].isdigit()):
+        return None
+    rec = {k: urllib.parse.unquote(v, errors="surrogateescape") for k, v in zip(TUI_OPTIONS, parts[2:-1])}
+    recorded = rec.pop("record") == "1"
+    if not recorded:
+        rec["folder"] = parts[-1]
+    return {**rec, "hung": False, "recorded": recorded, "saved": rec["saved"] != "0",
+            "age": max(0.0, time.time() - int(parts[0])), "attached": int(parts[1])}
+
+
+def tui_running(runtimes, tmux_dir):
+    """The hoplon-tui sessions running here: what tui_query says of each, and its socket. A dead socket is none,
+    and neither is a server a private folder names that holds no hoplon-tui records."""
+    out = []
+    for path, from_folder in tui_sockets(runtimes, tmux_dir).items():
+        if not socket_live(path):
+            continue
+        it = tui_query(path)
+        if it is None or (from_folder and not it["hung"] and not it["recorded"]):
+            continue
+        out.append({**it, "socket": path})
+    return out
+
+
+def tui_shown(text, cap=300):
+    """A recorded value for the terminal: one line, nothing hidden, cut to cap characters."""
+    text = one_line(text)[0]
+    return text if len(text) <= cap else text[:cap - 1] + "…"
+
+
+def tui_attach(path, tmux_dir):
+    """The command that attaches to the tmux server at path, or None if its path can't be typed."""
+    if not path.isprintable():
+        return None
+    name = os.path.basename(path)
+    if os.path.realpath(os.path.dirname(path)) == os.path.realpath(tmux_dir):
+        return sh("tmux", "-L", name, "attach")
+    return sh("tmux", "-S", path, "attach")
+
+
+def leftover_tui_server(path, tmux_dir):
+    """What a running hoplon-tui tmux server is called in the list: its conversation and folder when recorded,
+    and how to attach."""
+    it = tui_query(path)
+    what = "hoplon-tui's tmux server, running"
+    if it and it.get("recorded"):
+        name = tui_shown(it["session"], 80) if it["saved"] else "(not saved)"
+        what += f": conversation {name} in {tui_shown(it['folder'])}"
+    attach = tui_attach(path, tmux_dir)
+    return what + (f"; attach: {attach}" if attach else "")
+
+
 def leftover_tui(runtimes, tmux_dir):
     out = []
     for base, pattern, what in ((r, "hoplon-tui.", "hoplon-tui's private folder") for r in runtimes):
@@ -450,8 +636,14 @@ def leftover_tui(runtimes, tmux_dir):
         path = os.path.join(tmux_dir, name)
         if not re.fullmatch(r"hoplon-tui-\d+", name):
             continue
+        try:
+            if os.lstat(path).st_uid != os.getuid():
+                continue
+        except OSError:
+            continue
         live = socket_live(path)
-        out.append(leftover("tui", "hoplon-tui's tmux server" + (", running" if live else ""), path, mtime_age(path),
+        what = leftover_tui_server(path, tmux_dir) if live else "hoplon-tui's tmux server"
+        out.append(leftover("tui", what, path, mtime_age(path),
                             None if live else "the tmux server is gone; only its socket file is left",
                             sh("rm", "-f", "--", path) if not live else sh("tmux", "-L", name, "kill-server")))
     return out
@@ -489,13 +681,15 @@ def leftovers(cfg, extra_projects=()):
     copies = leftover_copies(work) if work else []
     projects, live = [], set()
     try:
-        known = json.load(open(projects_file(), encoding="utf-8"))
+        with open(projects_file(), encoding="utf-8") as f:
+            known = json.load(f)
         projects = [k for k in known if isinstance(k, str)] if isinstance(known, list) else []
     except (OSError, ValueError):
         pass
     for home in (c["path"] for c in copies):
         try:
-            rec = json.load(open(os.path.join(home, "hoplon.json"), encoding="utf-8"))
+            with open(os.path.join(home, "hoplon.json"), encoding="utf-8") as f:
+                rec = json.load(f)
         except (OSError, ValueError):
             continue
         if isinstance(rec, dict) and isinstance(rec.get("project"), str):
@@ -504,7 +698,7 @@ def leftovers(cfg, extra_projects=()):
             if hoplon_alive(rec.get("pid")) and isinstance(rec.get("branch"), str):
                 live.add((rec["project"], rec["branch"]))
     projects += [p for p in extra_projects if p and p not in projects]
-    tmux_dir = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}")
+    tmux_dir = tui_tmux_dir()
     scratch = os.path.realpath(scratch_home())
     scratches = leftover_scratch(scratch_dir) if scratch_dir else []
     projects = [p for p in projects if not os.path.realpath(p).startswith(scratch + os.sep)]   # listed as one, below
@@ -595,7 +789,8 @@ def save_leftover(it):
                           "back by you", EXIT_USAGE, "work")
     home = it["path"]
     try:
-        rec = json.load(open(os.path.join(home, "hoplon.json"), encoding="utf-8"))
+        with open(os.path.join(home, "hoplon.json"), encoding="utf-8") as f:
+            rec = json.load(f)
     except (OSError, ValueError):
         raise HoplonError("no record says which project and branch this copy is for", EXIT_USAGE, "work") from None
     project, branch, pid = rec.get("project"), rec.get("branch"), rec.get("pid")

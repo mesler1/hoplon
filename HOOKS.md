@@ -36,7 +36,9 @@ the container.
 - **Directory:** `$HOPLON_SANDBOX_STATE/hooks`, by default `~/.local/share/hoplon-sandbox/hooks`.
   `HOPLON_SANDBOX_HOOKS` names another directory. It is not mounted into the sandbox.
 - **Checks:** the directory and each hook file (after resolving symlinks) must be owned by you and
-  not writable by group or others. Otherwise the sandbox does not start. A file that is not
+  not writable by group or others. Every folder above them, and above a linked hook's target, must
+  be yours or root's and closed to writing by others (your own private group aside), or be sticky
+  like `/tmp`. Otherwise the sandbox does not start, and the message names the folder. A file that is not
   executable is ignored, with a note. A hook name is letters, digits, `.`, `_` and `-`.
 - **How a hook is run:** as its own process, with the mode (`tests`, `live`, `selfcheck`, `hoplon`, `shell`)
   as its one argument, your environment, and no input. If it exits non-zero, the sandbox does not
@@ -51,21 +53,38 @@ the container.
 | `path NAME` | Pass the variable `NAME` as a search path, filtered (below). |
 | `env NAME` | Pass the variable `NAME` unchanged, by name. |
 
-- **`ro`** goes through the same checks as `HOPLON_SANDBOX_RO`: an absolute path to a directory,
-  not your home directory or anything that contains it, not covering the sandbox's own mount
-  points, and not under `/proc`, `/sys`, `/dev` or `/run` (a socket or device there would work
-  even through a read-only mount). A request that fails a check is skipped with a note, so a hook
-  can guess. So is one for a directory that is already mounted.
+- **`ro`** takes an absolute path to a directory, compared after resolving symlinks. Refused: your
+  home directory, anything in it and anything that contains it; hoplon's config and state folders
+  and the credential folders coding mode refuses (`.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`,
+  `.password-store`, `.config/gcloud`), wherever a link puts them; anything that covers the
+  sandbox's own mount points; and anything under `/proc`, `/sys`, `/dev`, `/run`, `/var/run`,
+  `/tmp`, `/var/tmp` or `$XDG_RUNTIME_DIR` (a socket or device there would work even through a
+  read-only mount). A request that fails a check is skipped with a note, so a hook can guess. So is
+  one for a directory that is already mounted. `HOPLON_SANDBOX_RO`, which you set yourself, has the
+  same checks except that it may name a folder in your home directory that is not private.
 - **`path`** keeps only the entries that are absolute and, after resolving symlinks, lie under a
   directory the sandbox mounts read-only. Empty and relative entries are dropped: to the loader
   they mean "the current directory", which in the sandbox is the writable `/work`. Each kept
   entry is passed as its resolved path. An entry whose resolved path has a `:` in it is dropped. If
   nothing is left, the variable is not passed. All `ro` requests from all hooks are handled before
   any `path` request, so order does not matter.
-- **`env`** refuses `HOME`, `XDG_CONFIG_HOME`, `HOPLON_SANDBOX`, `PATH`, `PYTHONPATH` and every
-  name starting with `LD_`. Search paths go through `path`. `path` accepts `LD_LIBRARY_PATH` but
-  no other `LD_` name, so `LD_PRELOAD` and `LD_AUDIT` cannot be passed at all. A refused name is an
-  error, and the sandbox does not start.
+- **Names `env` and `path` refuse.** A refused name is an error, and the sandbox does not start.
+  - What the sandbox or hoplon sets: `HOME`, every `XDG_` and `HOPLON_` name.
+  - The loader: every `LD_` name but `LD_LIBRARY_PATH` (so `LD_PRELOAD` and `LD_AUDIT` cannot be
+    passed at all), `GCONV_PATH`, `LOCPATH`, `NLSPATH`, `GLIBC_TUNABLES`, `HOSTALIASES`,
+    `LOCALDOMAIN`, `RES_OPTIONS`, `OPENSSL_CONF`, `OPENSSL_ENGINES`, `OPENSSL_MODULES`.
+  - Shell start-up: every `BASH` name, `SHELLOPTS`, `ENV`, `IFS`, `PROMPT_COMMAND`, `PS0` to `PS4`,
+    `CDPATH`, `GLOBIGNORE`, `INPUTRC`, `FPATH`, `ZDOTDIR`, `POSIXLY_CORRECT`.
+  - Interpreter start-up: every `PYTHON` name but `PYTHONPATH`, `PERL5OPT`, `PERL5DB`, `RUBYOPT`,
+    `NODE_OPTIONS`, `NODE_REPL_EXTERNAL_MODULE`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
+    `_JAVA_OPTIONS`, and names starting `LUA_INIT`, `R_PROFILE` or `R_ENVIRON`.
+  - git and the network: every `GIT_` name, and every name ending `_proxy`, in any case.
+- **Search paths go through `path`.** `env` refuses `PATH`, `PYTHONPATH`, `LD_LIBRARY_PATH`,
+  `PERL5LIB`, `PERLLIB`, `RUBYLIB`, `NODE_PATH` and `CLASSPATH`.
+
+  This is a list of what is refused, not of what is allowed: hooks are for what a site needs
+  (module systems, an MPI or licence path), and those variables can have any name. A name the list
+  doesn't know of passes.
 - **Only your environment.** A name is passed only if it was in the environment `sandbox/run`
   was started with. A hook cannot pass one of the launcher's own variables.
 - **Values are never on a command line.** Variables are passed to podman by name. For `path`,
@@ -105,7 +124,7 @@ desktop notification, a sound, a message to your phone.
 
 - **Input:** one line of JSON on standard input, then end of input:
   `{"event": "approval", "count": 2, "kinds": ["edit", "write"], "session": "nightly",
-  "cwd": "/home/you/project", "endpoint": "work-llm", "sandbox": null, "version": "4.2.0"}`.
+  "cwd": "/home/you/project", "endpoint": "work-llm", "sandbox": null, "version": "4.2.1"}`.
 - **What it never gets:** file contents, proposal paths, command text, model text, or the key. The
   endpoint's key variable is removed from the hook's environment.
 - **Output:** thrown away. A hook cannot write to your terminal through hoplon, and it has no

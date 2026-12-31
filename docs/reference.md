@@ -111,6 +111,7 @@ Commands (on an empty buffer):
 | `--same-path` | mount the project at its own host path inside sandboxed runs instead of /work |
 | `--no-panel` | start without the info panel (/panel shows it) |
 | `--files` | start with the file tree shown (/files shows or hides it) |
+| `--list` | list the hoplon-tui sessions running on this host and how to attach to each; starts and changes nothing (takes no other option) |
 
 ## hoplon-tui's commands
 

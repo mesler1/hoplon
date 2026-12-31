@@ -193,6 +193,20 @@ def split_template(text, where):
     return parts
 
 
+_PROBED = {}        # pattern -> probe_pattern's answer: every listing of the tool sets loads each one again
+
+
+def probe_pattern(pattern):
+    """(does it match the empty string, does it match a value starting with '-'): a parameter's pattern may do
+    neither. Raises ValueError for one that is invalid or unsupported, or not matched in time."""
+    if pattern not in _PROBED:
+        with PatternCheck() as patterns:
+            _PROBED[pattern] = (patterns.matches(pattern, "", whole=True),
+                                any(patterns.matches(pattern, v, whole=True)
+                                    for v in ("-", "-a", "-1", "--a", "--a=b")))
+    return _PROBED[pattern]
+
+
 class ToolParam:
     """What one placeholder accepts: a path inside the directories or among the files the set names, a host from
     its list, a whole number in a range, a list of values, or, as the last resort, a regular expression the whole
@@ -207,13 +221,15 @@ class ToolParam:
         self.kind, self.rule = kinds[0], data[kinds[0]]
         self.describe = _text(data, "describe", where + ".")
         if self.kind == "pattern":
+            if not isinstance(self.rule, str):
+                raise ValueError(f"{where}.pattern is not a valid regular expression")
             try:
-                self.rx = re.compile(self.rule)
-            except (re.error, TypeError):
-                raise ValueError(f"{where}.pattern is not a valid regular expression") from None
-            if self.rx.fullmatch(""):
+                empty, option = probe_pattern(self.rule)
+            except ValueError as e:
+                raise ValueError(f"{where}.pattern is not a regular expression hoplon runs: {e}") from None
+            if empty:
                 raise ValueError(f"{where}.pattern matches the empty string")
-            if any(self.rx.fullmatch(v) for v in ("-", "-a", "-1", "--a", "--a=b")):
+            if option:
                 raise ValueError(f"{where}.pattern accepts a value starting with '-', which a program reads as an option")
         elif self.kind == "enum":
             _strings(self.rule, where + ".enum")
@@ -250,8 +266,10 @@ class ToolParam:
             raise ValueError(f"must be at most {PARAM_CAP} characters, on one line")
         if value.startswith("-"):          # whatever the pattern says: it would be an option, not data
             raise ValueError("must not start with '-'")
-        if self.kind == "pattern" and not self.rx.fullmatch(value):
-            raise ValueError(f"does not match {self.rule}")
+        if self.kind == "pattern":
+            with PatternCheck() as patterns:
+                if not patterns.matches(self.rule, value, whole=True):
+                    raise ValueError(f"does not match {self.rule}")
         if self.kind == "enum" and value not in self.rule:
             raise ValueError(f"must be one of: {', '.join(self.rule)}")
         if self.kind == "int" and not (re.fullmatch(r"[0-9]{1,18}", value)
@@ -758,6 +776,14 @@ def project_hoplon_dirs(kind, cwd=None):
     return out
 
 
+def search_dirs(own, kind):
+    """Where a tool set, panel or skill (kind: tools, panels, skills) is looked for, the first that has a name winning:
+    own (your directory under ~/.config/hoplon, then config.json's), then hoplon's bundled one, then the project's
+    .hoplon/<kind>. A project's copy never takes the place of one of yours or hoplon's."""
+    bundled = bundled_dir(kind)
+    return list(own) + ([bundled] if bundled else []) + project_hoplon_dirs(kind)
+
+
 def source_path(path):
     """Where a skill, tool set or panel was found, as it is shown: .hoplon/... for one in the project,
     hoplon/tools/NAME for the copy shipped with hoplon, ~/... under your home (never its full path), else
@@ -773,13 +799,12 @@ def source_path(path):
 
 
 def find_tool_sets(cfg):
-    """Every tool set in cfg.tool_dirs, project .hoplon/tools/, and hoplon's bundled tools/, by name. The first
-    directory that has a name wins: ~/.config/hoplon/tools, then config.json's tool_dirs, then .hoplon/tools in
-    the project, then hoplon's own tools/. A set of the same name found later is not used; the one in use lists
+    """Every tool set in cfg.tool_dirs, hoplon's bundled tools/, and project .hoplon/tools/, by name. The first
+    directory that has a name wins: ~/.config/hoplon/tools, then config.json's tool_dirs, then hoplon's own tools/,
+    then .hoplon/tools in the project. A set of the same name found later is not used; the one in use lists
     where it is (hidden)."""
     seen = {}
-    bundled = bundled_dir("tools")
-    for d in list(cfg.tool_dirs) + project_hoplon_dirs("tools") + ([bundled] if bundled else []):
+    for d in search_dirs(cfg.tool_dirs, "tools"):
         try:
             names = sorted(os.listdir(d))
         except OSError:
@@ -853,11 +878,11 @@ class Panel:
 
 
 def find_panels(cfg):
-    """Every panel in ~/.config/hoplon/panels/, project .hoplon/panels/, and hoplon's bundled panels/, by name
-    (home takes precedence over project, which takes precedence over bundled)."""
+    """Every panel in ~/.config/hoplon/panels/, hoplon's bundled panels/, and project .hoplon/panels/, by name.
+    The first directory that has a name wins, in that order. A panel of the same name found later is not used; the
+    one in use lists where it is (hidden)."""
     seen = {}
-    bundled = bundled_dir("panels")
-    for d in [os.path.join(cfg.home, "panels")] + project_hoplon_dirs("panels") + ([bundled] if bundled else []):
+    for d in search_dirs([os.path.join(cfg.home, "panels")], "panels"):
         try:
             names = sorted(os.listdir(d))
         except OSError:

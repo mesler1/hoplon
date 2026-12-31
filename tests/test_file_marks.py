@@ -151,6 +151,13 @@ class TestAFileWhoseContentsLookSecret(unittest.TestCase):
         self.assertIsNone(self.probe.dir_mark(["conf"], rules, [1000]))         # one !, one w
         self.assertEqual(self.probe.dir_mark(["sub"], rules, [1000]), "!")
 
+    def test_a_folders_mark_reads_your_not_secret_list_once(self):
+        reads = []
+        self.probe.cfg = types.SimpleNamespace(not_secret=lambda: reads.append(1) or {})
+        rules = G.Gate.read_only_rules(self.probe)
+        self.probe.dir_mark(["conf"], rules, [1000])                    # two files in it
+        self.assertEqual(len(reads), 1)
+
     def test_marking_it_as_holding_none_lifts_it(self):
         with open(os.path.join(self.root, "conf", "app.txt")) as f:
             text = f.read()

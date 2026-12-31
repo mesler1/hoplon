@@ -14,8 +14,8 @@ default. It says so once on stderr and never changes what is already there.
 | `default_tools` | `[]` | Tool sets used when the profile doesn't list its own (`--tools` adds more). |
 | `endpoint_dirs` | `[]` | Extra directories searched for endpoints, after `~/.config/hoplon/endpoints/`. |
 | `profile_dirs` | `[]` | Extra directories searched for profiles, after `~/.config/hoplon/profiles/` (hoplon's own `profiles/` is also searched last). |
-| `skill_dirs` | `[]` | Extra directories searched for skills, after `~/.config/hoplon/skills/` (project `.hoplon/skills/` and hoplon's own `skills/` are searched after these). |
-| `tool_dirs` | `[]` | Extra directories searched for tool sets, after `~/.config/hoplon/tools/` (project `.hoplon/tools/` and hoplon's own `tools/` are searched after these). |
+| `skill_dirs` | `[]` | Extra directories searched for skills, after `~/.config/hoplon/skills/` (hoplon's own `skills/`, then the project's `.hoplon/skills/`, are searched after these). |
+| `tool_dirs` | `[]` | Extra directories searched for tool sets, after `~/.config/hoplon/tools/` (hoplon's own `tools/`, then the project's `.hoplon/tools/`, are searched after these). |
 | `max_steps` | `50` | Model steps in a row that run without you deciding anything (automatic reads, searches, offline sandboxed runs) before the turn pauses; send a message to go on. A step where you approve or decline something starts the count again, so a turn you steer has no limit. 1 to 1000. |
 | `live_timeout` | `300` | Seconds a command may run live, outside the sandbox, before it is stopped: the REPL's `:run`, and a plan step hoplon-tui runs on its own in the shell pane (a card you run yourself has none). At the limit it gets TERM, then KILL 2 seconds later (in hoplon-tui: Ctrl-C to the shell pane first; see [hoplon-tui](hoplon-tui.md#time-limit)), and you and the model see that it timed out with its output so far. Whole seconds, 1 to 86400, or `0` for no limit. A profile's `live_timeout` overrides it. Tools from tool sets have their own `timeout`, and sandboxed runs the profile's. |
 | `auto_compact` | `80` | Percentage of the context limit (`20` to `95`) at which hoplon compacts automatically before sending the next request (pruning old bulk first, then summarizing older turns if still over the line). Set to `0`, `false` or `null` to turn automatic compaction off. A profile's `auto_compact` overrides it, and `:compact auto N\|off` (`/compact auto N\|off` in hoplon-tui) changes it for the session. |
@@ -25,8 +25,9 @@ default. It says so once on stderr and never changes what is already there.
 
 Keys starting with `_` are comments. Any other unknown key gets a warning, so a typo isn't silently
 ignored. Hoplon's own shipped `skills/`, `tools/`, `profiles/` and `panels/` directories are searched by
-default at lowest precedence (after `~/.config/hoplon/`, any `*_dirs`, and project `.hoplon/`), and every
-shipped item still requires blessing before use. A blessed endpoint or profile is also found by name
+default, after `~/.config/hoplon/` and any `*_dirs`, and every shipped item still requires blessing before use.
+A project's `.hoplon/skills/`, `.hoplon/tools/` and `.hoplon/panels/` are searched after hoplon's own, so a
+project's copy never takes the place of one of yours or a shipped one with the same name. A blessed endpoint or profile is also found by name
 wherever it lives, so you can bless the repo's files in place without editing `skill_dirs` or `profile_dirs`:
 
 ```json

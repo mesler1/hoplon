@@ -486,7 +486,8 @@ has ended`, `! 1 path ... changed and never committed`, and a `remove: rm -rf --
 cd ~/hoplon-test-4.2.0/proj && git log -1 --format='%an %s' hoplon/work-1-kept
 ```
 
-The author is `hoplon` and the title `Unfinished work, saved after hoplon ended`.
+The title is `Unfinished work, saved after hoplon ended`. The author is your own git name, or `hoplon` if git has no
+`user.email` set.
 
 **12.5 `/leftovers clean`.** It asks `Remove the N stale leftovers marked ✗ (not those marked !)?` with `y`/`n`.
 **Read the list first.** It lists everything stale on this machine that hoplon made, which may include things

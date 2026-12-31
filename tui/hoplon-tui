@@ -10,6 +10,7 @@
 # /files shows or hides a file tree on the left (--files starts with it shown): browsing sends nothing to the model.
 # Usage: hoplon-tui [-h] [-p PROFILE] [-e ENDPOINT] [-S SESSION] [-k SKILL] [--coding] [-m|--modules] [--same-path]
 #                  [--no-panel] [--files]
+#        hoplon-tui --list      what is still running on this host, and how to attach to it
 set -euo pipefail
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 die() { echo "hoplon-tui: $*" >&2; exit 1; }
@@ -58,11 +59,14 @@ for a in "$@"; do
   case $a in -h|--help) exec "$py" "$here/conversation.py" --help ;; esac
 done
 # It prints what the launcher needs, one value per line: the session (new_session= when it made a name up,
-# session_file=).
+# session=, session_file=; none when nothing is saved), or list=1 for --list.
 chk=$("$py" "$here/conversation.py" --check "$@") || exit 2
 session_file=
+session=
 while IFS= read -r line; do
   case $line in
+    list=1) exec "$py" "$here/running.py" list ;;       # before tmux or anything else is started
+    session=*) session=${line#session=} ;;
     new_session=*) new_session=${line#new_session=} ;;
     session_file=*) session_file=${line#session_file=} ;;
   esac
@@ -117,12 +121,17 @@ cols=${cols:-120}
 # The panes' TERM. screen-256color, not tmux-256color: an ssh from the shell pane takes TERM with it, and
 # many hosts (SLES among them) have no tmux-256color, where the shell then draws erased characters as
 # blanks. It has to be set before the first pane starts, so the server starts first.
+# No pane here is given a start directory (-c): tmux would expand the folder's name as a format. Without one, a
+# pane starts in the folder of the command that makes it, which is this one, taken as it is.
 t -f /dev/null start-server \; set -g default-terminal screen-256color \; \
-  new-session -d -s hoplon -n hoplon -x "$cols" -y "${rows:-40}" -c "$PWD" \
+  new-session -d -s hoplon -n hoplon -x "$cols" -y "${rows:-40}" \
   -e "HOPLON_TUI_TOGGLE=$here/shell-toggle" -e "HOPLON_TUI_STATE=$state" -e "HOPLON_TUI_PY=$py" \
   -e "HOPLON_TUI_HOPLON=${HOPLON_BIN:-$here/../hoplon}" \
   -e "HOPLON_TUI_SHARE=$here/share.py" "bash --rcfile $(q "$here/shellrc") -i"
 shell=$(t display -p -t hoplon '#{pane_id}')
+# What --list needs, on the server (for as long as it lives) and in the private folder (tui/running.py).
+"$py" "$here/running.py" record "$sock" "$state" "$session" "$PWD" \
+  || echo "hoplon-tui: couldn't record this session; hoplon-tui --list won't show its details" >&2
 # tmux copies what the shell prints into a FIFO the conversation pane reads, in memory, to know each
 # command's output (tui/recorder.py). The shell waits for this before its first prompt.
 mkfifo -m 600 "$state/shell.out"
@@ -139,10 +148,10 @@ prompt=$(t split-window -d -v -l 3 -t "$shell" -e "HOPLON_TUI_STATE=$state" -e "
   -e "HOPLON_TUI_TOGGLE=$here/shell-toggle" -P -F '#{pane_id}' "$(q "$py") $(q "$here/prompt.py")")
 conv_cmd="$(q "$py") $(q "$here/conversation.py")"
 [ $# -eq 0 ] || conv_cmd+=" $(printf '%q ' "$@")"     # printf with no arguments would still print ''
-conv=$(t split-window -d -v -l 60% -t "$shell" -c "$PWD" -e "HOPLON_TUI_SHELL=$shell" -e "HOPLON_TUI_PANEL=$side" \
+conv=$(t split-window -d -v -l 60% -t "$shell" -e "HOPLON_TUI_SHELL=$shell" -e "HOPLON_TUI_PANEL=$side" \
   -e "HOPLON_TUI_FILES=$tree" -e "HOPLON_TUI_TOGGLE=$here/shell-toggle" \
   -e "HOPLON_TUI_STATE=$state" -e "HOPLON_TUI_PROMPT=$prompt" -P -F '#{pane_id}' \
-  "$conv_cmd; rc=\$?; if [ \$rc -ne 0 ]; then echo; echo \"hoplon-tui: the conversation ended with code \$rc. Press Enter.\"; read -r _; fi; tmux kill-server")
+  "$conv_cmd; rc=\$?; tmux set -s @hoplon_state exited; if [ \$rc -ne 0 ]; then echo; echo \"hoplon-tui: the conversation ended with code \$rc. Press Enter.\"; read -r _; fi; tmux kill-server")
 if [ "$panel" = 0 ] || [ "$cols" -lt 100 ]; then
   t break-pane -d -s "$side" -n panel
 fi

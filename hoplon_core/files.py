@@ -113,10 +113,80 @@ class StaleApproval(ValueError):
 _UNCHECKED = object()
 
 
+def _repeat_at(pattern, j):
+    """Does a quantifier that repeats (+, *, {n,} or {n,m} with m > 1) start at pattern[j]? (is it, its length)"""
+    if j < len(pattern) and pattern[j] in "+*":
+        return True, 1
+    m = re.match(r"\{(\d+)(?:,(\d*))?\}", pattern[j:]) if j < len(pattern) and pattern[j] == "{" else None
+    if not m:
+        return False, 0
+    hi = None if m.group(2) == "" else (int(m.group(2)) if m.group(2) is not None else int(m.group(1)))
+    return hi is None or hi > 1, m.end()
+
+
+def _compile_search_regex(pattern, ignore_case=False):
+    """Validate and compile a regex (search_files', a tool set's or a registered tool's), rejecting backreferences and a repeated group that can match the
+    same text more than one way: one holding a repetition, a ? or a | ((a+)+, (a|aa)+, (a?){26}). That is the
+    backtracking that makes a match take exponential time. No such guard is complete, so the match itself also runs
+    in a child process stopped at a time limit (RegexMatcher)."""
+    if re.search(r"(?<!\\)(?:\\\\)*\\[1-9]|(?<!\\)(?:\\\\)*\(\?P=", pattern):
+        raise ValueError("regex backreferences are not supported")
+    # Walk groups outside [...]: each frame is whether the group so far holds a repetition, a ? or a |.
+    stack = [False]
+    in_class = False
+    i, n = 0, len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_class = True
+            if i + 1 < n and pattern[i + 1] == "^":
+                i += 1
+            if i + 1 < n and pattern[i + 1] == "]":
+                i += 1
+            i += 1
+            continue
+        if ch == "(":
+            stack.append(False)
+            i += 2 if pattern[i + 1:i + 2] == "?" else 1      # (?:, (?i), (?P<n>: the ? is not a quantifier
+            continue
+        if ch == ")":
+            risky = stack.pop() if len(stack) > 1 else False
+            rep, length = _repeat_at(pattern, i + 1)
+            if risky and rep:
+                raise ValueError("regex repeats a group that holds a repetition, a ? or a |, which can take "
+                                 "exponential time; simplify the pattern")
+            if risky or rep or pattern[i + 1:i + 2] == "?":
+                stack[-1] = True
+            i += 1 + length
+            continue
+        if ch in "+*?|":
+            stack[-1] = True
+        elif ch == "{":
+            rep, length = _repeat_at(pattern, i)
+            if length:
+                if rep:
+                    stack[-1] = True
+                i += length
+                continue
+        i += 1
+    try:
+        return re.compile(pattern, re.IGNORECASE if ignore_case else 0)
+    except re.error as e:
+        raise ValueError(f"invalid regex: {e}") from None
+
+
 class RegexMatcher:
-    """search_files' regex matching, in a child Python process, so a pattern that backtracks without end is stopped at
+    """Regex matching (search_files' and, through PatternCheck, parameter patterns), in a child Python process, so a pattern that backtracks without end is stopped at
     the time limit. In this process it can't be: re holds the GIL while it matches, so not even a stop gets through.
-    One child per search; it gets the pattern once, then each file's lines, and answers with the matching lines'
+    One child per pattern; it gets the pattern once, then each file's lines, and answers with the matching lines'
     numbers and where each match starts. It reads nothing itself."""
 
     CHILD = ("import json, re, sys\n"
@@ -125,10 +195,11 @@ class RegexMatcher:
              "    req = json.loads(raw)\n"
              "    if 'pattern' in req:\n"
              "        rx = re.compile(req['pattern'], req['flags'])\n"
+             "        match = rx.fullmatch if req['whole'] else rx.search\n"
              "        continue\n"
              "    out = []\n"
              "    for i, line in enumerate(req['lines']):\n"
-             "        m = rx.search(line)\n"
+             "        m = match(line)\n"
              "        if m:\n"
              "            out.append([i, m.start()])\n"
              "            if req['first']:\n"
@@ -139,10 +210,11 @@ class RegexMatcher:
     class TooSlow(Exception):
         """The match ran past the time limit and the child was stopped."""
 
-    def __init__(self, pattern, ignore_case):
+    def __init__(self, pattern, ignore_case, whole=False):
+        """whole: a line matches only if the pattern matches all of it (fullmatch), else anywhere in it (search)."""
         self.proc = subprocess.Popen([sys.executable, "-I", "-S", "-c", self.CHILD], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
-        self.send({"pattern": pattern, "flags": re.IGNORECASE if ignore_case else 0})
+        self.send({"pattern": pattern, "flags": re.IGNORECASE if ignore_case else 0, "whole": whole})
 
     def send(self, req):
         self.proc.stdin.write((json.dumps(req) + "\n").encode("utf-8", "surrogatepass"))
@@ -175,6 +247,38 @@ class RegexMatcher:
                 f.close()
 
 
+PATTERN_SECONDS = 2     # all the pattern matching of one check of a tool's parameters
+
+
+class PatternCheck:
+    """Matches values against the patterns of a tool set's parameters or a registered tool's schema, for one check:
+    one child (RegexMatcher) per pattern, and one time limit for them all. A with block."""
+
+    def __init__(self):
+        self.matchers, self.deadline = {}, None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        for m in self.matchers.values():
+            m.close()
+
+    def matches(self, pattern, value, whole):
+        """Does value match: all of it (whole), or anywhere in it, as JSON Schema's patterns do? Raises ValueError
+        for a pattern that is invalid or unsupported, and for a match not done in time: the value is refused."""
+        _compile_search_regex(pattern)
+        if self.deadline is None:
+            self.deadline = time.monotonic() + PATTERN_SECONDS
+        try:
+            m = self.matchers.get((pattern, whole))
+            if m is None:
+                m = self.matchers[(pattern, whole)] = RegexMatcher(pattern, False, whole)
+            return bool(m.find([value], True, self.deadline))
+        except (RegexMatcher.TooSlow, OSError):
+            raise ValueError("could not be matched against its pattern within the time limit, so it is refused") from None
+
+
 class Workdir:
     """Every operation walks the path one component at a time with O_NOFOLLOW,
     relative to a directory fd for the working directory."""
@@ -194,7 +298,7 @@ class Workdir:
                     os.mkdir(p, 0o777, dir_fd=fd)
                     nfd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                 except OSError as e:
-                    if e.errno in (20, 40):  # ENOTDIR, ELOOP (symlink)
+                    if e.errno in (errno.ENOTDIR, errno.ELOOP):  # ELOOP: a symlink
                         raise DiskError(f"'{p}' is a symlink or not a directory")
                     raise
                 os.close(fd)
@@ -229,8 +333,8 @@ class Workdir:
             try:
                 fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
             except OSError as e:
-                if e.errno == 40:
-                    raise ValueError("symlinks are not followed")
+                if e.errno == errno.ELOOP:
+                    raise DiskError("symlinks are not followed")
                 raise
         finally:
             os.close(dfd)
@@ -264,6 +368,10 @@ class Workdir:
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
         except FileNotFoundError:
             return None, None
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                raise DiskError("symlinks are not followed")
+            raise
         with os.fdopen(fd, "rb") as f:
             st = os.fstat(f.fileno())
             if not stat.S_ISREG(st.st_mode):

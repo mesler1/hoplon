@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -853,6 +854,29 @@ class TestModel(unittest.TestCase):
         m.handle({"type": "compacted", "pruned": 0, "before": 1200, "after": 1200, "summary": None,
                   "note": "nothing to compact yet", "context": {"used": 1200, "limit": 64000, "source": "setting"}})
         self.assertIn("compact: nothing to compact yet (1200 tokens)", text_of(m.blocks[-1], 120))
+
+    def test_a_run_message_that_asks_shows_a_card_and_leaves_the_screen_idle_again(self):
+        def card(m, pid):
+            m.handle({"type": "proposal", "id": pid, "kind": "tool", "set": "ops", "tool": "status", "digest": "d",
+                      "access": "read", "argv": "systemctl status nginx", "asked_by": "user"})
+        for yes, state in ((True, "done"), (False, "declined")):
+            m = C.Model()
+            self.hello(m)
+            sent = []
+            m.send = sent.append
+            card(m, "p1")
+            self.assertTrue(m.busy)
+            self.assertEqual([c.id for c in m.pending], ["p1"])
+            self.assertIn("not the model", " ".join(text_of(m.cards["p1"], 80).split()))
+            m.decide(yes)
+            m.handle({"type": "ran", "id": "tools-1", "exit": 0} if yes else
+                     {"type": "ran", "id": "tools-1", "error": "declined by the user"})
+            self.assertEqual((m.busy, m.pending, m.cards["p1"].state), (False, [], state))
+        m = C.Model()
+        self.hello(m)
+        card(m, "p2")
+        m.handle({"type": "ran", "id": "tools-2", "error": "declined by the user"})     # stopped before an answer
+        self.assertEqual((m.busy, m.pending, m.cards["p2"].state), (False, [], "stopped"))
 
     def test_a_tool_run_as_root_says_so_on_its_card(self):
         m = C.Model()
@@ -3953,6 +3977,22 @@ class TestSocket(unittest.TestCase):
     def test_socket_is_private(self):
         self.assertEqual(os.stat(IPC.socket_path(self.dir)).st_mode & 0o777, 0o600)
 
+    def test_close_ends_the_thread_that_accepts_and_may_be_done_twice(self):
+        where = os.path.join(self.dir, "other")
+        os.mkdir(where, 0o700)
+        before = set(threading.enumerate())
+        hub = IPC.Hub(where)
+        self.addCleanup(hub.close)
+        (accepting,) = set(threading.enumerate()) - before
+        client = IPC.Client(where, "panel")
+        self.addCleanup(client.close)
+        self.assertEqual(hub.inbox.get(timeout=5), ("hello", "panel"))
+        time.sleep(0.2)                  # back in accept(): a thread not yet there would end however it was closed
+        hub.close()
+        accepting.join(5)
+        self.assertFalse(accepting.is_alive())
+        hub.close()
+
     def test_each_role_sends_only_its_own_messages(self):
         panel = IPC.Client(self.dir, "panel")
         self.addCleanup(panel.close)
@@ -4327,8 +4367,34 @@ class TestLiveLimit(unittest.TestCase):
         self.assertFalse(rec.full_screen())
 
 
+def end_abandoned_test_servers():
+    """End the tmux servers a test run killed midway left behind: only those named exactly hoplon-tui-test-PID, and
+    only when no process has that PID."""
+    sockets = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}")
+    try:
+        names = os.listdir(sockets)
+    except OSError:
+        return
+    for name in names:
+        m = re.fullmatch(r"hoplon-tui-test-([1-9][0-9]*)", name)
+        if not m:
+            continue
+        try:
+            os.kill(int(m[1]), 0)
+        except ProcessLookupError:
+            subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
+        except (OSError, OverflowError):
+            pass                            # there is such a process, or we can't tell: left alone
+
+
 class TmuxCase(unittest.TestCase):
     """Helpers for driving a private tmux server; no tests of its own."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        if shutil.which("tmux"):
+            end_abandoned_test_servers()
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="hoplon-tui-test-")
@@ -5316,8 +5382,9 @@ class TestHoplonTui(TmuxCase):
             self.assertIn("You are hoplon", slurp(seen))
             self.assertEqual([n for n in os.listdir(self.runtime_state()) if n.startswith("raw-")], [])
 
-    def slurm_home(self, api):
-        """A config with the Slurm tool set on, blessed, over fake sinfo, squeue and scontrol."""
+    def slurm_home(self, api, auto=()):
+        """A config with the Slurm tool set on, blessed, over fake sinfo, squeue and scontrol. auto: the tools you let
+        run without asking; each uses the network, so the others ask."""
         home = self.config(api)
         fake = os.path.join(self.tmp, "slurm-bin")
         os.mkdir(fake, 0o755)
@@ -5335,14 +5402,15 @@ class TestHoplonTui(TmuxCase):
         manifest["search"] = [fake]
         with open(os.path.join(pdir, "tools.json"), "w") as f:
             json.dump(manifest, f)
-        G.Config(home).set_blessed(pdir, {"kind": "tool_set", "name": "slurm", "hash": G.hash_skill(pdir)[0]})
+        G.Config(home).set_blessed(pdir, {"kind": "tool_set", "name": "slurm", "hash": G.hash_skill(pdir)[0],
+                                        "auto": list(auto)})
         G.write_private(os.path.join(home, "config.json"), json.dumps(dict(G.STARTER_CONFIG, default_tools=["slurm"])))
         return home
 
     @unittest.skipUnless(tmux_at_least(3, 7), "a click on a pane's title line needs tmux 3.7+")
     def test_tool_set_panes_are_tabs_in_the_right_column(self):
         with FakeAPI([reply("ok")]) as api:
-            self.home = self.slurm_home(api)
+            self.home = self.slurm_home(api, auto=("nodes", "partitions", "queue"))
             self.start(api, args="-e test", keep_home=True)
             self.wait_beside("info")
             self.type("/tools slurm pane")
@@ -5364,7 +5432,10 @@ class TestHoplonTui(TmuxCase):
             self.wait_beside("slurm")                                   # back with the tab that was on screen
             self.type("/tools slurm pane")                            # on screen: it leaves the column
             self.wait_beside("info")
-            self.assertNotIn("@hoplon_tabs", self.tmux("show", "-p", "-t", self.panes()["info"]))
+            info, end = self.panes()["info"], time.time() + 5            # the pane is back first, then loses the strip
+            while "@hoplon_tabs" in self.tmux("show", "-p", "-t", info) and time.time() < end:
+                time.sleep(0.1)
+            self.assertNotIn("@hoplon_tabs", self.tmux("show", "-p", "-t", info))
             self.type("/tools slurm pane")
             self.wait_beside("slurm")
             left, top = self.tmux("display", "-p", "-t", self.panes()["slurm"], "#{pane_left} #{pane_top}").split()
@@ -5384,9 +5455,20 @@ class TestHoplonTui(TmuxCase):
             end = time.time() + 15
             while time.time() < end and "slurm" not in self.panes():
                 time.sleep(0.2)
+            for tool in ("nodes", "partitions", "queue"):     # each uses the network, so each asks here first
+                self.wait_for(f"slurm › {tool} (tool set)", timeout=15)
+                self.wait_for("not the model")
+                self.assertNotIn("running 1", self.screen("slurm"))
+                self.key("v")                                  # beside the pane the card doesn't fit whole
+                time.sleep(1)
+                self.tmux("send-keys", "-t", self.panes()["hoplon"], "q")
+                time.sleep(0.5)
+                self.key("y")
             self.wait_for("bad DIMM", pane="slurm", timeout=15)
             self.wait_for("running 1", pane="slurm")
             self.tmux("send-keys", "-t", self.panes()["slurm"], "Down", "Enter")
+            self.wait_for("slurm › node (tool set)")
+            self.key("y")
             self.wait_for("NodeName=c002", pane="slurm")
             self.tmux("send-keys", "-t", self.panes()["slurm"], "Escape")
             self.tmux("send-keys", "-t", self.panes()["slurm"], "i")

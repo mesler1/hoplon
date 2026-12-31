@@ -26,7 +26,9 @@ recognised agent-security concerns to those choices.
   approval is bound to the state of the file you looked at.
 - **Nothing is trusted because of where it sits.** Endpoints, personas and skills are used only
   after you bless them, and are refused again the moment they change. hoplon reads no
-  configuration from the working directory.
+  settings, endpoints or profiles from the working directory. A project can carry tool sets, panels,
+  skills and memory under `.hoplon/`; each is used only after you bless it, and a tool set, panel or
+  skill of yours or hoplon's with the same name is the one used (section 8).
 
 ## What hoplon trusts
 
@@ -102,7 +104,7 @@ endpoint. When you allow such a read and say the file holds no secrets after all
 remembers the sha256 of the text it asked about, unless the file changed while you decided
 (`not-secret.json`, and a `not_secret` event in the audit log):
 that text no longer asks, is searched and is not hidden in the sandbox; any change asks again. A
-file holding the endpoint key is never excused. You can also mark a file yourself, with
+file holding the endpoint key (of 8 characters or more, section 10) is never excused. You can also mark a file yourself, with
 `:not_secret` or `s` in hoplon-tui's files pane; the model can't. Either way, only a file caught by its
 contents can be marked: never a name that is a secret by definition (`.env`, `id_rsa`, `*.key`),
 nor anything in `.git`. Each mark carries the sha256 of the text you were shown, and is refused if
@@ -127,8 +129,8 @@ hoplon or the next, checks only texts none has seen. The file holds hashes and t
 it is written private to you and read only if it is yours and no one else can write it, like
 `not-secret.json`, whose trust it shares: whoever can write either can make a secret look like none.
 It counts only for the version of hoplon that wrote it, since another may judge a text differently,
-and a damaged one is read as empty. The endpoint key is looked for in every file on every scan, never
-remembered.
+and a damaged one is read as empty. An endpoint key of 8 characters or more is looked for in every file on
+every scan, never remembered.
 
 ### 3. Excessive agency and tool misuse
 
@@ -236,7 +238,12 @@ whole of what the model and the user's panes can run.
 
 - **No shell.** The program is started directly with an argument list. A value fills one argument and is
   never split, expanded or re-read, so `;`, `$(...)` and quotes in a value are only characters. Values that
-  break the rules (or are over 256 characters, or have a NUL or a newline) are refused, never cleaned.
+  break the rules (or are over 256 characters, or have a NUL or a newline) are refused, never cleaned. A
+  regular expression is matched in a separate process stopped at a time limit, past which the value is
+  refused; one that is invalid, or of a kind that can take exponential time, stops its set from loading.
+- **Tools a wrapper registers.** Their arguments are checked against the schema registered with them, its
+  patterns run the same way (unanchored, as JSON Schema's are). A schema with a pattern that is invalid or
+  unsupported, or nested more than 16 levels deep, is refused at registration.
 - **Paths.** A `path` value is resolved (`..` and symlinks) before it is checked, and the program gets the
   resolved path. Hidden and secret-looking names are refused unless the set lists them as exact files. The check
   and the program's open are two steps, so a symlink swapped in between can get past it: a tool set can't
@@ -256,7 +263,10 @@ whole of what the model and the user's panes can run.
   you, whatever mode the session is in. Blessing is where you check the claim. Read
   tools run without asking, and the blessing screen lists them apart from the write tools. A write tool
   asks, in the normal approval flow, each time, unless you let it run without asking: blessing asks about each
-  one, after you accept the set, and the answer is kept with the blessing, so it lapses when the set changes. The
+  one, after you accept the set, and the answer is kept with the blessing, so it lapses when the set changes. It
+  asks the same way whoever asks for it: a call by the model, or a `run` message from a wrapper or a tool set's
+  pane, which shows the same card, is logged the same way, and runs only on your yes (and not at all where no
+  one can answer). The
   model never sets this: it can write a tool set, but not bless one. Tools that run without asking work only
   where someone can see what runs (not in plain, non-interactive mode), like automatic reads.
 - **Network.** Each tool must also say `"network"`: `"none"`, a list of where it connects (hosts, or a
@@ -279,8 +289,9 @@ whole of what the model and the user's panes can run.
   code, time, bytes, whether it was cached or rate limited, and the program's path.
 - **Shown with where it comes from.** Every call on screen names the tool and its source: `slurm › queue (tool
   set)`, `todo › add (panel)`, `read_file (built-in)`, `command (open)`; a tool set's or panel's card also says
-  where it was found (`from ~/.config/hoplon/tools/slurm`). hoplon uses the first set of a name it finds, and when
-  a later directory holds one of the same name, listings say it is hidden, so a copy you didn't mean to use doesn't
+  where it was found (`from ~/.config/hoplon/tools/slurm`). hoplon looks in `~/.config/hoplon/tools/`, then
+  config.json's `tool_dirs`, then its own `tools/`, then the project's `.hoplon/tools/`. It uses the first set of
+  a name it finds, and when a later directory holds one of the same name, listings say it is hidden, so a copy you didn't mean to use doesn't
   pass for the one you blessed unnoticed. A panel's function names its panel only if its tool name matches.
   A proposed command whose program an enabled set has a tool for says so on its card (`the slurm tool set has
   squeue: slurm › queue`), escaped like the rest; the note only shows, and changes nothing about the command.
@@ -378,14 +389,23 @@ in between.
   Its prompt carries a `[sandbox:podman /work]` marker, and its banner lists what is mounted.
 - Sandbox hooks ([HOOKS.md](HOOKS.md)) can only add read-only mounts and pass variables.
   They cannot make anything writable, change the container's flags, or pass `LD_PRELOAD`.
-  They cannot mount your home directory, or anything under `/proc`, `/sys`, `/dev` or `/run`.
+  They cannot mount your home directory or anything in it, hoplon's config or state folders or a
+  credential folder wherever it is, or anything under `/proc`, `/sys`, `/dev`, `/run`, `/tmp`,
+  `/var/tmp` or `$XDG_RUNTIME_DIR`, where sockets are kept. `HOPLON_SANDBOX_RO`, which you set
+  yourself, follows the same rules except that it may name an ordinary folder in your home
+  directory. A socket kept anywhere else in a folder you mount would still work from the sandbox.
+  A hook cannot pass the variables that hoplon or the launcher sets, or ones on a list that change
+  how a shell, loader, interpreter or git starts, or proxy variables. It is a list of refused
+  names, so one it doesn't know of would pass.
   Search paths are filtered to directories mounted read-only, so the writable `/work` is never
   on `PATH` or `LD_LIBRARY_PATH`. The hook files must be owned by you and not writable by
-  anyone else, and they are never mounted into the sandbox.
+  anyone else, no one else may be able to replace a folder above them, and they are never mounted
+  into the sandbox.
 
 - **Read-only files.** Patterns in the project's `.hoplon/read-only` and the profile's `read_only`
   (as in `.gitignore`) mark files the model may not change. Its edits, writes and deletes of them are refused
-  outright, never asked about, so no hasty approval undoes it; sandboxed runs mount them read-only;
+  outright, never asked about, so no hasty approval undoes it; sandboxed runs, and the shell you open in the
+  sandbox (`:sandbox shell`, `/sandbox shell`, `--sandbox-shell`), mount them read-only;
   and a work session whose branch changed one is not merged. The list file itself is always
   read-only to the model; only you add to it (`:readonly add`, `/readonly add`, or your editor). Each list decides
   for itself: a `!` line in the project's file exempts only that file's own patterns, and never cancels a rule of
@@ -498,7 +518,8 @@ in between.
     `.git` folders, and without following symlinks; the model's edits to anything you didn't mark
     writable ask you first (below): only you can widen that list, never the model, by any tool. Your folder is written only by `:merge`, which copies back only writable
     files not on your read-only list, and only one you haven't changed since the snapshot (compared byte for byte, again just before each is written), whose
-    new version doesn't look secret, with no symlink on its way; each file is written to a
+    new version doesn't look secret and holds no endpoint key of 8 characters or more (a file you marked as holding
+    no secret included), with no symlink on its way; each file is written to a
     temporary name beside it and renamed into place. Git here writes `.gitignore` (appending to
     yours) and makes one commit, refusing, and removing the new repository, if git would commit a
     file that looks secret.
@@ -558,11 +579,12 @@ in between.
     go back to what they were when it ends, or when starting fails (`:edits reset` or `:edits ask`
     during it forgets the set-aside ones too). While it is on, the saved session keeps a copy of the
     conversation and coding mode from before it, so one resumed after a crash doesn't carry the
-    session's. A planner on another endpoint starts from the task alone, without the earlier
-    conversation or attachments queued in hoplon-tui or the REPL; every read question while it plans
-    names the endpoint the file would go to; and when an item's context replaces the plan, the
-    planner keeps its own context and is only told the new plan. `/clear` drops the planner's
-    waiting context as well, and the saved conversation from before the session.
+    session's. A planner of its own (another endpoint, or another model on the same one) starts
+    from the task alone, without the earlier conversation or attachments queued in hoplon-tui or the
+    REPL. While a planner on another endpoint plans, every read question names the endpoint the file
+    would go to. When an item's context replaces the plan, the planner keeps its own context and is
+    only told the new plan. `/clear` drops the planner's waiting context as well, and the saved
+    conversation from before the session.
   - The user can stop the turn at any time (`stop`, Ctrl-C, `/stop`), including while the model
     writes tool calls or rollover notes, and end the session mid-turn (`work_end`), even while it
     is starting; quitting the front end, SIGTERM and SIGHUP end it too, committing what is there
@@ -579,7 +601,8 @@ in between.
   - A profile can plan with another model (`work.planner`). On the same endpoint, nothing new
     is trusted. A second endpoint must be blessed like any other, the profile's summary says it
     sees the project, and its key is masked in output too. It reads files, so whatever the
-    profile's endpoint may see, it may see.
+    profile's endpoint may see, it may see. On either endpoint it starts from the task alone,
+    without the earlier conversation.
   - Each plan item has a step budget and the session a time limit without you, which also cuts
     off a sandboxed run or test that would outlast it. A stuck item goes back to the planning
     context once with evidence-first review (diffs have secrets redacted before reaching a planner);
@@ -612,7 +635,10 @@ literal later in the statement that the code uses as a value is still checked, i
 (`os.getenv("SECRET_KEY", "...")`) or a constructor's argument (`String::from("...")`). A lookup's key, an
 environment variable's name, a dotted path, a name of words joined by `-` or `_`, a number, text in backticks and
 a few words code passes around (`sha256`, `base64`, `unknown`) are not taken for values; so a fallback secret
-that reads like a name (`'my-super-secret'`) is missed.In every file, quoted or not, a placeholder that names the secret (`my-token`, `your_password`, `<key>`,
+that reads like a name (`'my-super-secret'`) is missed. A quoted value with
+spaces is taken for a message, not a secret, when it has a common word such as `the` or `your` and every part of it
+is one a message is written with (plain words, numbers, placeholders, paths); so a passphrase made only of such parts,
+for example plain words and a number, is missed when it holds a common word. In every file, quoted or not, a placeholder that names the secret (`my-token`, `your_password`, `<key>`,
 `xxxxxxxx`), a value beside a name that says where a secret is kept (`--api-key-env=NAME`, `TOKEN_FILE=...`,
 `--password-store=...`) and a value beside `tokenizer` (unless another secret's name follows it, as in
 `TOKENIZER_API_KEY`) are not taken for a secret; so a real password that happens to read `your-password`, or a real
@@ -680,6 +706,19 @@ safe and prompts are rare enough to be read.
   by a rule is logged as a `decision` with `by` naming the rule, the same record your own decisions
   get. `tests/test_invariants.py` checks all of this, and the audit and end-of-input rules above,
   over every row, and that nothing else in hoplon makes a proposal automatic.
+- While the audit log can't be written, nothing is approved by a rule. A rule's approval stands only
+  once both its records, the `proposal` and the `decision`, have been written, before anything is done;
+  otherwise the proposal asks like any other, on the same card, and your yes or no works as always.
+  Where nobody can answer (a one-shot run without a terminal, and either kind of sub-agent) it is
+  refused, and the model is told that the audit log can't be written, never the path or the system's
+  error. The same holds for what else would go ahead without a question: a planned command whose
+  `proposal` record can't be written is not marked `preapproved`; a registered tool's call is marked
+  `must_ask`, and hoplon-tui then asks before a panel's context or read-only function answers it (a
+  wrapper of your own must do the same: hoplon can't see what a wrapper does); and the call behind an
+  `allow` card is left to the model to make again. hoplon says so once when it starts, and once when a
+  record can be written again, which is all it takes to put the rules back. A log that is turned off
+  has no records to fail. Not covered, because they aren't the model's requests: what you run or
+  approve yourself, and a front end's `run` message for a tool that runs without asking.
 - Every rule that may approve a proposal without asking, and no other (`AUTO_RULES`; each is
   described where its subject is, and all are here): `offline_run`, a sandboxed run with the network
   off; `coding_read`, in coding mode a read, listing or search of what isn't hidden or secret-looking;
@@ -716,7 +755,8 @@ safe and prompts are rare enough to be read.
     saved with a session, so a resume or a new session starts empty; `:edits reset` or switching
     to `ask` empties it, and declining any edit to a file takes that file out.
   - New files, hidden files, a file or new text that looks like a secret (including the endpoint
-    key), and a whole replacement of a file that can't be diffed always ask.
+    key), and a whole replacement of a file that can't be diffed always ask. A hidden file, and anything
+    in a place of hoplon's own, is never added to the set.
   - Each one is still shown with its diff, written to the audit log (a `decision` by
     `approved_file`, and `file_op` with `approved_file`), and bound to the file's state when it was proposed, like any write.
     The model can't change a file's mode, so that can't happen behind it either.
@@ -729,9 +769,11 @@ safe and prompts are rare enough to be read.
   diff and every edit before the plan is approved still ask (a writing sub-agent can't be asked: its run
   ends, needing you). `approved-files` doesn't apply there. Nothing reaches your own files until `:merge`.
 - Coding mode is refused in your home directory, in any directory that contains it (so `/`),
-  in hoplon's own config directory and in the usual credential directories (`~/.ssh`, `~/.gnupg`,
+  in hoplon's own config and state directories, in any directory that holds one of them (by default `~/.config`,
+  `~/.local` and `~/.local/state`), and in the usual credential directories (`~/.ssh`, `~/.gnupg`,
   `~/.aws`, `~/.kube`, `~/.docker`, `~/.password-store`, `~/.config/gcloud`). A project
-  directory under your home is fine. A resumed session is checked again.
+  directory under your home is fine. A resumed session is checked again. The sandbox refuses the same
+  places, except hoplon's own copies of your project for work sessions, which are under its state directory.
 - You can override the refusal with `--coding-anywhere`. Only the command line can: a profile,
   a saved session and the model cannot. hoplon then prints what the model can read without asking
   and which URL it goes to, and the banner, the `hello` event and the audit log record it.
@@ -867,8 +909,18 @@ attacks on coding agents came through files the agent trusted by location: proje
 that started processes or redirected the API key before the user agreed to anything, and tool
 descriptions that changed after approval.
 
-- hoplon reads no configuration from the working directory. A cloned repository cannot change
-  its endpoint, tools or behaviour. Configuration comes only from `~/.config/hoplon`.
+- hoplon reads no settings, endpoints or profiles from the working directory: a cloned repository
+  cannot change where your prompts go or what hoplon is set to do. Settings come only from
+  `~/.config/hoplon`.
+- A project (the working directory, then its git repository root) can carry tool sets, panels and
+  skills under `.hoplon/tools/`, `.hoplon/panels/` and `.hoplon/skills/`, and memory under
+  `.hoplon/memory/`; its `.hoplon/read-only` list only adds files the model may not change. Each
+  tool set, panel, skill and memory is used only after you bless it. A tool set, panel or skill is
+  looked for in `~/.config/hoplon/`, then config.json's `tool_dirs` or `skill_dirs`, then among
+  those shipped with hoplon, and only then in the project, so a project's copy never takes the
+  place of one of yours or a shipped one with the same name. Listings name the hidden copy, and the
+  blessing screen says when what you are blessing comes from the project, and when another copy
+  wins over it under that name.
 - Nothing is sent anywhere until an endpoint has been blessed. Blessing needs a terminal. The one
   exception is `hoplon --new-endpoint`, which lists the models at the address you just typed only if
   you say yes, after it says whether your key goes with the request.
@@ -963,7 +1015,8 @@ injected instruction into later sessions.
   included: what to send is your decision. hoplon reads only its header, never decoding the picture. An
   image never goes to an endpoint not marked `vision`, nor to compaction's summary request.
   The audit log and the trace hold its hash and size, never the image; a named session's file holds a copy.
-  A work session's planner on another endpoint gets the conversation's images only if that one is `vision` too.
+  A work session's planner of its own gets no image from before the session. It gets an image you attach and send
+  while it is planning or reviewing an item, and only if its endpoint is `vision`.
 - A wrapper's file viewer (the `read` message) reads through the same checks as the model's reads.
   The text goes only to the wrapper, never to the model or the session, with the endpoint key
   masked, and each read is audit-logged with its path and size, not its content.
@@ -976,7 +1029,9 @@ injected instruction into later sessions.
 - The system prompt contains no secrets, so leaking it reveals nothing.
 
 What remains: masking is pattern matching and will miss secrets it has no pattern for.
-Sessions are plain text on disk.
+An endpoint key is looked for, and masked, by its value only when it has 8 characters or more; for
+a shorter one hoplon warns once for each endpoint, and only the patterns apply (such as
+`api_key = "..."`), so use a longer key if you need that. Sessions are plain text on disk.
 
 ### 11. Unbounded consumption
 

@@ -252,6 +252,45 @@ class TestAuditClaims(Tmp):
             G.Client(ep_bad)
 
 
+class TestSchemaLimits(Tmp):
+    """A registered tool's schema: refused when hoplon can't check against it; its patterns run with a time limit."""
+
+    def engine(self):
+        home, ep_path = make_home(self.tmp, "https://llm.example/v1")
+        cfg = G.Config(home)
+        cfg.ensure()
+        return G.Engine(cfg, G.Endpoint.load(ep_path), G.Session(cfg, None), G.PlainUI())
+
+    def deep(self, levels, leaf):
+        for _ in range(levels):
+            leaf = {"type": "array", "items": leaf}
+        return {"type": "object", "properties": {"a": leaf}}
+
+    def test_a_deep_or_slow_schema_is_refused(self):
+        eng = self.engine()
+        for schema, why in ((self.deep(16, {"type": "string"}), "more than 16 levels"),
+                            (self.deep(3, {"type": "string", "pattern": "("}), "pattern hoplon can't run"),
+                            ({"anyOf": [{"pattern": "(a+)+"}]}, "pattern hoplon can't run")):
+            with self.assertRaises(G.HoplonError) as e:
+                eng.register([{"name": "panel_x_y", "panel": "x", "description": "d", "parameters": schema}])
+            self.assertIn("panel_x_y", str(e.exception))
+            self.assertIn(why, str(e.exception))
+        self.assertEqual(eng.external, {})
+        value = [[[[[[[[[[[[[[[[["a"]]]]]]]]]]]]]]]]]
+        with G.PatternCheck() as patterns, self.assertRaises(ValueError) as e:
+            G.Gate._check_schema({"a": value}, self.deep(17, {"type": "string"}), patterns)
+        self.assertIn("nested more than 16", str(e.exception))
+
+        slow = {"type": "object", "properties": {"t": {"type": "string", "pattern": r"x\w*\w*\w*\w*\w*y"}}}
+        eng.register([{"name": "panel_x_y", "panel": "x", "description": "d", "parameters": slow}])
+        def propose(text):
+            return eng.make_proposal({"id": "c", "function": {"name": "panel_x_y",
+                                                              "arguments": json.dumps({"t": text})}})
+        with mock.patch.object(G, "PATTERN_SECONDS", 0.3):
+            self.assertIn("within the time limit", propose("x" + "a" * 240 + "!").error)
+        self.assertIsNone(propose("see xaay here").error)          # unanchored, as JSON Schema's patterns are
+
+
 class TestHardeningFixes(Tmp):
     """Covers Open #3, Open #5, and the 2026-12-01 Low hardening fixes."""
 

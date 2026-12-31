@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -108,6 +109,12 @@ class TestWorkdir(Tmp):
         with self.assertRaises(ValueError):
             self.wd.list("ld")
         self.assertFalse(os.path.exists(self.path("outside", "new")))
+
+    def test_a_symlinked_file_is_a_disk_error_that_says_so(self):
+        os.symlink(self.path("outside", "secret"), self.path("wd", "link"))
+        for op in (self.wd.read, self.wd.snapshot):
+            with self.subTest(op=op.__name__), self.assertRaisesRegex(G.DiskError, "symlinks are not followed"):
+                op("link")
 
     def test_read_write_list(self):
         self.assertEqual(self.wd.read("a.txt"), "hello\n")
@@ -452,6 +459,22 @@ class TestStatePermissions(Tmp):
             G.select_endpoint(cfg, "test")
 
 
+class TestNotSecretPaths(Tmp):
+    def test_a_name_beginning_with_two_dots_is_inside_the_project(self):
+        root = self.path("wd")
+        os.makedirs(root)
+        seen = []
+
+        def view(rel):
+            seen.append(rel)
+            raise ValueError("stop here")
+        e = types.SimpleNamespace(wd=G.Workdir(root), view=view)
+        marks = [{"path": p} for p in ("..x", "..", "../y")]
+        with mock.patch.object(sys, "stdout", io.StringIO()):
+            G.not_secret_ask(e, {"cwd": root, "marks": marks})
+        self.assertEqual(seen, ["..x"])
+
+
 class TestEndpoints(Tmp):
     def prof(self, **kw):
         d = {"name": "x", "base_url": "https://llm.example/v1", "model": "m"}
@@ -467,6 +490,17 @@ class TestEndpoints(Tmp):
         self.prof(base_url="http://llm.example/v1", allow_http=True)
         with self.assertRaises(G.HoplonError):
             self.prof(base_url="https://user:pw@llm.example/v1")
+
+    def test_base_url_refuses_every_control_character(self):
+        for c in [chr(n) for n in (*range(0x21), *range(0x7f, 0xa0))]:
+            with self.subTest(c=repr(c)), self.assertRaises(G.HoplonError):
+                self.prof(base_url=f"https://llm.example/v1{c}x")
+
+    def test_when_you_said_no_secrets_is_recorded_in_utc(self):
+        cfg = G.Config(self.path("home", "hoplon"))
+        cfg.ensure()
+        cfg.set_not_secret("0" * 64, "a.txt")
+        self.assertTrue(cfg.not_secret()["0" * 64]["when"].endswith("+00:00"))
 
     def test_strict_fields(self):
         with self.assertRaises(G.HoplonError):
@@ -1031,7 +1065,13 @@ class Proc:
 
     def close(self):
         self.p.stdin.close()
-        rest = self.p.stdout.read()
+        limit = threading.Timer(120, self.p.kill)       # a hoplon that never exits fails its test (exit code -9)
+        limit.daemon = True
+        limit.start()
+        try:
+            rest = self.p.stdout.read()
+        finally:
+            limit.cancel()
         self.events += [json.loads(x) for x in rest.splitlines() if x.strip()]
         rc = self.p.wait(10)
         self.p.stdout.close()
