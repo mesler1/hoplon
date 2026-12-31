@@ -566,7 +566,9 @@ class TestRefusedNames(SandboxCase):
         for name in names:
             for verb in ("env", "path"):
                 with self.subTest(line=f"{verb} {name}"):
-                    r = self.check(f"{verb} {name}", {name: "/usr/bin"})
+                    # a PYTHONHOME without a standard library stops the launcher's own Python first
+                    value = sys.base_prefix if name == "PYTHONHOME" else "/usr/bin"
+                    r = self.check(f"{verb} {name}", {name: value})
                     self.assertIn(name, r.stderr)
 
     def test_search_paths_are_refused_unfiltered(self):

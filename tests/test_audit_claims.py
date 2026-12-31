@@ -287,7 +287,7 @@ class TestSchemaLimits(Tmp):
             return eng.make_proposal({"id": "c", "function": {"name": "panel_x_y",
                                                               "arguments": json.dumps({"t": text})}})
         with mock.patch.object(G, "PATTERN_SECONDS", 0.3):
-            self.assertIn("within the time limit", propose("x" + "a" * 90 + "!").error)
+            self.assertIn("within the time limit", propose("x" + "a" * 240 + "!").error)
         self.assertIsNone(propose("see xaay here").error)          # unanchored, as JSON Schema's patterns are
 
 

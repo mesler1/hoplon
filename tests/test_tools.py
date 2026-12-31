@@ -1144,7 +1144,7 @@ class TestPatterns(ToolSetBase):
         with mock.patch.object(G, "PATTERN_SECONDS", 0.3):
             start = time.monotonic()
             with self.assertRaises(ValueError) as e:
-                param.check("x" + "a" * 90 + "!")
+                param.check("x" + "a" * 240 + "!")
         self.assertIn("within the time limit", str(e.exception))
         self.assertLess(time.monotonic() - start, 3)
         self.assertEqual(param.check("xaay"), "xaay")
